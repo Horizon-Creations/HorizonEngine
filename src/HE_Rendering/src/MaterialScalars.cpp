@@ -9,6 +9,22 @@
 namespace HE
 {
 
+void resolveMetallicRoughness(const ::MaterialAsset& mat, const std::vector<float>& paramOverride,
+                              float& outMetallic, float& outRoughness)
+{
+	if (mat.customShaderFragGlsl.empty()) { outMetallic = mat.metallic; outRoughness = mat.roughness; return; }
+	auto live = [&](int32_t slot, float fold, float plain)
+	{
+		if (slot == HE::MatGiSurface::kPlain) return plain;
+		if (slot < 0) return fold;
+		const size_t i = static_cast<size_t>(slot) * 4;
+		const std::vector<float>& p = i < paramOverride.size() ? paramOverride : mat.shaderParamData;
+		return i < p.size() ? std::clamp(p[i], 0.0f, 1.0f) : fold;
+	};
+	outMetallic  = live(mat.gi.metallicSlot, mat.approxMetallic, mat.metallic);
+	outRoughness = live(mat.gi.roughnessSlot, mat.approxRoughness, mat.roughness);
+}
+
 bool resolveMaterialScalars(const ContentManager* cm, const HE::UUID& materialId,
                             glm::vec3& outBaseColor, float& outMetallic,
                             float& outRoughness, float& outOpacity)
@@ -17,9 +33,8 @@ bool resolveMaterialScalars(const ContentManager* cm, const HE::UUID& materialId
 	const MaterialAsset* mat = cm->getMaterial(materialId);
 	if (!mat) return false; // not loaded yet — caller keeps defaults
 	outBaseColor = { mat->baseColor[0], mat->baseColor[1], mat->baseColor[2] };
-	outMetallic  = mat->metallic;
-	outRoughness = mat->roughness;
-	outOpacity   = mat->blendMode == 2 ? std::min(mat->opacity, 0.998f) : mat->opacity;
+	resolveMetallicRoughness(*mat, {}, outMetallic, outRoughness);
+	outOpacity  = mat->blendMode == 2 ? std::min(mat->opacity, 0.998f) : mat->opacity;
 	return true;
 }
 
@@ -31,9 +46,18 @@ void resolveInto(const ContentManager* cm, T& x)
 	resolveMaterialScalars(cm, x.materialAssetId, x.baseColor, x.metallic, x.roughness, x.opacity);
 }
 
+// The object's own parameter values on top of what its material says (whole-mesh draws only, like the block itself).
+void applyOverride(const ContentManager* cm, RenderObject& obj)
+{
+	if (obj.paramOverride.empty()) return;
+	if (const MaterialAsset* mat = cm->getMaterial(obj.materialAssetId))
+		resolveMetallicRoughness(*mat, obj.paramOverride, obj.metallic, obj.roughness);
+}
+
 void resolveObject(const ContentManager* cm, RenderObject& obj)
 {
 	resolveInto(cm, obj);
+	applyOverride(cm, obj);
 	for (RenderSection& sec : obj.sections) resolveInto(cm, sec);
 }
 } // namespace
@@ -69,6 +93,7 @@ void resolveWorldMaterialScalars(RenderWorld& world, const ContentManager* cm)
 			{
 				RenderObject& obj = world.objects[i];
 				resolve(obj);
+				applyOverride(cm, obj);
 				for (RenderSection& sec : obj.sections) resolve(sec);
 			}
 		}, "MaterialScalars", 1);

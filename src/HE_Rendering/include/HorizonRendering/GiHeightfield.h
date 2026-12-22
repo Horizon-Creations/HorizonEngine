@@ -53,4 +53,28 @@ inline GiHeightPyramid BuildGiHeightPyramid(const GiHeightfield& hf)
 	return p;
 }
 
+// The field as the reflection kernels' constants take it (uHfWorldToLocal, uHfParams, uHfParams2, uGround). Default =
+// off. `landEntry` = the tile landscape's place in the kernel's landscape table, -1 = none; `material` = its place in the
+// material table (GiSurfaceTable::addGround).
+struct GiReflGround
+{
+	glm::mat4 worldToLocal{ 1.0f };
+	glm::vec4 params{ 0.0f }, params2{ 0.0f }, ground{ 0.0f };
+};
+static_assert(sizeof(GiReflGround) == 112, "a mat4 and three vec4 in the kernels");
+// The one height field a mirror sees as ground is the TILE landscape's clipmap: a TerrainComponent's chunks are meshes.
+inline const GiHeightfield* reflectedGround(const std::vector<GiHeightfield>& fields)
+{
+	return fields.size() == 1 && fields[0].key == kLandscapeGiHeightfieldKey ? &fields[0] : nullptr;
+}
+inline GiReflGround giReflGround(const GiHeightfield& hf, int topLevel, float maxHeight, int landEntry, int material)
+{
+	GiReflGround g;
+	g.worldToLocal = hf.worldToLocal;
+	g.params  = glm::vec4(1.0f / std::max(hf.size.x, 1e-4f), 1.0f / std::max(hf.size.y, 1e-4f), float(hf.res - 1), 1.0f);
+	g.params2 = glm::vec4(float(topLevel), maxHeight, 0.0f, 512.0f);
+	g.ground  = glm::vec4(float(landEntry + 1), float(material), 0.0f, 0.0f);
+	return g;
+}
+
 } // namespace HE

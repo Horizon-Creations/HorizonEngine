@@ -33,8 +33,9 @@ struct GiBvhNode
 static_assert(sizeof(GiBvhNode) == 32, "GiBvhNode must stay std430-compatible (2 x 16 bytes)");
 
 // One triangle, de-indexed at build time into leaf order (no index indirection
-// in the kernel's inner loop). vec4 rows keep std430 alignment trivial; .w is
-// padding.
+// in the kernel's inner loop). vec4 rows keep std430 alignment trivial; .w holds
+// the vertex's mesh UV and a part of the triangle's material slot as bits, see
+// packGiTriangleAttributes (0 = none packed). The traversal reads xyz only.
 struct GiBvhTriangle
 {
 	glm::vec4 v0{0.0f}, v1{0.0f}, v2{0.0f};
@@ -45,8 +46,22 @@ struct GiBvh
 {
 	std::vector<GiBvhNode>     nodes;     // nodes[0] = root; empty = no geometry
 	std::vector<GiBvhTriangle> triangles; // permuted into leaf order
+	glm::vec2 uvMin{0.0f}, uvExtent{0.0f}; // mesh UV = uvMin + packed UV (0..1) * uvExtent
 	bool valid() const { return !nodes.empty(); }
 };
+
+// Material slots a triangle can name; a mesh with more shows the last of them on the rest.
+inline constexpr uint32_t kGiMaxTriangleSlots = 64;
+
+// Writes each triangle's UVs and slot into the .w lanes of its three rows, as uint bits: 14 bits v, 2 bits
+// slot, 14 bits u, two zero bits (which keep every pattern a finite float, so no driver canonicalises it). The
+// UVs are fixed point across the MESH's UV range: vertices that share a UV get the same number, so there are no
+// seams. `sectionEnds` = the first triangle past each slot, in index-buffer order, empty = one slot; `uvs` may be null.
+HE_RENDERING_API void packGiTriangleAttributes(GiBvh& bvh, const std::vector<uint32_t>& sourceTriangles,
+                 const float* uvs, size_t vertexCount, size_t strideFloats,
+                 const uint32_t* indices, size_t indexCount, const std::vector<uint32_t>& sectionEnds);
+// The reverse, line for line what the kernels do.
+HE_RENDERING_API void unpackGiTriangleAttributes(const GiBvhTriangle& t, glm::vec2 (&uv)[3], uint32_t& slot);
 
 // Builds a median-split BVH (longest centroid axis, leafSize cap). `positions`
 // points at the first vertex's x; `strideFloats` is the float distance between
@@ -76,7 +91,8 @@ class HE_RENDERING_API GiBvhRefitCache
 {
 public:
 	GiBvh build(const UUID& meshId, const float* positions, size_t vertexCount, size_t strideFloats,
-	            const uint32_t* indices, size_t indexCount, int leafSize = 4);
+	            const uint32_t* indices, size_t indexCount, int leafSize = 4,
+	            std::vector<uint32_t>* sourceTriangles = nullptr);
 	void   clear() { m_entries.clear(); m_seen.clear(); }
 	size_t refits()   const { return m_refits; }     // builds answered by a refit (tests, counters)
 	size_t rebuilds() const { return m_rebuilds; }   // builds answered by a full build

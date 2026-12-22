@@ -18,6 +18,7 @@
 // model, tests exercise codegen headlessly.
 #pragma once
 
+#include <MaterialGraph/MatGiTexture.h>
 #include <MaterialGraph/MaterialParamLimits.h>   // kMatMaxParams, kMatParamFloats, kMatParamBytes
 #include <Types/Defines.h> // HE_API — HorizonCore.dll uses explicit exports on Windows
 #include <Types/UUID.h>
@@ -594,11 +595,29 @@ struct MatApproxSurface
     // not falls back to baseColor, which holds the flat average of the layers.
     float       layerColor[kMatMaxLandscapeLayers][3] = {};
     int         layerCount = 0;
+    // A pin that shows a TEXTURE (MatGiTexture.h, indexed by MatGiPin): what the folds
+    // above cannot carry. `slot` only says kNone / kMesh / "texturePath" here; the caller
+    // that knows the material's slot lists turns the names into indices.
+    // Exact for `texture * colour + colour` chains. Where a second texture or a
+    // per-pixel input (Fresnel, noise over a texture ...) joins in, the main texture wins and
+    // the other operand is left out: a wrong shade beats a white object.
+    MatGiTexture tex[kMatGiPinCount];
+    std::string  texPath[kMatGiPinCount];
+    std::string  texParam[kMatGiPinCount];
+    float        maskCutoff = 0.0f;   // > 0: the graph is Masked and tex[kMatGiMask] holds the mask
+    std::string  metallicParam;       // the pin is a Float parameter: read it live from this slot
+    std::string  roughnessParam;
+    bool         metallicFolds  = true;   // false: the pin is linked and does not fold, metallic / roughness hold
+    bool         roughnessFolds = true;   // their defaults, not an answer
 };
 // switchOverrides: a material INSTANCE's StaticSwitch permutation (name → on);
 // the fold follows the TAKEN branch exactly like codegen. Null = node defaults.
 HE_API MatApproxSurface matGraphApproxSurface(
     const MaterialGraph& g, const std::map<std::string, bool>* switchOverrides = nullptr);
+// The fold with its names turned into indices of a material's slot lists. A texture the shader has no slot
+// for (kMatMaxGraphTextures) is dropped, the flat fold then answers. true = there is anything in it.
+HE_API bool matGiSurfaceOf(const MatApproxSurface& ap, const std::vector<std::string>& graphTexturePaths,
+                           const std::vector<std::string>& graphParamNames, MatGiSurface& out);
 
 // Widget kind of an exposed parameter — drives typed editors OUTSIDE the node
 // canvas (central param panel, entity Details). Serialized per slot (1 byte) in

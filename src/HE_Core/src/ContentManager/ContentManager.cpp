@@ -425,6 +425,8 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 		}
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_PSHD)) // precompiled shaders (packed)
 			a.precompiledShaders = HE::decodeMaterialShaderVariants(c->data);
+		if (const auto* c = reader.findChunk(HAsset::CHUNK_MGIT)) // what a GI reflection shows of it (packed)
+			HE::decodeMatGiSurface(c->data, a.gi);
 		bindRuntimeTextureIds(*this, a);
 		handle = m_materialAssets.insert(std::move(a)); break;
 	}
@@ -892,6 +894,7 @@ static void applyApproxSurface(MaterialAsset& m, const HE::MaterialGraph& g,
 	};
 	m.approxBaseColorSlot = slotOf(ap.baseColorParam);
 	m.approxEmissiveSlot  = slotOf(ap.emissiveParam);
+	HE::matGiSurfaceOf(ap, m.graphTexturePaths, m.graphParamNames, m.gi);
 }
 
 // Snapshot a material's current param values by name (slot i ↔ floats [i*4, i*4+4)).
@@ -1069,6 +1072,7 @@ void ContentManager::syncMaterialInstance(HE::UUID instanceId)
 		for (int i = 0; i < 4; ++i)
 			for (int k = 0; k < 3; ++k)
 				inst->approxLayerColor[i][k] = parent->approxLayerColor[i][k];
+		inst->gi = parent->gi;
 	}
 	// Re-apply the instance's own values on overridden slots.
 	for (size_t i = 0; i < inst->graphParamNames.size(); ++i)
@@ -3063,6 +3067,46 @@ bool decodeMeshLodBlobs(const std::vector<uint8_t>& bytes, std::vector<std::vect
 		blob.assign(bytes.begin() + static_cast<std::ptrdiff_t>(o), bytes.begin() + static_cast<std::ptrdiff_t>(o + size));
 		o += static_cast<size_t>(size);
 	}
+	return true;
+}
+
+std::vector<uint8_t> encodeMatGiSurface(const MatGiSurface& s)
+{
+	std::vector<uint8_t> b{ 1 };   // version
+	HAsset::Writer::appendPOD(b, s.maskCutoff);
+	HAsset::Writer::appendPOD(b, s.metallicSlot);
+	HAsset::Writer::appendPOD(b, s.roughnessSlot);
+	for (const MatGiTexture& t : s.tex)
+	{
+		HAsset::Writer::appendPOD(b, t.slot);
+		for (float v : t.uv)  HAsset::Writer::appendPOD(b, v);
+		for (float v : t.mul) HAsset::Writer::appendPOD(b, v);
+		for (float v : t.add) HAsset::Writer::appendPOD(b, v);
+		HAsset::Writer::appendPOD(b, t.paramSlot);
+		b.insert(b.end(), { t.channel, t.slice, t.meanOnly });
+	}
+	return b;
+}
+
+bool decodeMatGiSurface(const std::vector<uint8_t>& bytes, MatGiSurface& out)
+{
+	size_t       o = 0;
+	uint8_t      version = 0;
+	MatGiSurface in;
+	if (!HAsset::Reader::readPOD(bytes, o, version) || version != 1 || !HAsset::Reader::readPOD(bytes, o, in.maskCutoff)
+	    || !HAsset::Reader::readPOD(bytes, o, in.metallicSlot) || !HAsset::Reader::readPOD(bytes, o, in.roughnessSlot))
+		return false;
+	for (MatGiTexture& t : in.tex)
+	{
+		bool ok = HAsset::Reader::readPOD(bytes, o, t.slot);
+		for (float& v : t.uv)  ok = ok && HAsset::Reader::readPOD(bytes, o, v);
+		for (float& v : t.mul) ok = ok && HAsset::Reader::readPOD(bytes, o, v);
+		for (float& v : t.add) ok = ok && HAsset::Reader::readPOD(bytes, o, v);
+		ok = ok && HAsset::Reader::readPOD(bytes, o, t.paramSlot) && HAsset::Reader::readPOD(bytes, o, t.channel)
+		     && HAsset::Reader::readPOD(bytes, o, t.slice) && HAsset::Reader::readPOD(bytes, o, t.meanOnly);
+		if (!ok || t.slot < MatGiTexture::kMesh || t.channel > 4) return false;
+	}
+	out = in;
 	return true;
 }
 

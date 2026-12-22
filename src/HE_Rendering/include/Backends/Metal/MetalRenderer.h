@@ -19,6 +19,7 @@
 #include <HorizonRendering/RenderConstants.h> // HE::kShadowMapResolution
 #include <HorizonRendering/RvtTableMirror.h>
 #include <HorizonRendering/GiBvh.h>
+#include <HorizonRendering/GiSurfaceTable.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
 #include <Types/UUID.h>
@@ -1508,7 +1509,18 @@ private:
 	{
 		int32_t nodeOffset = 0, triOffset = 0;
 		bool    valid      = false;
+		HE::GiBlasRange uv;   // only its UV range, for GiSurfaceTable
 	};
+	// What the reflection kernels show at a hit, on either ray path: the materials (buffer 8) and their textures, one
+	// array of tiles (texture 19) — GiSurfaceTable.h — and per instance its run in them with the object's tint (buffer 9,
+	// same order as the instances). The probe and shadow kernels keep the flat colours.
+	struct GiInstMatGpu { int32_t run = 1 << 24; float tint[3] = { 1.0f, 1.0f, 1.0f }; };
+	HE::GiSurfaceTable        m_giSurfaces;
+	std::vector<GiInstMatGpu> m_giInstMats;
+	void*                     m_giTileTex    = nullptr; // id<MTLTexture> (retained)
+	uint32_t                  m_giTileLayers = 0;
+	void AddGiInstMat(const RenderObject& obj, const HE::UUID& meshId, const HE::GiBlasRange& uv);
+	bool UpdateGiTiles();   // the array as large as the table wants it, with what is new; false = none
 	struct GISwInstanceCPU // must match kGISWMSL's GiInst (112 bytes)
 	{
 		glm::mat4 invTransform{1.0f};

@@ -639,6 +639,17 @@ static std::vector<uint8_t> rewriteRefsForPack(
             HAsset::Writer::appendVec(d, graphTexIds); // baked node-graph textures
             w.addChunk(HAsset::CHUNK_MTLU, d.data(), d.size());
 
+            // The textures a GI reflection reads at a hit, folded from the same graph as the flat colours.
+            if (refold)
+            {
+                HE::MatGiSurface surface;
+                if (HE::matGiSurfaceOf(ap, graphTexPaths, graphParamNames, surface))
+                {
+                    const std::vector<uint8_t> gi = HE::encodeMatGiSurface(surface);
+                    w.addChunk(HAsset::CHUNK_MGIT, gi.data(), gi.size());
+                }
+            }
+
             // Precompile this material's shader for the chosen backends (CHUNK_PSHD) so
             // the shipped game never cross-compiles. The editor supplies the compiler.
             //

@@ -28,6 +28,8 @@ GiBlasRange GiBlasStore::add(const UUID& id, const GiBvh& bvh)
 		r.triOffset  = static_cast<int32_t>(m_tris.size());
 		r.triCount   = static_cast<int32_t>(bvh.triangles.size());
 		r.valid      = true;
+		r.uvMin      = bvh.uvMin;
+		r.uvExtent   = bvh.uvExtent;
 		m_nodes.insert(m_nodes.end(), bvh.nodes.begin(), bvh.nodes.end());
 		m_tris.insert(m_tris.end(), bvh.triangles.begin(), bvh.triangles.end());
 	}

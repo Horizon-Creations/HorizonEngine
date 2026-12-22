@@ -43,7 +43,6 @@
 #include <HorizonRendering/GIJitter.h>       // GI: wrapped cone-jitter frame index (all backends)
 #include <HorizonRendering/GIReflectionTier.h> // GI reflections: quality tier + blur reach (shared, D3D/Vulkan)
 #include <HorizonRendering/UnderwaterSurfaceShared.h>  // the tessellated surface for the underwater fog
-#include <HorizonRendering/GiInstanceSurface.h> // GI reflections: a hit's albedo/emissive (all backends)
 #include <HorizonRendering/TemporalAA.h>      // TAA jitter sequence + jittered matrix (shared with D3D11/D3D12)
 #include <HorizonRendering/WorldPreviewGrid.h>  // RenderWorldPreview: grid, background, dump
 #include <HorizonRendering/WorldPreviewFrame.h> // RenderWorldPreview: camera, snapshot, light
@@ -12255,6 +12254,7 @@ void VulkanRenderer::processPendingInvalidations()
             { destroyMaterialTex(it->second); m_graphTexCache.erase(it); }
         if (auto it = m_uiImageCache.find(graphTexKey(id, {})); it != m_uiImageCache.end())
         { destroyUIImage(it->second); m_uiImageCache.erase(it); }
+        m_giSurfaces.invalidateTexture(id);
     }
     m_pendingTexInval.clear();
 
@@ -15813,22 +15813,97 @@ void VulkanRenderer::SetSSRSettings(const SSRSettings& s)
 HE::GiBvh VulkanRenderer::BuildGIBvh(const HE::UUID& meshId)
 {
     HE_PROFILE_SCOPE_N("Vulkan::GiBuildBlas");
-    HE::GiBvh bvh;
-    if (!m_contentManager) return bvh;
-    const StaticMeshAsset* asset = m_contentManager->getStaticMesh(meshId);
-    if (!asset || asset->indices.empty()) return bvh;
-    meshStreamCounters().blasBuilds.fetch_add(1, std::memory_order_relaxed);
-    meshStreamCounters().blasTris.fetch_add(asset->indices.size() / 3, std::memory_order_relaxed);
+    return HE::buildMeshGiBvh(m_contentManager, meshId, m_giBvhCache);
+}
 
-    // Same two layouts the mesh upload path consumes: cooked interleaved
-    // 8-float (position at offset 0) or loose tightly-packed 3-float positions.
-    if (asset->cooked && !asset->interleaved.empty())
-        bvh = m_giBvhCache.build(meshId, asset->interleaved.data(), asset->vertexCount, 8,
-                             asset->indices.data(), asset->indices.size());
-    else if (!asset->vertices.empty())
-        bvh = m_giBvhCache.build(meshId, asset->vertices.data(), asset->vertices.size() / 3, 3,
-                             asset->indices.data(), asset->indices.size());
-    return bvh;
+void VulkanRenderer::retireGiTiles()
+{
+    if (m_giTiles.img || m_giTiles.view || m_giTiles.mem)   // any retired image waits in the height field's list
+        m_retiredHf.push_back({ m_giTiles.img, m_giTiles.view, m_giTiles.mem, static_cast<int>(k_maxFramesInFlight) + 2 });
+    m_giTiles      = GiImage{};
+    m_giTileLayers = 0;
+}
+
+bool VulkanRenderer::updateGiTiles()
+{
+    constexpr uint32_t kMips = HE::GiSurfaceTable::kTileMips;
+    const uint32_t want = m_giSurfaces.tileCapacity();
+    if (want == 0) return false;
+    bool fresh = false;
+    if (!m_giTiles.view || m_giTileLayers != want)
+    {
+        GiImage t;
+        VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        ici.imageType     = VK_IMAGE_TYPE_2D;
+        ici.format        = VK_FORMAT_R8G8B8A8_SRGB;
+        ici.extent        = { HE::GiSurfaceTable::kTileSize, HE::GiSurfaceTable::kTileSize, 1 };
+        ici.mipLevels     = kMips;
+        ici.arrayLayers   = want;
+        ici.samples       = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vkCreateImage(m_device, &ici, nullptr, &t.img) != VK_SUCCESS) return m_giTiles.view != VK_NULL_HANDLE;
+        VkMemoryRequirements mr{};
+        vkGetImageMemoryRequirements(m_device, t.img, &mr);
+        VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        mai.allocationSize  = mr.size;
+        mai.memoryTypeIndex = findMemoryType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        bool ok = vkAllocateMemory(m_device, &mai, nullptr, &t.mem) == VK_SUCCESS
+               && vkBindImageMemory(m_device, t.img, t.mem, 0) == VK_SUCCESS;
+        VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        vci.image = t.img; vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY; vci.format = ici.format;
+        vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, kMips, 0, want };
+        ok = ok && vkCreateImageView(m_device, &vci, nullptr, &t.view) == VK_SUCCESS;
+        if (!ok)
+        {
+            vkDestroyImage(m_device, t.img, nullptr);
+            if (t.mem) vkFreeMemory(m_device, t.mem, nullptr);
+            return m_giTiles.view != VK_NULL_HANDLE;
+        }
+        retireGiTiles();
+        m_giTiles      = t;
+        m_giTileLayers = want;
+        nameImage(t.img, "GI reflection material tiles");
+        m_giSurfaces.markAllDirty();
+        fresh = true;
+    }
+    const std::vector<uint32_t> dirty = m_giSurfaces.takeDirtyTiles();
+    if (dirty.empty() && !fresh) return true;
+
+    VkCommandBuffer cb = uploadCmd();
+    auto barrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
+                       VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage)
+    {
+        VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        b.oldLayout = from; b.newLayout = to;
+        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = m_giTiles.img; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, kMips, 0, m_giTileLayers };
+        b.srcAccessMask = src; b.dstAccessMask = dst;
+        vkCmdPipelineBarrier(cb, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    barrier(fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            fresh ? 0 : VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    for (const uint32_t layer : dirty)
+    {
+        const std::vector<uint8_t>& px = m_giSurfaces.tilePixels(layer);
+        VkBuffer stage = VK_NULL_HANDLE; VkDeviceSize off = 0;
+        if (!stageUpload(px.data(), px.size(), stage, off)) continue;
+        VkBufferImageCopy regions[kMips]{};
+        for (uint32_t m = 0; m < kMips; ++m)
+        {
+            const uint32_t s = HE::GiSurfaceTable::kTileSize >> m;
+            regions[m].bufferOffset     = off;
+            regions[m].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, m, layer, 1 };
+            regions[m].imageExtent      = { s, s, 1 };
+            off += static_cast<VkDeviceSize>(s) * s * 4;
+        }
+        vkCmdCopyBufferToImage(cb, stage, m_giTiles.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kMips, regions);
+    }
+    barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    return true;
 }
 
 void VulkanRenderer::destroyGiBuffer(GiBuffer& b)
@@ -15897,6 +15972,8 @@ void VulkanRenderer::updateGiAccel()
     // with the diffuse GI off (D3D11/D3D12 gate the same way).
     if (!(m_giEnabled || m_giReflEnabled)) return;
 
+    if (m_giReflEnabled) m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+
     // Before any instance reads an offset: a compaction moves the ranges.
     if (m_giBlas.compactIfWasteful())
         HE_LOG_INFO(RHI, "VulkanRenderer: GI BLAS store compacted (%zu meshes, %zu triangles)",
@@ -15945,10 +16022,14 @@ void VulkanRenderer::updateGiAccel()
             m_giLandWeightView[lands.size()] = wm;
             lands.push_back(g);
         }
+        const int32_t tile = m_renderWorld.tileLandscapeIndex;
+        m_giGroundLand     = tile >= 0 ? landRemap[static_cast<size_t>(tile)] : -1;
+        m_giGroundMaterial = m_giSurfaces.addGround(m_renderWorld.tileLandscapeMaterial);
     }
     auto resolveRange = [&](const HE::UUID& id) -> GIBlasRange
     {
         if (const GIBlasRange* r = m_giBlas.find(id)) return *r;
+        if (!m_contentManager || !m_contentManager->getStaticMesh(id)) return {};   // still streaming: ask again, "no geometry" would be cached for good
         return m_giBlas.add(id, BuildGIBvh(id));
     };
     // HW path: build a VkAccelerationStructureInstanceKHR array in EXACTLY the
@@ -16001,25 +16082,18 @@ void VulkanRenderer::updateGiAccel()
         instances.push_back(inst);
         if (m_giReflEnabled)
         {
-            // The shared per-instance surface (HE::giInstanceSurface): a graph
-            // material's folded BaseColor/Emissive instead of the mesh's own
-            // colour, which is plain white for every graph material and would
-            // make each of them reflect white. Written into reflInstances only
-            // (gi_refl.comp's own buffer) — `instances` above keeps
-            // obj.baseColor regardless, so the GI-only image really does stay
-            // exactly what it was. Roughness and metallic of the HIT are not
-            // carried: gi_refl.comp (one segment, no bounce loop) does not
-            // read them either (matches D3D11/D3D12/GL).
-            const HE::GiInstanceSurface surf = HE::giInstanceSurface(obj, m_contentManager, &m_renderWorld.landscapes);
+            // The object's materials with their textures (HE::GiSurfaceTable).
+            // Written into reflInstances only (gi_refl.comp's own buffer) —
+            // `instances` above keeps obj.baseColor regardless, so the GI-only
+            // image really does stay exactly what it was. Roughness and
+            // metallic of the HIT are not read: gi_refl.comp traces one segment
+            // and has no bounce loop (matches D3D11/D3D12/GL).
             GIInstanceGpu reflInst = inst;
             // .a carries the landscape table index + 1 (0 = none); gi_refl.comp never reads it as an alpha.
             const int landSlot = (obj.landscapeIndex >= 0 && obj.landscapeIndex < static_cast<int32_t>(landRemap.size()))
                                      ? landRemap[static_cast<size_t>(obj.landscapeIndex)] : -1;
-            reflInst.baseColor  = glm::vec4(surf.albedo, static_cast<float>(landSlot + 1));
-            reflInst.emissiveRG = static_cast<int32_t>(
-                glm::packHalf2x16(glm::vec2(surf.emissive.r, surf.emissive.g)));
-            reflInst.emissiveB  = static_cast<int32_t>(
-                glm::packHalf2x16(glm::vec2(surf.emissive.b, 0.0f)));
+            reflInst.baseColor  = glm::vec4(HE::GiSurfaceTable::objectTint(obj), static_cast<float>(landSlot + 1));
+            reflInst.materials  = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
             reflInstances.push_back(reflInst);
         }
         if (logInst)
@@ -16111,6 +16185,8 @@ void VulkanRenderer::updateGiAccel()
         const GILandGpu dummy{};
         uploadGiBuffer(m_giLandBuf[m_currentFrame], lands.empty() ? &dummy : lands.data(),
                        std::max<size_t>(lands.size(), 1) * sizeof(GILandGpu));
+        const std::vector<HE::GiMaterialGpu>& mats = m_giSurfaces.materials();
+        uploadGiBuffer(m_giMatBuf[m_currentFrame], mats.data(), mats.size() * sizeof(HE::GiMaterialGpu));
     }
 
     // HW path: upload this frame's TLAS instance array (host-visible ring slot,
@@ -16141,6 +16217,9 @@ void VulkanRenderer::destroyGiAccel()
     destroy(m_giTriBuf);
     for (GiBuffer& b : m_giInstanceBuf) destroy(b);
     for (GiBuffer& b : m_giShadowInstanceBuf) destroy(b);
+    for (GiBuffer& b : m_giMatBuf) destroy(b);
+    retireGiTiles();
+    m_giSurfaces.clear();
     retireGiHeightfield();
     for (auto& r : m_retiredHf)   // destroyGiAccel runs with the device idle (shutdown / GI off)
     {
@@ -16551,8 +16630,9 @@ struct GiReflUBOData
 {
     glm::vec4 camPos, sunDir, sunColor, ambient, gridOrigin, gridCounts, reflParams, frame, rays;
     glm::vec4 lightPosRange[8], lightColorType[8], lightDirCos[8];
+    HE::GiReflGround ground;
 };
-static_assert(sizeof(GiReflUBOData) == (9 + 24) * 16, "must match gi_refl.comp's GiReflUBO");
+static_assert(sizeof(GiReflUBOData) == (9 + 24 + 7) * 16, "must match gi_refl.comp's GiReflUBO");
 // The G-buffer position is the shadow-ray ORIGIN (pos + N*0.05). It holds the
 // ABSOLUTE world position, so it must be fp32: as RGBA16F the ULP passes the
 // 5 cm normal offset at |coord| >= ~100 m and every surface self-shadows in
@@ -17846,6 +17926,9 @@ void VulkanRenderer::createGiReflPipelines()
         rvtTables,                                                                            // 13: 4 page tables (giRvtAlbedo)
         bindOf(14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),   // 14: the pool's hot albedo
         bindOf(15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),   // 15: ... cold albedo
+        bindOf(16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),   // 16: the hits' materials
+        bindOf(17, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),   // 17: ... and their textures
+        bindOf(18, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),   // 18: the tile landscape's height clipmap
     }, m_giReflDSL);
     // gi_refl_blur.frag / gi_refl_mix.frag: 3 samplers (blur uses only binding
     // 0; shared layout, unused bindings hold valid views — same convention as
@@ -17983,8 +18066,8 @@ void VulkanRenderer::createGiReflPipelines()
     // +6 per frame set over the plain bindings (3,4,5,6,12 + landWeights x4 = 9): rvtTables x4 (13) + the pool's
     // hot/cold albedo (14, 15) — a landscape drawn from the RVT (giRvtAlbedo).
     VkDescriptorPoolSize ps[4] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         k_maxFramesInFlight * 4 },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, k_maxFramesInFlight * 15 + 4 * 3 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         k_maxFramesInFlight * 5 },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, k_maxFramesInFlight * 17 + 4 * 3 },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          k_maxFramesInFlight * 1 },
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         k_maxFramesInFlight * 1 },
     };
@@ -18071,6 +18154,9 @@ void VulkanRenderer::createGiReflHwPipeline()
         bindOf(13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4), // a landscape drawn from the RVT: its page table
         bindOf(14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),    // ... the pool's hot albedo
         bindOf(15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),    // ... cold albedo
+        bindOf(16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),            // the hits' materials
+        bindOf(17, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),    // ... and their textures
+        bindOf(18, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),    // the tile landscape's height clipmap
     };
     VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     slci.bindingCount = static_cast<uint32_t>(binds.size());
@@ -18093,8 +18179,8 @@ void VulkanRenderer::createGiReflHwPipeline()
     vkDestroyShaderModule(m_device, cs, nullptr);
     if (!pipeOk) { fail("GI HW reflection pipeline creation failed"); return; }
     VkDescriptorPoolSize ps[5] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             k_maxFramesInFlight * 4 },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     k_maxFramesInFlight * 15 }, // +6: rvtTables x4 (13), hot/cold (14, 15)
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             k_maxFramesInFlight * 5 },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     k_maxFramesInFlight * 17 }, // +8: rvtTables x4 (13), hot/cold (14, 15), tiles (17), heights (18)
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,              k_maxFramesInFlight * 1 },
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,             k_maxFramesInFlight * 1 },
         { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, k_maxFramesInFlight * 1 },
@@ -18268,7 +18354,7 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
     if (!m_giReflRaw.img || !m_giNodeBuf.buf || !m_giTriBuf.buf || m_giInstanceCount == 0) return false;
 
     const uint32_t fi = m_currentFrame;
-    if (!m_giReflSet[fi] || !m_giReflInstanceBuf[fi].buf || !m_giLandBuf[fi].buf) return false;
+    if (!m_giReflSet[fi] || !m_giReflInstanceBuf[fi].buf || !m_giLandBuf[fi].buf || !m_giMatBuf[fi].buf || !updateGiTiles()) return false;
     const HE::GIReflTier tier = HE::giReflTierFor(m_giReflQuality, m_giReflBlurEnabled);
     // The ray-query kernel when this frame's TLAS is up (it holds the same instances in the same order as the
     // reflection instance list); otherwise the software kernel over the BVH SSBOs.
@@ -18315,6 +18401,9 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
                                            * static_cast<float>(std::max(outputHeight, 1)));
     cb.rays       = glm::vec4(static_cast<float>(tier.rays), static_cast<float>(m_giInstanceCount),
                               m_skyReflValid ? 1.0f : 0.0f, radiansPerPixel);
+    // The tile landscape's ground: no mesh, marched in its height clipmap (updateGiAccel uploaded it).
+    const GiHeightfield* groundHf = m_giHfActive && m_giHfView ? HE::reflectedGround(m_renderWorld.heightfields) : nullptr;
+    if (groundHf) cb.ground = HE::giReflGround(*groundHf, m_giHfTopLevel, m_giHfMaxH, m_giGroundLand, m_giGroundMaterial);
     if (!uploadGiBuffer(m_giReflUBO[fi], &cb, sizeof(cb), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) return false;
 
     {
@@ -18356,7 +18445,10 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         VkDescriptorImageInfo rvtColdII { m_rvtLinearSampler, m_rvtCold[0].view ? m_rvtCold[0].view : m_whiteArrayView,
                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        VkWriteDescriptorSet w[16]{};
+        VkDescriptorBufferInfo matBI   { m_giMatBuf[fi].buf, 0, VK_WHOLE_SIZE };
+        VkDescriptorImageInfo  tilesII { m_albedoSampler, m_giTiles.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }; // trilinear + repeat
+        VkDescriptorImageInfo  hfII    { m_giPointSampler, groundHf ? m_giHfView : m_giGBufPos.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkWriteDescriptorSet w[19]{};
         auto wBuf = [&](int idx, uint32_t b, VkDescriptorType t, const VkDescriptorBufferInfo* bi)
         { w[idx] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }; w[idx].dstSet = reflSet;
           w[idx].dstBinding = b; w[idx].descriptorCount = 1; w[idx].descriptorType = t; w[idx].pBufferInfo = bi; };
@@ -18398,6 +18490,9 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
         ++nW;
         wImg(static_cast<int>(nW++), 14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &rvtHotII);
         wImg(static_cast<int>(nW++), 15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &rvtColdII);
+        wBuf(static_cast<int>(nW++), 16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &matBI);
+        wImg(static_cast<int>(nW++), 17, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &tilesII);
+        wImg(static_cast<int>(nW++), 18, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &hfII);
         vkUpdateDescriptorSets(m_device, nW, w, 0, nullptr);
     }
 

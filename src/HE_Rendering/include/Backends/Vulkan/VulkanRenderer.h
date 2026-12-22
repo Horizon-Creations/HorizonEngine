@@ -23,6 +23,7 @@
 #include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/GiBvh.h>
 #include <HorizonRendering/GiBlasStore.h>
+#include <HorizonRendering/GiSurfaceTable.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
 #include <Types/UUID.h>
@@ -1942,17 +1943,17 @@ private:
 	{
 		glm::mat4 invTransform{1.0f};
 		glm::vec4 baseColor{1.0f};
-		// emissiveRG / emissiveB hold the hit's emissive as packed halves (r,g
-		// and b,0) for gi_refl.comp's giHitEmissive — the former pad words, so
-		// the struct stays 96 bytes and the shadow/probe kernels (which only
-		// read nodeOffset/triOffset) keep reading it unchanged. Only meaningful
-		// in m_giReflInstanceBuf (updateGiAccel's reflection-only copy, with the
-		// graph material folded in via HE::giInstanceSurface) — m_giInstanceBuf,
+		// materials = the object's run in gi_refl.comp's material table, first |
+		// count << 24 (HE::GiSurfaceTable) — a former pad word, so the struct
+		// stays 96 bytes and the shadow/probe kernels (which only read
+		// nodeOffset/triOffset) keep reading it unchanged. Only meaningful in
+		// m_giReflInstanceBuf (updateGiAccel's reflection-only copy, whose
+		// baseColor is the object's own tint) — m_giInstanceBuf,
 		// the one gi_shadow.comp/gi_probe.comp read, keeps obj.baseColor
 		// regardless of whether reflections are on (Thema 191 step 11: a shared
 		// buffer here made the diffuse-GI bounce colour change whenever
 		// reflections got toggled).
-		int32_t   nodeOffset = 0, triOffset = 0, emissiveRG = 0, emissiveB = 0;
+		int32_t   nodeOffset = 0, triOffset = 0, materials = 0, unused = 0;
 	};
 	static_assert(sizeof(GIInstanceGpu) == 96, "gi_*.comp's GiInst is 96 bytes (invTransform + baseColor + offsets)");
 	struct GiBuffer // host-visible, persistently mapped
@@ -2096,11 +2097,19 @@ private:
 	int            m_giShadowInstanceCount = 0;
 	struct RetiredHf { VkImage img; VkImageView view; VkDeviceMemory mem; int frames; };
 	std::vector<RetiredHf> m_retiredHf;   // replaced height-field images, freed once no frame in flight reads them
-	// gi_refl.comp's own copy of the ring above: folded graph-material colour
-	// (HE::giInstanceSurface) instead of obj.baseColor, only built/uploaded
-	// while m_giReflEnabled. Kept separate from m_giInstanceBuf so enabling
+	// gi_refl.comp's own copy of the ring above: it names the object's materials
+	// instead of carrying obj.baseColor, only built/uploaded while
+	// m_giReflEnabled. Kept separate from m_giInstanceBuf so enabling
 	// reflections never changes what gi_probe.comp bounces (Thema 191 step 11).
 	GiBuffer m_giReflInstanceBuf[3];
+	// Those materials (binding 16, same ring) and their textures, one array of tiles (binding 17) — GiSurfaceTable.h.
+	HE::GiSurfaceTable m_giSurfaces;
+	GiBuffer           m_giMatBuf[3];
+	GiImage            m_giTiles;
+	uint32_t           m_giTileLayers = 0;
+	int                m_giGroundLand = -1, m_giGroundMaterial = 0;   // the tile landscape in the two tables, this frame
+	bool updateGiTiles();   // makes the array the size the table wants, writes what is new; false = no array
+	void retireGiTiles();
 	// Painted / auto landscapes for gi_refl.comp (HE::GiLandscape, GiLandscape.h): one table entry each, capped at
 	// HE::kGiMaxLandscapes, with a weightmap view per entry (the white fallback for an auto entry or one not
 	// resident). Only kept current while m_giReflEnabled. Mirrors the kernel's GiLand — 224 bytes, std430. rvtA/

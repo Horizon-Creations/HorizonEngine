@@ -22,7 +22,8 @@
 #include <HorizonRendering/CloudDeck.h>      // which transparent draws lie behind the 3D cloud deck
 #include <HorizonRendering/SkyShaderSource.h> // kSkyFS + kSkyFuncGLSL, shared with Vulkan/D3D
 #include <HorizonRendering/LightPacking.h>   // shared GPU light packing
-#include <HorizonRendering/GiInstanceSurface.h> // shared flat surface for a GI/reflection hit
+#include <HorizonRendering/GiInstanceSurface.h> // shared flat surface for a probe ray's hit
+#include <HorizonRendering/MaterialScalars.h>   // resolveMetallicRoughness: how rough a graph material is
 #include <HorizonRendering/WeatherParticleSeed.h> // shared rain/snow pool seeding
 #include <HorizonRendering/WorldPreviewGrid.h>    // shared world-preview ground + grid
 #include <HorizonRendering/UnderwaterCausticsShared.h> // shared wave trains for the caustic pass
@@ -1872,9 +1873,10 @@ void main()
 static const char* kGiTraversalGLSL = R"GLSL(
 struct GiNode { vec4 d0; vec4 d1; }; // d0.xyz bmin, d0.w leftFirst (int bits), d1.xyz bmax, d1.w triCount (int bits)
 struct GiTri  { vec4 v0; vec4 v1; vec4 v2; };
-// baseColor.a = metallic, emissive.a = roughness (HE::giInstanceSurface —
-// mirrors OpenGLRenderer::GIInstanceGpu; 112 bytes, std430 stride 112).
-struct GiInst { mat4 invTransform; vec4 baseColor; vec4 emissive; ivec4 offsets; }; // offsets.x = nodeOffset, .y = triOffset, .z = landscape index (-1 = none)
+// baseColor = the flat surface a probe ray bounces (HE::giInstanceSurface, a = metallic);
+// a reflection reads `tint` (the object's own) and its run in giMats, offsets.w = first |
+// count << 24 (HE::GiSurfaceTable). Mirrors OpenGLRenderer::GIInstanceGpu; 112 bytes, std430.
+struct GiInst { mat4 invTransform; vec4 baseColor; vec4 tint; ivec4 offsets; }; // offsets.x = nodeOffset, .y = triOffset, .z = landscape index (-1 = none)
 // Painted landscape — HE::GiLandscape / GILandGpu. std430 keeps the mat4 and the
 // vec4s naturally aligned, so the CPU struct maps 1:1.
 // cfg: xy = 1/(sizeX,sizeZ), z = uvTiling, w = layer count (< 0 = auto landscape:
@@ -1999,69 +2001,7 @@ int giSceneClosestHit(vec3 o, vec3 d, float tMin, float tMax, out float tOut)
 // The probe/shadow kernels deliberately keep calling the cheaper pair above —
 // their hit shading is low-frequency and the extra register pressure is not
 // worth it (docs/gi-reflections-plan.md P4/P5).
-bool giBlasHitTri(int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax,
-                  out float tOut, out int triOut)
-{
-	tOut   = tMax;
-	triOut = -1;
-	vec3 invD = 1.0 / d;
-	int stack[64];
-	int sp = 0;
-	stack[sp++] = nodeOfs;
-	bool hit = false;
-	float best = tMax;
-	while (sp > 0)
-	{
-		GiNode n = giNodes[stack[--sp]];
-		vec3 t0 = (n.d0.xyz - o) * invD;
-		vec3 t1 = (n.d1.xyz - o) * invD;
-		vec3 lo = min(t0, t1);
-		vec3 hi = max(t0, t1);
-		float tN = max(max(lo.x, lo.y), max(lo.z, tMin));
-		float tF = min(min(hi.x, hi.y), min(hi.z, best));
-		if (tN > tF) continue;
-		int leftFirst = floatBitsToInt(n.d0.w);
-		int triCount  = floatBitsToInt(n.d1.w);
-		if (triCount > 0)
-		{
-			for (int i = 0; i < triCount; ++i)
-			{
-				int   ti = triOfs + leftFirst + i;
-				float t;
-				if (giTriHit(giTris[ti], o, d, tMin, best, t))
-				{
-					hit = true; best = t; tOut = t; triOut = ti;
-				}
-			}
-		}
-		else if (sp + 2 <= 64)
-		{
-			stack[sp++] = nodeOfs + leftFirst;
-			stack[sp++] = nodeOfs + leftFirst + 1;
-		}
-	}
-	return hit;
-}
-
-// Closest hit across all instances with the triangle index; -1 = miss.
-int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut, out int triOut)
-{
-	int   bestInst = -1;
-	float best     = tMax;
-	triOut = -1;
-	for (int i = 0; i < uGiInstanceCount; ++i)
-	{
-		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
-		vec3 dL = mat3(giInsts[i].invTransform) * d;
-		float t; int tri;
-		if (giBlasHitTri(giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, best, t, tri))
-		{
-			best = t; bestInst = i; triOut = tri;
-		}
-	}
-	tOut = best;
-	return bestInst;
-}
+// (giBlasHitTri / giSceneClosestHitTri live in kGiReflCS: they ask its materials for holes.)
 
 // World-space geometric normal of triangle `tri` on instance `inst`, facing
 // AGAINST the incoming ray. The BVH triangles are OBJECT space, so the normal
@@ -2646,8 +2586,145 @@ uniform vec4 uLightDirCos[8];    // xyz spot travel dir, w cos(half angle)
 // nothing and the composite's cloudless cubemap shows instead.
 uniform samplerCube uSkyRefl;
 uniform float uSkyReflValid;
+// What a hit shows: the materials of the ray tracing scene and their textures (HE::GiMaterialGpu and
+// HE::GiSurfaceTable, GiSurfaceTable.h). A colour = tile(uv * xf.xy + xf.zw)[channel] * mul + add.
+struct GiMat { vec4 base; vec4 baseUv; vec4 baseAdd; vec4 emis; vec4 emisUv; vec4 emisAdd; vec4 mask; vec4 maskUv; vec4 misc; };
+layout(std430, binding = 4) readonly buffer GiMats { GiMat giMats[]; };
+uniform sampler2DArray uGiTiles; // 256 x 256 sRGB with 9 mips, trilinear + repeat, one layer per texture
+uniform vec4 uGround;            // the tile landscape: x = its entry in giLands + 1 (0 = not an auto landscape), y = its material in giMats
+// The ray being traced, for the hole test (giHoleAt), and what a pixel covers along it: x per metre, y at its start.
+vec3 gRayO, gRayD;
+vec2 gPixel;
+bool giHoleAt(int inst, int tri, float t);
+uniform float uPixelAngle;       // radians per screen pixel (the scene's real height, not the trace's): the mip of a hit's textures
 
 const int kOctSize = 8; // must match OpenGLRenderer::kGIProbeOctSize
+
+// Closest hit over one instance's BLAS that also reports WHICH triangle of giTris[] was hit.
+bool giBlasHitTri(int inst, int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax,
+                  out float tOut, out int triOut)
+{
+	tOut   = tMax;
+	triOut = -1;
+	vec3 invD = 1.0 / d;
+	int stack[64];
+	int sp = 0;
+	stack[sp++] = nodeOfs;
+	bool hit = false;
+	float best = tMax;
+	while (sp > 0)
+	{
+		GiNode n = giNodes[stack[--sp]];
+		vec3 t0 = (n.d0.xyz - o) * invD;
+		vec3 t1 = (n.d1.xyz - o) * invD;
+		vec3 lo = min(t0, t1);
+		vec3 hi = max(t0, t1);
+		float tN = max(max(lo.x, lo.y), max(lo.z, tMin));
+		float tF = min(min(hi.x, hi.y), min(hi.z, best));
+		if (tN > tF) continue;
+		int leftFirst = floatBitsToInt(n.d0.w);
+		int triCount  = floatBitsToInt(n.d1.w);
+		if (triCount > 0)
+		{
+			for (int i = 0; i < triCount; ++i)
+			{
+				int   ti = triOfs + leftFirst + i;
+				float t;
+				// A hole is no hit: asked here, a forest of leaf cards is one walk and not one per card.
+				if (giTriHit(giTris[ti], o, d, tMin, best, t) && (giInsts[inst].offsets.w >= 0 || !giHoleAt(inst, ti, t)))
+				{
+					hit = true; best = t; tOut = t; triOut = ti;
+				}
+			}
+		}
+		else if (sp + 2 <= 64)
+		{
+			stack[sp++] = nodeOfs + leftFirst;
+			stack[sp++] = nodeOfs + leftFirst + 1;
+		}
+	}
+	return hit;
+}
+
+// Closest hit across all instances with the triangle index; -1 = miss.
+int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut, out int triOut)
+{
+	int   bestInst = -1;
+	float best     = tMax;
+	triOut = -1;
+	for (int i = 0; i < uGiInstanceCount; ++i)
+	{
+		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
+		vec3 dL = mat3(giInsts[i].invTransform) * d;
+		float t; int tri;
+		if (giBlasHitTri(i, giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, best, t, tri))
+		{
+			best = t; bestInst = i; triOut = tri;
+		}
+	}
+	tOut = best;
+	return bestInst;
+}
+
+// Where on its mesh a hit lies: the material (index into giMats), the triangle's packed UV at the hit and the
+// UV area one square metre covers (for the mip). HE::packGiTriangleAttributes wrote the .w lanes. Mirrors the
+// HLSL, Vulkan and Metal kernels line for line.
+struct GiHitUv { int mat; vec2 uv; float uvArea; };
+GiHitUv giHitUv(int inst, int tri, vec3 hitPos)
+{
+	GiTri t = giTris[tri];
+	mat3  toObj = mat3(giInsts[inst].invTransform);
+	uvec3 w  = uvec3(floatBitsToUint(t.v0.w), floatBitsToUint(t.v1.w), floatBitsToUint(t.v2.w));
+	vec2  a  = vec2(float(w.x >> 16u), float(w.x & 0x3FFFu)) / 16383.0;
+	vec2  b  = vec2(float(w.y >> 16u), float(w.y & 0x3FFFu)) / 16383.0;
+	vec2  c  = vec2(float(w.z >> 16u), float(w.z & 0x3FFFu)) / 16383.0;
+	int slot = int(((w.x >> 14u) & 3u) | (((w.y >> 14u) & 3u) << 2u) | (((w.z >> 14u) & 3u) << 4u));
+	vec3  e1 = t.v1.xyz - t.v0.xyz, e2 = t.v2.xyz - t.v0.xyz;
+	vec3  n  = cross(e1, e2);
+	vec3  p  = (giInsts[inst].invTransform * vec4(hitPos, 1.0)).xyz - t.v0.xyz;
+	float nn = max(dot(n, n), 1e-20);
+	float u  = dot(cross(p, e2), n) / nn;
+	float v  = dot(cross(e1, p), n) / nn;
+	GiHitUv h;
+	int run  = giInsts[inst].offsets.w;
+	h.mat    = (run & 0xFFFFFF) + min(slot, max(((run >> 24) & 127) - 1, 0));
+	h.uv     = a + (b - a) * u + (c - a) * v;
+	float area = length(transpose(toObj) * n) / max(abs(determinant(toObj)), 1e-20); // the triangle in world space, twice
+	h.uvArea = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / max(area, 1e-12);
+	return h;
+}
+
+// One texture of a material at that place. `code` = channel (0 rgb, 1..4 one lane) + 8 for the mean; `footprint` =
+// metres the reflected pixel covers there.
+vec4 giTile(float layer, vec4 xf, float code, GiHitUv h, float footprint)
+{
+	int   ch  = int(code + 0.5);
+	float lod = (ch >= 8) ? 8.0
+	          : clamp(0.5 * log2(max(h.uvArea * abs(xf.x * xf.y) * 65536.0 * footprint * footprint, 1e-9)), 0.0, 8.0);
+	vec4  s   = textureLod(uGiTiles, vec3(h.uv * xf.xy + xf.zw, layer), lod);
+	ch = ch & 7;
+	return (ch == 0) ? s : (ch == 1) ? s.xxxx : (ch == 2) ? s.yyyy : (ch == 3) ? s.zzzz : s.wwww;
+}
+
+// Has the material a hole where the traced ray meets this triangle: Masked and below its cutoff (leaves on cards)?
+bool giHoleAt(int inst, int tri, float t)
+{
+	GiHitUv h = giHitUv(inst, tri, gRayO + gRayD * t);
+	GiMat   m = giMats[h.mat];
+	return m.mask.z > 0.0 && giTile(m.mask.w, m.maskUv, m.misc.x, h, gPixel.y + gPixel.x * t).x * m.mask.x + m.mask.y < m.mask.z;
+}
+
+// The closest hit that is not a hole: the traversal passes over those itself. `pixel` = metres one pixel covers per
+// metre of ray, `pixel0` = at its start.
+int giSceneVisibleHitTri(vec3 o, vec3 d, float tMin, float tMax, float pixel, float pixel0,
+                         out float tOut, out int triOut, out GiHitUv hit)
+{
+	gRayO = o; gRayD = d; gPixel = vec2(pixel, pixel0);
+	hit.mat = 0; hit.uv = vec2(0.0); hit.uvArea = 0.0;
+	int inst = giSceneClosestHitTri(o, d, tMin, tMax, tOut, triOut);
+	if (inst >= 0) hit = giHitUv(inst, triOut, o + d * tOut);
+	return inst;
+}
 
 // Auto landscape material at a hit: the graph's masks from the hit's slope and
 // world height over the slices' mean colours. Mirrors HE::giAutoLandscapeAlbedo
@@ -2823,8 +2900,9 @@ void main()
 		if (dot(Rs, N) <= 0.0) Rs = R;
 	}
 
-	float dist; int tri;
-	int hitInst = giSceneClosestHitTri(origin, Rs, 0.02, max(uReflParams.x, 1.0), dist, tri);
+	float dist; int tri; GiHitUv hit;
+	float camDist = length(pv.xyz - uCamPos.xyz);
+	int hitInst = giSceneVisibleHitTri(origin, Rs, 0.02, max(uReflParams.x, 1.0), uPixelAngle, camDist * uPixelAngle, dist, tri, hit);
 
 	// Tile landscape (Thema 326 step 16): ray-marched against the GI height clipmap instead of a
 	// BVH/BLAS instance — LandscapeRuntime draws tile patches through SetLandscapeProvider, not
@@ -2857,17 +2935,31 @@ void main()
 		dist   = hfT;
 		hitPos = origin + Rs * hfT;
 		hitN   = hfN; // uHfWorldToLocal is translation-only here, so the local normal IS the world one
-		// shortcut: flat placeholder colour, no painted weights or auto-material slices yet (needs a
-		// weight clipmap in LandscapeGi, or resolving LandscapeWorldComponent::textureGroup's
-		// AutoLandscapeGroup array) — see docs/landscape-reflections-design-2026-11-19.md §5.
-		albedo   = vec3(0.3, 0.32, 0.26);
+		// Its own colour, like the other backends' kernels: the auto landscape's rule by slope and height,
+		// else its material's mean (HE::GiSurfaceTable::addGround).
+		GiMat mat  = giMats[int(uGround.y)];
+		int   gl   = int(uGround.x + 0.5) - 1;
+		hit.mat = int(uGround.y); hit.uv = vec2(0.0); hit.uvArea = 0.0;
+		albedo = mat.baseAdd.rgb;
+		if (mat.base.w >= 0.0) albedo += giTile(mat.base.w, mat.baseUv, mat.baseAdd.w, hit, 0.0).rgb * mat.base.rgb;
+		if (gl >= 0 && gl < uGiLandCount && giLands[gl].cfg.w < -0.5) albedo = giAutoLandAlbedo(gl, hitPos, hitN);
 		emissive = vec3(0.0);
 	}
 	else
 	{
 		hitPos = origin + Rs * dist;
 		hitN   = giHitNormal(hitInst, tri, Rs);
-		albedo = giInsts[hitInst].baseColor.rgb;
+		// The material at this point, with its textures. The mip follows what one SCREEN pixel covers there,
+		// seen through the mirror, widened by the lobe; 1 / cos stretches it one way only, so half of it (the
+		// square root) goes into a mip that is the same in both.
+		GiMat mat   = giMats[hit.mat];
+		float cover = (camDist + dist) * uPixelAngle / sqrt(max(abs(dot(Rs, hitN)), 0.1)) + dist * rm.x * rm.x;
+		albedo = mat.baseAdd.rgb;
+		if (mat.base.w >= 0.0) albedo += giTile(mat.base.w, mat.baseUv, mat.baseAdd.w, hit, cover).rgb * mat.base.rgb;
+		albedo = max(albedo, vec3(0.0)) * giInsts[hitInst].tint.rgb;
+		emissive = mat.emisAdd.rgb;
+		if (mat.emis.w >= 0.0) emissive += giTile(mat.emis.w, mat.emisUv, mat.emisAdd.w, hit, cover).rgb * mat.emis.rgb;
+		emissive = max(emissive, vec3(0.0));
 		// Landscape hit: the paint at THIS point instead of one flat colour for the
 		// whole terrain. A landscape is a heightfield over an axis-aligned local
 		// rect whose mesh UVs are linear in it, so the hit POSITION recovers the UV
@@ -2898,7 +2990,6 @@ void main()
 			}
 			albedo = (wsum > 1e-4) ? lsum / wsum : giLands[li].layer[0].rgb;
 		}
-		emissive = giInsts[hitInst].emissive.rgb;
 	}
 
 	// ── Hit shading: one bounce, then the probe field ────────────────────────
@@ -6754,23 +6845,42 @@ void OpenGLRenderer::SetSSRSettings(const SSRSettings& s)
 HE::GiBvh OpenGLRenderer::BuildGIBvh(const HE::UUID& meshId)
 {
 	HE_PROFILE_SCOPE_N("GL::GiBuildBlas");
-	HE::GiBvh bvh;
-	if (!m_contentManager) return bvh;
-	const StaticMeshAsset* asset = m_contentManager->getStaticMesh(meshId);
-	if (!asset || asset->indices.empty()) return bvh;
-	meshStreamCounters().blasBuilds.fetch_add(1, std::memory_order_relaxed);
-	meshStreamCounters().blasTris.fetch_add(asset->indices.size() / 3, std::memory_order_relaxed);
+	return HE::buildMeshGiBvh(m_contentManager, meshId, m_giBvhCache);
+}
 
-	// Same two layouts ResolveMesh uploads: cooked = interleaved 8-float
-	// (position at offset 0, matching Metal's BLAS vertex descriptor), loose =
-	// tightly packed 3-float positions.
-	if (asset->cooked && !asset->interleaved.empty())
-		bvh = m_giBvhCache.build(meshId, asset->interleaved.data(), asset->vertexCount, 8,
-		                     asset->indices.data(), asset->indices.size());
-	else if (!asset->vertices.empty())
-		bvh = m_giBvhCache.build(meshId, asset->vertices.data(), asset->vertices.size() / 3, 3,
-		                     asset->indices.data(), asset->indices.size());
-	return bvh;
+// The array of material tiles as large as the table wants it, with what is new written into it.
+void OpenGLRenderer::UpdateGiTiles()
+{
+	const uint32_t want = m_giSurfaces.tileCapacity();
+	if (want == 0) return;
+	constexpr GLsizei kMips = static_cast<GLsizei>(HE::GiSurfaceTable::kTileMips);
+	constexpr GLsizei kSize = static_cast<GLsizei>(HE::GiSurfaceTable::kTileSize);
+	if (!m_giTileTex || m_giTileLayers != want)
+	{
+		if (m_giTileTex) glDeleteTextures(1, &m_giTileTex);   // immutable storage: a new size needs a new name
+		glGenTextures(1, &m_giTileTex);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, m_giTileTex);
+		glTexStorage3D(GL_TEXTURE_2D_ARRAY, kMips, GL_SRGB8_ALPHA8, kSize, kSize, static_cast<GLsizei>(want));
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+		m_giTileLayers = want;
+		m_giSurfaces.markAllDirty();
+	}
+	glBindTexture(GL_TEXTURE_2D_ARRAY, m_giTileTex);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	for (const uint32_t layer : m_giSurfaces.takeDirtyTiles())
+	{
+		const uint8_t* src = m_giSurfaces.tilePixels(layer).data();
+		for (GLint m = 0; m < kMips; ++m)
+		{
+			const GLsizei s = kSize >> m;
+			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, m, 0, 0, static_cast<GLint>(layer), s, s, 1, GL_RGBA, GL_UNSIGNED_BYTE, src);
+			src += static_cast<size_t>(s) * static_cast<size_t>(s) * 4;
+		}
+	}
+	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 }
 
 // One of the store's two arrays into its SSBO (`cap` elements). Between
@@ -6802,6 +6912,8 @@ void OpenGLRenderer::UpdateGIAccel()
 	// passes, so the build also runs when ONLY they are enabled.
 	if (!(m_giEnabled || m_giReflEnabled) || !m_giSupported) return;
 
+	if (m_giReflEnabled) m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+
 	// Before any instance reads an offset: a compaction moves the ranges.
 	if (m_giBlas.compactIfWasteful())
 		HE_LOG_INFO(RHI, "OpenGLRenderer: GI BLAS store compacted (%zu meshes, %zu triangles)",
@@ -6814,6 +6926,7 @@ void OpenGLRenderer::UpdateGIAccel()
 	auto resolveRange = [&](const HE::UUID& id) -> GIBlasRange
 	{
 		if (const GIBlasRange* r = m_giBlas.find(id)) return *r;
+		if (!m_contentManager || !m_contentManager->getStaticMesh(id)) return {};   // still streaming: ask again, "no geometry" would be cached for good
 		return m_giBlas.add(id, BuildGIBvh(id));
 	};
 	const HE::GiCasterFilter casterFilter = HE::GiCasterFilter::For(m_renderWorld, m_giReflEnabled);   // GiCasterRange.h
@@ -6831,17 +6944,23 @@ void OpenGLRenderer::UpdateGIAccel()
 		// Default-cube fallback — an entity without a resolvable mesh asset
 		// RENDERS as the default cube (draw-loop fallback), so it must occlude
 		// as one too, or plain cube entities cast no GI shadow at all.
-		GIBlasRange range = resolveRange(obj.meshAssetId);
-		if (!range.valid) range = resolveRange(HE::kDefaultCubeMeshId);
+		HE::UUID    effectiveId = obj.meshAssetId;
+		GIBlasRange range       = resolveRange(effectiveId);
+		if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
 		if (!range.valid) continue;
-		// Flat per-instance surface (albedo/emissive/metallic/roughness): the
-		// shared resolution, so a graph material's folded BaseColor reaches the
-		// kernels instead of plain white — see HE::giInstanceSurface.
+		// Flat per-instance surface for the probe kernel: the shared
+		// resolution, so a graph material's folded BaseColor reaches it instead
+		// of plain white — see HE::giInstanceSurface. A reflection reads the
+		// materials themselves (HE::GiSurfaceTable).
 		const HE::GiInstanceSurface surf = HE::giInstanceSurface(obj, m_contentManager);
 		GIInstanceGpu inst;
 		inst.invTransform = glm::inverse(obj.transform);
 		inst.baseColor    = glm::vec4(surf.albedo,   surf.metallic);
-		inst.emissive     = glm::vec4(surf.emissive, surf.roughness);
+		if (m_giReflEnabled && casterFilter.keeps(obj))
+		{
+			inst.tint      = glm::vec4(HE::GiSurfaceTable::objectTint(obj), 1.0f);
+			inst.materials = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
+		}
 		inst.nodeOffset   = range.nodeOffset;
 		inst.triOffset    = range.triOffset;
 		inst.landIndex    = obj.landscapeIndex;   // paint sampling at the hit
@@ -6851,6 +6970,17 @@ void OpenGLRenderer::UpdateGIAccel()
 	m_giInstanceCount = static_cast<int>(m_giInstancesCpu.size());
 	meshStreamCounters().giInstances.store(static_cast<uint32_t>(m_giInstanceCount), std::memory_order_relaxed);
 	if (m_giInstanceCount == 0) return;
+
+	if (m_giReflEnabled)
+	{
+		m_giGroundMaterial = m_giSurfaces.addGround(m_renderWorld.tileLandscapeMaterial);
+		const std::vector<HE::GiMaterialGpu>& mats = m_giSurfaces.materials();
+		if (!m_giMatSSBO) glGenBuffers(1, &m_giMatSSBO);
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_giMatSSBO);
+		glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(mats.size() * sizeof(HE::GiMaterialGpu)),
+		             mats.data(), GL_DYNAMIC_DRAW);
+		UpdateGiTiles();
+	}
 
 	// ── Painted-landscape table ──────────────────────────────────────────────
 	// One entry (+ its weightmap texture) per terrain the extractor found
@@ -6957,6 +7087,10 @@ void OpenGLRenderer::DestroyGIAccel()
 	if (m_giTriSSBO)      { glDeleteBuffers(1, &m_giTriSSBO);      m_giTriSSBO = 0; }
 	if (m_giInstanceSSBO) { glDeleteBuffers(1, &m_giInstanceSSBO); m_giInstanceSSBO = 0; }
 	if (m_giLandSSBO)     { glDeleteBuffers(1, &m_giLandSSBO);     m_giLandSSBO     = 0; }
+	if (m_giMatSSBO)      { glDeleteBuffers(1, &m_giMatSSBO);      m_giMatSSBO      = 0; }
+	if (m_giTileTex)      { glDeleteTextures(1, &m_giTileTex);     m_giTileTex      = 0; }
+	m_giTileLayers = 0;
+	m_giSurfaces.clear();
 	m_giLandWeightTex.clear();
 	m_giLandCount = 0;
 	m_giNodeCap = m_giTriCap = 0;
@@ -7407,6 +7541,9 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 			glm::vec3 dcBase = dc.baseColor;
 			float     dcMetal = dc.metallic, dcRough = dc.roughness, dcOpacity = dc.opacity;
 			ResolveMaterialParams(dc.materialAssetId, dcBase, dcMetal, dcRough, dcOpacity);
+			if (!dc.paramOverride.empty() && m_contentManager)
+				if (const MaterialAsset* ma = m_contentManager->getMaterial(dc.materialAssetId))
+					HE::resolveMetallicRoughness(*ma, dc.paramOverride, dcMetal, dcRough);
 			glBindVertexArray(mesh->vao);
 			const GlIndexRange range = DrawIndexRange(dc, mesh->indexCount); // section or whole
 
@@ -7661,7 +7798,7 @@ void OpenGLRenderer::RenderSkyReflCube()
 unsigned int OpenGLRenderer::RenderGIReflections(int width, int height,
                                                  const glm::mat4& viewProj, bool probesValid)
 {
-	if (!m_giReflCSProgram || !m_giGBufFBO || !m_giReflRawTex) return 0;
+	if (!m_giReflCSProgram || !m_giGBufFBO || !m_giReflRawTex || !m_giMatSSBO || !m_giTileTex) return 0;
 
 	// The real sky for rays that miss (clouds, weather) — before the trace binds
 	// its own program and units.
@@ -7759,7 +7896,16 @@ unsigned int OpenGLRenderer::RenderGIReflections(int width, int height,
 		            h0 ? 1.0f / std::max(h0->size.x, 1e-4f) : 1.0f, h0 ? 1.0f / std::max(h0->size.y, 1e-4f) : 1.0f,
 		            h0 ? float(h0->res - 1) : 1.0f, hfOn ? 1.0f : 0.0f);
 		glUniform4f(loc("uHfParams2"), float(m_giHfTopLevel), m_giHfMaxH, 0.0f, 512.0f);
+		// An entry the table left out (over the cap) keeps the material's mean: uGiLandCount bounds the index.
+		glUniform4f(loc("uGround"), float(m_renderWorld.tileLandscapeIndex + 1), float(m_giGroundMaterial), 0.0f, 0.0f);
 	}
+	// The hits' materials and their textures, unit 11.
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, m_giMatSSBO);
+	glActiveTexture(GL_TEXTURE11);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, m_giTileTex);
+	glUniform1i(loc("uGiTiles"), 11);
+	glUniform1f(loc("uPixelAngle"), 2.0f / (std::max(std::abs(m_renderWorld.camera.projection[1][1]), 1e-4f)
+	                                        * float(std::max(2 * height, 1))));   // the trace is half the screen
 	glActiveTexture(GL_TEXTURE0);
 	glDispatchCompute(static_cast<GLuint>((width + 7) / 8), static_cast<GLuint>((height + 7) / 8), 1);
 	glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
@@ -10504,8 +10650,7 @@ bool OpenGLRenderer::ResolveMaterialParams(const HE::UUID& materialId,
 	if (!mat)
 		return false; // not loaded yet — caller keeps defaults
 	outBaseColor = glm::vec3(mat->baseColor[0], mat->baseColor[1], mat->baseColor[2]);
-	outMetallic  = mat->metallic;
-	outRoughness = mat->roughness;
+	HE::resolveMetallicRoughness(*mat, {}, outMetallic, outRoughness); // a graph material's from its graph
 	// Translucent blend mode forces the sorted alpha-blend pass even at opacity 1 —
 	// the shader's own oColor.a then does the actual blending.
 	outOpacity   = mat->blendMode == 2 ? std::min(mat->opacity, 0.998f) : mat->opacity;
@@ -13473,6 +13618,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 					if (it->second) { m_glArrayTex.erase(it->second); glDeleteTextures(1, &it->second); }
 					cache->erase(it);
 				}
+		m_giSurfaces.invalidateTexture(id);
 	}
 	m_pendingTexInvalidations.clear();
 

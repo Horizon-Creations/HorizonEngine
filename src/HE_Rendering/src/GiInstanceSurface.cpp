@@ -1,5 +1,6 @@
 #include "HorizonRendering/GiInstanceSurface.h"
 #include "HorizonRendering/GiLandscape.h"
+#include "HorizonRendering/MaterialScalars.h"
 
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
@@ -28,8 +29,7 @@ GiInstanceSurface giInstanceSurface(const RenderObject& obj, const ContentManage
 	// driven by a Param node folds to a SLOT INDEX instead of a constant — read
 	// the live slot value so editor slider drags and per-entity overrides show
 	// up in the bounce/reflection immediately.
-	s.metallic  = ma->approxMetallic;   // constants-only fold (no live slot)
-	s.roughness = ma->approxRoughness;
+	resolveMetallicRoughness(*ma, obj.paramOverride, s.metallic, s.roughness);
 	auto slotValue = [&](int32_t slot, const float fallback[3]) -> glm::vec3
 	{
 		if (slot >= 0)

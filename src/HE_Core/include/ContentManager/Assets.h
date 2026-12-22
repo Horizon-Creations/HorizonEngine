@@ -8,6 +8,7 @@
 #include "Types/UUID.h"
 #include "Scripting/ScriptTypes.h"
 #include "Audio/AudioEdit.h"
+#include "MaterialGraph/MatGiTexture.h"
 
 // One precompiled material shader variant for a specific graphics backend (baked at
 // export time so the shipped game never cross-compiles). `vertex`/`fragment` hold the
@@ -290,6 +291,11 @@ namespace HE
 	HE_API std::vector<uint8_t> encodeMeshLodBlobs(const std::vector<std::vector<uint8_t>>& blobs);
 	HE_API bool decodeMeshLodBlobs(const std::vector<uint8_t>& bytes, std::vector<std::vector<uint8_t>>& out);
 
+	// MGIT chunk (de)serialization: a version byte, the scalars, then every MatGiPin in order.
+	// decode is all or nothing: a truncated or newer chunk leaves `out` alone.
+	HE_API std::vector<uint8_t> encodeMatGiSurface(const MatGiSurface& s);
+	HE_API bool decodeMatGiSurface(const std::vector<uint8_t>& bytes, MatGiSurface& out);
+
 	// LOD slot mapping: which slot of the LOD0 mesh each section of a LOD-k
 	// mesh stands in for. The ENTITY's material slots are LOD0's — that is the
 	// table the inspector shows and the one MaterialComponent::slotOverrides
@@ -419,6 +425,10 @@ struct MaterialAsset : public RuntimeAsset
 	// painted all-grass reflects grass instead of the average of every layer.
 	float   approxLayerColor[4][3] = {};
 	int32_t approxLayerCount       = 0;
+	// The textures behind BaseColor, Emissive and the mask, which a GI reflection reads at the hit, and
+	// the parameters behind Metallic and Roughness. Refreshed with the fold above; an asset file does
+	// not carry it (the graph does), a packed one does, in its own chunk MGIT.
+	HE::MatGiSurface gi;
 
 	// Exposed graph parameters (Param nodes), 4 floats per HeParams UBO slot, in slot
 	// order. Generated alongside customShaderFragGlsl; the renderer uploads this per

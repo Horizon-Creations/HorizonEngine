@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 
 namespace HE
@@ -192,6 +193,62 @@ bool refitGiBvh(const std::vector<GiBvhNode>& nodes, const std::vector<uint32_t>
 	return true;
 }
 
+void packGiTriangleAttributes(GiBvh& bvh, const std::vector<uint32_t>& sourceTriangles,
+                              const float* uvs, size_t vertexCount, size_t strideFloats,
+                              const uint32_t* indices, size_t indexCount, const std::vector<uint32_t>& sectionEnds)
+{
+	if (sourceTriangles.size() != bvh.triangles.size() || !indices) return;
+	glm::vec2 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
+	if (uvs)
+		for (const uint32_t tri : sourceTriangles)
+			for (size_t k = 0; k < 3; ++k)
+			{
+				const size_t i = static_cast<size_t>(tri) * 3 + k;
+				if (i >= indexCount || indices[i] >= vertexCount) return;
+				const glm::vec2 uv(uvs[indices[i] * strideFloats], uvs[indices[i] * strideFloats + 1]);
+				if (!std::isfinite(uv.x) || !std::isfinite(uv.y)) { uvs = nullptr; break; }
+				lo = glm::min(lo, uv);
+				hi = glm::max(hi, uv);
+			}
+	if (!uvs) lo = hi = glm::vec2(0.0f);
+	bvh.uvMin    = lo;
+	bvh.uvExtent = hi - lo;
+	const glm::vec2 inv(bvh.uvExtent.x > 0.0f ? 1.0f / bvh.uvExtent.x : 0.0f, bvh.uvExtent.y > 0.0f ? 1.0f / bvh.uvExtent.y : 0.0f);
+	for (size_t t = 0; t < bvh.triangles.size(); ++t)
+	{
+		const uint32_t tri  = sourceTriangles[t];
+		uint32_t       slot = static_cast<uint32_t>(std::upper_bound(sectionEnds.begin(), sectionEnds.end(), tri) - sectionEnds.begin());
+		slot = std::min(slot, kGiMaxTriangleSlots - 1);
+		glm::vec4* rows[3] = { &bvh.triangles[t].v0, &bvh.triangles[t].v1, &bvh.triangles[t].v2 };
+		for (uint32_t k = 0; k < 3; ++k)
+		{
+			glm::vec2 q(0.0f);
+			if (uvs)
+			{
+				const size_t v = indices[static_cast<size_t>(tri) * 3 + k];
+				q = (glm::vec2(uvs[v * strideFloats], uvs[v * strideFloats + 1]) - lo) * inv;
+			}
+			const uint32_t bits = static_cast<uint32_t>(glm::clamp(q.y, 0.0f, 1.0f) * 16383.0f + 0.5f)
+			                    | ((slot >> (2 * k)) & 3u) << 14
+			                    | static_cast<uint32_t>(glm::clamp(q.x, 0.0f, 1.0f) * 16383.0f + 0.5f) << 16;
+			std::memcpy(&rows[k]->w, &bits, sizeof(bits));
+		}
+	}
+}
+
+void unpackGiTriangleAttributes(const GiBvhTriangle& t, glm::vec2 (&uv)[3], uint32_t& slot)
+{
+	const float w[3] = { t.v0.w, t.v1.w, t.v2.w };
+	slot = 0;
+	for (uint32_t k = 0; k < 3; ++k)
+	{
+		uint32_t bits;
+		std::memcpy(&bits, &w[k], sizeof(bits));
+		uv[k] = glm::vec2(static_cast<float>(bits >> 16), static_cast<float>(bits & 0x3FFFu)) / 16383.0f;
+		slot |= ((bits >> 14) & 3u) << (2 * k);
+	}
+}
+
 namespace
 {
 // A rebuilt mesh whose index buffer is unchanged is the refit case; anything else (a different level, a
@@ -212,8 +269,10 @@ constexpr size_t kMaxEntries = 192;
 } // namespace
 
 GiBvh GiBvhRefitCache::build(const UUID& meshId, const float* positions, size_t vertexCount, size_t strideFloats,
-                             const uint32_t* indices, size_t indexCount, int leafSize)
+                             const uint32_t* indices, size_t indexCount, int leafSize,
+                             std::vector<uint32_t>* sourceTriangles)
 {
+	if (sourceTriangles) sourceTriangles->clear();
 	if (!positions || !indices || vertexCount == 0 || indexCount < 3) return {};
 	++m_tick;
 	// HE_GI_BVH_REFIT=0: every build is a full build (the A/B switch of the pixel check, and a way out).
@@ -230,6 +289,7 @@ GiBvh GiBvhRefitCache::build(const UUID& meshId, const float* positions, size_t 
 			it->second.lastUse = m_tick;
 			++it->second.refits;
 			++m_refits;
+			if (sourceTriangles) *sourceTriangles = it->second.sourceTriangles;
 			return out;
 		}
 	}
@@ -237,6 +297,7 @@ GiBvh GiBvhRefitCache::build(const UUID& meshId, const float* positions, size_t 
 	std::vector<uint32_t> source;
 	GiBvh bvh = buildGiBvh(positions, vertexCount, strideFloats, indices, indexCount, leafSize, &source);
 	if (!bvh.valid()) return bvh;
+	if (sourceTriangles) *sourceTriangles = source;
 	if (it != m_entries.end() || m_seen.count(meshId))
 	{
 		Entry& e = m_entries[meshId];
