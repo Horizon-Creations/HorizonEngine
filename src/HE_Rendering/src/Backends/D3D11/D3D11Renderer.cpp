@@ -5685,12 +5685,14 @@ struct D3D11RendererImpl
     MatShaders* GetOrBuildMaterialShaders(uint64_t hash, const std::string& frag,
                                           const std::string& vertBody,
                                           const MaterialShaderVariant* precompiled,
-                                          bool transparent, bool gbuffer = false, bool instanced = false)
+                                          bool transparent, bool gbuffer = false, bool instanced = false,
+                                          bool skinned = false)
     {
         (void)transparent; // blend/depth are pass state on D3D11, not shader state
         // Displacement: foldDisplacement filed the body under this hash (before the salt).
+        // A skinned twin takes none: a character draws the material untessellated.
         const std::string* disp = nullptr;
-        if (m_tessSupported)
+        if (m_tessSupported && !skinned)
             if (auto it = m_tessDispByKey.find(hash); it != m_tessDispByKey.end()) disp = &it->second;
         if (gbuffer) precompiled = nullptr;
         // `instanced` (Thema 182, 2f): the twin with the material's instanced vertex
@@ -5701,7 +5703,12 @@ struct D3D11RendererImpl
         // so the library's fragment caches keep `hash`. The pak bakes no instanced
         // vertex: no twin, the caller loops (as on GL).
         if (instanced && precompiled) return nullptr;
+        // `skinned`: the twin whose vertex blends by the joint palette at b2 (skinnedVertex),
+        // ids and weights at TEXCOORD3/4 from vertex buffers 1/2. Its own key; the fragment
+        // is the plain one. A pak from before vertexSkinned cross-compiles it.
+        if (skinned && precompiled && precompiled->vertexSkinned.empty()) precompiled = nullptr;
         const uint64_t key = (gbuffer ? (hash ^ 0x6742756666657231ULL) : hash)
+                           ^ (skinned ? 0x5C1BB0DE5AFE0001ULL : 0ULL)
                            ^ (instanced ? 0x1D57A9CEDB0B1E55ULL : 0ULL);
         if (auto it = m_materialShaders.find(key); it != m_materialShaders.end())
             return it->second.vs ? &it->second : nullptr; // null vs == cached miss
@@ -5753,7 +5760,8 @@ struct D3D11RendererImpl
         bool built = false;
         if (precompiled && matClustered() && !precompiled->fragmentClustered.empty())
         {
-            const std::string& vsSrc = precompiled->vertexClustered.empty()
+            const std::string& vsSrc = skinned ? precompiled->vertexSkinned
+                : precompiled->vertexClustered.empty()
                 ? precompiled->vertex : precompiled->vertexClustered;
             if (!vsSrc.empty())
                 built = compilePair(vsSrc, precompiled->fragmentClustered, "baked variant, clustered");
@@ -5763,14 +5771,16 @@ struct D3D11RendererImpl
         }
         if (!built && precompiled && !precompiled->vertex.empty() && !precompiled->fragment.empty())
         {
-            built = compilePair(precompiled->vertex, precompiled->fragment, "baked variant");
+            built = compilePair(skinned ? precompiled->vertexSkinned : precompiled->vertex,
+                                precompiled->fragment, "baked variant");
             if (!built)
                 HE_LOG_WARN(RHI, "%s", "D3D11Renderer: A4 baked material variant rejected — cross-compiling instead");
         }
         if (!built)
         {
             const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
-            const HE::MaterialShaderLibrary::Compiled& vc = instanced
+            const HE::MaterialShaderLibrary::Compiled& vc = skinned ? m_matShaderLib.skinnedVertex(vertBody, Backend::HLSL)
+                : instanced
                 ? (vertBody.empty() ? m_matShaderLib.standardVertexInstanced(Backend::HLSL)
                                     : m_matShaderLib.customVertexInstanced(vh, vertBody, Backend::HLSL))
                 : (vertBody.empty() ? m_matShaderLib.standardVertex(Backend::HLSL)
@@ -5831,7 +5841,12 @@ struct D3D11RendererImpl
             { "TEXCOORD", 6, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
             { "TEXCOORD", 7, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
         };
-        if (FAILED(device->CreateInputLayout(layout, instanced ? 7 : 3,
+        const D3D11_INPUT_ELEMENT_DESC skinLayout[] = {
+            layout[0], layout[1], layout[2],
+            { "TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_UINT,  1, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 }, // joint ids
+            { "TEXCOORD", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 2, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 }, // weights
+        };
+        if (FAILED(device->CreateInputLayout(skinned ? skinLayout : layout, skinned ? 5 : instanced ? 7 : 3,
                                              vsb->GetBufferPointer(), vsb->GetBufferSize(), &sh.il)))
         {
             HE_LOG_ERROR(RHI, "%s", instanced
@@ -5841,6 +5856,8 @@ struct D3D11RendererImpl
             return nullptr;
         }
         if (disp) buildTessStages(*disp, cflags, sh);
+        if (skinned)
+            HE_LOG_INFO(RHI, "%s", "D3D11Renderer: built a SKINNED material twin");
         if (instanced)
             HE_LOG_INFO(RHI, "%s", gbuffer
                 ? "D3D11Renderer: built an INSTANCED G-buffer material twin (one draw per batch)"
@@ -7517,6 +7534,19 @@ struct D3D11RendererImpl
         ctx->PSSetConstantBuffers(1, 1, perFrameCB.GetAddressOf());
     }
 
+    // The joint palette into bonesCB, identity past the skeleton's own joints.
+    void uploadBones(ID3D11DeviceContext* ctx, const std::vector<glm::mat4>& bones)
+    {
+        constexpr size_t kMaxBones = 128;
+        D3D11_MAPPED_SUBRESOURCE mr{};
+        if (FAILED(ctx->Map(bonesCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr))) return;
+        auto* dst = static_cast<glm::mat4*>(mr.pData);
+        const size_t n = std::min(bones.size(), kMaxBones);
+        std::copy_n(bones.begin(), n, dst);
+        std::fill(dst + n, dst + kMaxBones, glm::mat4(1.0f));
+        ctx->Unmap(bonesCB.Get(), 0);
+    }
+
     // ── Skinned mesh pipeline ─────────────────────────────────────────────────
     bool createSkinnedPipeline()
     {
@@ -8416,7 +8446,7 @@ void D3D11Renderer::DrawScene(int width, int height)
     // scene with nothing but a tile landscape that is drawn with its material: that
     // draw needs the scene pass (its lighting block, its shadow maps).
     const bool groundNeedsPass = p.landscapeFrameLive && p.m_matReady && m_contentManager && p.landscapeFrame.materialId != HE::UUID{};
-    if (p.m_renderWorld.objects.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass) { drawLandscape(); return; }
+    if (p.m_renderWorld.objects.empty() && p.m_renderWorld.ribbonBatches.empty() && p.m_renderWorld.skinnedObjects.empty() && !groundNeedsPass) { drawLandscape(); return; }
 
     const uint64_t walk = p.m_extractor.fullExtractCount();
     {
@@ -8447,7 +8477,7 @@ void D3D11Renderer::DrawScene(int width, int height)
     }
     p.counters.total   = static_cast<uint32_t>(p.m_renderWorld.objects.size());
     p.counters.visible = static_cast<uint32_t>(p.m_sortedIndices.size());
-    if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass) { drawLandscape(); return; }
+    if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty() && p.m_renderWorld.skinnedObjects.empty() && !groundNeedsPass) { drawLandscape(); return; }
 
     if (p.m_renderGraph.empty())
     {
@@ -9282,6 +9312,12 @@ void D3D11Renderer::DrawScene(int width, int height)
         // are that material's landscape variant, and the patches are drawn instead of a mesh. `lsDrawn` says it happened.
         const HE::LandscapeRenderFrame* lsDraw = nullptr;
         bool lsDrawn = false;
+        // A skeletal mesh with a graph material goes through drawDC too: with `skinDraw` set, dc is that very draw, the
+        // geometry is `skinMesh`, the shaders are the material's skinned twin and the palette sits on b2. `skinDrawn` says it
+        // happened; without a twin nothing is drawn and the built-in skinned pass takes the draw.
+        const SkinnedDrawCall* skinDraw = nullptr;
+        const GpuSkeletalMesh* skinMesh = nullptr;
+        bool skinDrawn = false;
         auto drawDC = [&](const DrawCall& dc) {
             // A trail carries no mesh asset — its geometry sits in the ribbon
             // pool, looked up by the DrawCall that was synthesised for it.
@@ -9290,6 +9326,15 @@ void D3D11Renderer::DrawScene(int width, int height)
             {
                 if (auto it = ribbonMeshByDC.find(&dc); it != ribbonMeshByDC.end())
                     mesh = it->second;
+            }
+            GpuMesh skinGeometry;
+            if (skinDraw)
+            {
+                skinGeometry.vbuf       = skinMesh->vb;
+                skinGeometry.ibuf       = skinMesh->ib;
+                skinGeometry.indexCount = static_cast<UINT>(skinMesh->indexCount);
+                skinGeometry.texture    = skinMesh->srv;
+                mesh = &skinGeometry;
             }
             if (!mesh) mesh = p.resolveMesh(dc.meshAssetId, m_contentManager);
             const GpuMesh& m    = mesh ? *mesh : p.cube;
@@ -9313,7 +9358,7 @@ void D3D11Renderer::DrawScene(int width, int height)
                 bool _resolved = false, _fastKey = false, _usesRvt = false;
                 // Fast path: the key is remembered and its shaders are built. Not for a G-buffer or an instanced draw,
                 // which may still have to BUILD a variant from the source this path leaves empty.
-                if (!gbufferPass && !lsDraw && !(dc.instanceTotal() > 1 && allowInstancing))
+                if (!gbufferPass && !lsDraw && !skinDraw && !(dc.instanceTotal() > 1 && allowInstancing))
                     if (const MaterialAsset* fm = m_contentManager->getMaterial(dc.materialAssetId))
                         if (auto ke = p.matKeyCache.find(dc.materialAssetId);
                             ke != p.matKeyCache.end() && D3D11RendererImpl::matKeyMatches(ke->second, *fm)
@@ -9392,7 +9437,8 @@ void D3D11Renderer::DrawScene(int width, int height)
                     }
                     else
                     {
-                        sh = p.GetOrBuildMaterialShaders(matHash, matFrag, matVertBody, matPre, matTransp);
+                        sh = p.GetOrBuildMaterialShaders(matHash, matFrag, matVertBody, matPre, matTransp,
+                                                         /*gbuffer=*/false, /*instanced=*/false, skinDraw != nullptr);
                         if (sh && wantTwin)
                             shInst = p.GetOrBuildMaterialShaders(matHash, matFrag, matVertBody, matPre, false,
                                                                  /*gbuffer=*/false, /*instanced=*/true);
@@ -9452,6 +9498,15 @@ void D3D11Renderer::DrawScene(int width, int height)
                         ctx->IASetInputLayout(sh->il.Get());
                         ctx->IASetVertexBuffers(0, 1, m.vbuf.GetAddressOf(), &stride, &offset);
                         ctx->IASetIndexBuffer(m.ibuf.Get(), DXGI_FORMAT_R32_UINT, 0);
+                        if (skinDraw)
+                        {
+                            p.uploadBones(ctx, skinDraw->boneMatrices);
+                            const UINT strides[2] = { 16u, 16u }, offs[2] = { 0u, 0u };
+                            ID3D11Buffer* vbs[2] = { skinMesh->boneIdVb.Get(), skinMesh->boneWgtVb.Get() };
+                            ctx->IASetVertexBuffers(1, 2, vbs, strides, offs);
+                            ctx->VSSetConstantBuffers(2, 1, p.bonesCB.GetAddressOf());
+                            skinDrawn = true;
+                        }
                         // HeLighting (b0 PS, b8 WPO VS) — same CB, filled once per frame.
                         ctx->PSSetConstantBuffers(0, 1, p.m_matLightCB.GetAddressOf());
                         ctx->VSSetConstantBuffers(8, 1, p.m_matLightCB.GetAddressOf());
@@ -9688,7 +9743,7 @@ void D3D11Renderer::DrawScene(int width, int height)
                     }
                 }
             }
-            if (lsDraw) return;   // no material shaders for the landscape: the caller draws its fixed blend, never a mesh
+            if (lsDraw || skinDraw) return;   // no material shaders: the caller draws the ground's fixed blend / the built-in skinned shader, never a mesh
             // Base color: an explicit MaterialComponent override (dc.materialAssetId), once its
             // material is loaded, fully replaces the mesh's baked texture — even to flat.
             ID3D11ShaderResourceView* albedo = m.texture.Get(); // baked (may be null)
@@ -10042,17 +10097,26 @@ void D3D11Renderer::DrawScene(int width, int height)
         // ── Skinned mesh pass ─────────────────────────────────────────────────
         // Shares PSMain (lighting + shadow + AO) already bound above.
         // Only the VS and input layout change; the rest of the pipeline is kept.
-        if (p.skinnedVS && !cmds.skinnedDrawCalls().empty())
+        // Graph materials first, through drawDC and their skinned twin (it puts the scene state back).
+        std::vector<const SkinnedDrawCall*> builtinSkinned;
+        for (const SkinnedDrawCall& dc : cmds.skinnedDrawCalls())
+        {
+            skinMesh = p.resolveSkeletalMesh(dc.meshAssetId, m_contentManager);
+            if (!skinMesh || !skinMesh->vb || !skinMesh->ib) continue;
+            skinDraw = &dc; skinDrawn = false;
+            if (p.bonesCB && skinMesh->boneIdVb && skinMesh->boneWgtVb) drawDC(dc);
+            skinDraw = nullptr;
+            if (!skinDrawn) builtinSkinned.push_back(&dc);
+        }
+        if (p.skinnedVS && !builtinSkinned.empty())
         {
             ctx->VSSetShader(p.skinnedVS.Get(), nullptr, 0);
             ctx->IASetInputLayout(p.skinnedLayout.Get());
             ctx->VSSetConstantBuffers(2, 1, p.bonesCB.GetAddressOf());
 
-            constexpr int kMaxBones = 128;
-            std::vector<glm::mat4> boneScratch(kMaxBones, glm::mat4(1.0f));
-
-            for (const SkinnedDrawCall& dc : cmds.skinnedDrawCalls())
+            for (const SkinnedDrawCall* sdc : builtinSkinned)
             {
+                const SkinnedDrawCall& dc = *sdc;
                 const GpuSkeletalMesh* sm = p.resolveSkeletalMesh(dc.meshAssetId, m_contentManager);
                 if (!sm || !sm->vb || !sm->ib) continue;
 
@@ -10062,18 +10126,7 @@ void D3D11Renderer::DrawScene(int width, int height)
                 if (p.resolveMaterialOverride(dc.materialAssetId, m_contentManager, ovr))
                     albedo = ovr;
 
-                // Upload bone matrices to b2
-                std::fill(boneScratch.begin(), boneScratch.end(), glm::mat4(1.0f));
-                const int n = std::min(static_cast<int>(dc.boneMatrices.size()), kMaxBones);
-                if (n > 0) std::copy_n(dc.boneMatrices.begin(), n, boneScratch.begin());
-                {
-                    D3D11_MAPPED_SUBRESOURCE mr{};
-                    if (SUCCEEDED(ctx->Map(p.bonesCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)))
-                    {
-                        std::memcpy(mr.pData, boneScratch.data(), kMaxBones * sizeof(glm::mat4));
-                        ctx->Unmap(p.bonesCB.Get(), 0);
-                    }
-                }
+                p.uploadBones(ctx, dc.boneMatrices); // b2
 
                 // Per-object CB (reuse the uploadObject lambda in scope)
                 const float hasTex = albedo ? 1.0f : 0.0f;

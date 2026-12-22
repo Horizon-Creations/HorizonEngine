@@ -5007,13 +5007,16 @@ float2 main(In i) : SV_Target
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
                                                bool hdr, bool transparent, bool gbuffer = false,
-                                               bool instanced = false);
+                                               bool instanced = false, bool skinned = false);
 
     // The tile landscape's variant of a material (Thema 326): the landscape's vertex stage (the grid from SV_VertexID, heights
     // from the tile atlas) with the material's fragment, its layer weights read from the tile weight pages, against
     // m_lsMatRootSig (the material signature plus b12 / b13 / t47..t55, D3D12MaterialRootSignature.h). No input layout, no
     // tessellation stages. A miss is remembered: the ground keeps its fixed blend.
     ComPtr<ID3D12RootSignature> m_lsMatRootSig;
+    // A skeletal mesh with a graph material: the material signature plus the joint palette at b2. Null = such a mesh draws
+    // with the built-in skinned shader.
+    ComPtr<ID3D12RootSignature> m_skinMatRootSig;
     std::unordered_map<uint64_t, ComPtr<ID3D12PipelineState>> m_lsMatPSOs;   // key = hash ^ hdr
     HE::UUID landscapeMaterialLoadTried;                                      // the ground's material was asked for by its path, once
     // `gbuffer`: `frag` is the material's G-buffer tail (resolveGBufferShaders), drawn into the three MRTs of the deferred pass;
@@ -12158,6 +12161,17 @@ void D3D12RendererImpl::createMaterialResources()
         }
     }
     {
+        HE::d3d12mat::SkinnedMaterialRootSignature skRs;
+        HE::d3d12mat::DescribeSkinnedMaterialRootSignature(skRs);
+        ComPtr<ID3DBlob> skSig, skErr;
+        if (FAILED(D3D12SerializeRootSignature(&skRs.desc, D3D_ROOT_SIGNATURE_VERSION_1, &skSig, &skErr)) ||
+            FAILED(device->CreateRootSignature(0, skSig->GetBufferPointer(), skSig->GetBufferSize(), IID_PPV_ARGS(&m_skinMatRootSig))))
+        {
+            HE_LOG_WARN(RHI, "%s", "D3D12Renderer: the skinned material root signature failed, characters draw with the built-in shader");
+            m_skinMatRootSig.Reset();
+        }
+    }
+    {
         // Materials on UI quads (uiMaterialPSO). Without it such a quad draws in its plain colour.
         HE::d3d12mat::UIMaterialRootSignature uiRs;
         HE::d3d12mat::DescribeUIMaterialRootSignature(uiRs);
@@ -12395,7 +12409,7 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
                                                               const std::string& vertBody,
                                                               const MaterialShaderVariant* precompiled,
                                                               bool hdr, bool transparent, bool gbuffer,
-                                                              bool instanced)
+                                                              bool instanced, bool skinned)
 {
     // Cache key mixes the shader hash with the render-target + blend variant so LDR (RGBA8) /
     // HDR (RGBA16F) / opaque / transparent PSOs never collide (same constants as Vulkan A4).
@@ -12407,8 +12421,9 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     // variant would write LIT colour into GB0 — plausible-looking and wrong.
     // Displacement (Thema 207): foldDisplacement filed the body under this very hash
     // (before the G-buffer salt), only with tessellation on.
+    // A skinned twin takes none: a character draws the material untessellated.
     const std::string* disp = nullptr;
-    if (m_tessSupported)
+    if (m_tessSupported && !skinned)
         if (auto it = m_tessDispByKey.find(hash); it != m_tessDispByKey.end()) disp = &it->second;
     if (gbuffer) { precompiled = nullptr; transparent = false; hash ^= 0x6742756666657231ULL; }
     // `instanced` (Thema 182, 2f): the twin with the material's instanced vertex
@@ -12422,6 +12437,12 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     if (instanced && precompiled) return nullptr;
     const uint64_t libHash = hash;
     if (instanced) hash ^= 0x1D57A9CEDB0B1E55ULL;
+    // `skinned`: the twin whose vertex blends by the joint palette at b2 (skinnedVertex), ids
+    // and weights at TEXCOORD3/4 from vertex buffers 1/2, against m_skinMatRootSig. Its own
+    // key in both caches. A pak from before vertexSkinned cross-compiles it.
+    if (skinned && !m_skinMatRootSig) return nullptr;
+    if (skinned && precompiled && precompiled->vertexSkinned.empty()) precompiled = nullptr;
+    if (skinned) hash ^= 0x5C1BB0DE5AFE0001ULL;
     const uint64_t key = hash ^ (hdr ? 0x9E3779B97F4A7C15ULL : 0ULL)
                               ^ (transparent ? 0xD1B54A32D192ED03ULL : 0ULL);
     if (auto it = m_materialPSOs.find(key); it != m_materialPSOs.end()) return it->second.Get();
@@ -12493,7 +12514,8 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
         bool built = false;
         if (precompiled && matClustered() && !precompiled->fragmentClustered.empty())
         {
-            const std::string& vsSrc = precompiled->vertexClustered.empty()
+            const std::string& vsSrc = skinned ? precompiled->vertexSkinned
+                : precompiled->vertexClustered.empty()
                 ? precompiled->vertex : precompiled->vertexClustered;
             if (!vsSrc.empty())
                 built = compilePair(vsSrc, precompiled->fragmentClustered, "baked variant, clustered");
@@ -12503,7 +12525,8 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
         }
         if (!built && precompiled && !precompiled->vertex.empty() && !precompiled->fragment.empty())
         {
-            built = compilePair(precompiled->vertex, precompiled->fragment, "baked variant");
+            built = compilePair(skinned ? precompiled->vertexSkinned : precompiled->vertex,
+                                precompiled->fragment, "baked variant");
             if (!built)
                 HE_LOG_WARN(RHI, "%s", "D3D12Renderer: A4 baked material variant rejected — cross-compiling instead");
         }
@@ -12512,7 +12535,8 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
             // Standard vertex (no WPO) or the graph's custom vertex body, cross-compiled to
             // HLSL — or their instanced twins.
             const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
-            const HE::MaterialShaderLibrary::Compiled& vc = instanced
+            const HE::MaterialShaderLibrary::Compiled& vc = skinned ? m_matShaderLib.skinnedVertex(vertBody, Backend::HLSL)
+                : instanced
                 ? (vertBody.empty() ? m_matShaderLib.standardVertexInstanced(Backend::HLSL)
                                     : m_matShaderLib.customVertexInstanced(vh, vertBody, Backend::HLSL))
                 : (vertBody.empty() ? m_matShaderLib.standardVertex(Backend::HLSL)
@@ -12598,12 +12622,18 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
         { "TEXCOORD", 6, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  96, kInst, 1 },
         { "TEXCOORD", 7, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 112, kInst, 1 },
     };
+    const D3D12_INPUT_ELEMENT_DESC skinLayout[] = {
+        layout[0], layout[1], layout[2],
+        { "TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_UINT,  1, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 }, // joint ids
+        { "TEXCOORD", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 2, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 }, // weights
+    };
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
-    pd.pRootSignature        = m_matRootSig.Get();
+    pd.pRootSignature        = skinned ? m_skinMatRootSig.Get() : m_matRootSig.Get();
     pd.VS                    = { vs->GetBufferPointer(), vs->GetBufferSize() };
     pd.PS                    = { ps->GetBufferPointer(), ps->GetBufferSize() };
     pd.InputLayout           = { layout, instanced ? 7u : 3u };
+    if (skinned) pd.InputLayout = { skinLayout, 5u };
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets      = 1;
     pd.RTVFormats[0]         = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -12677,6 +12707,8 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
         m_tessPSOs.insert(pso12.Get()); // drawn as a 3-control-point patch list
         HE_LOG_INFO(RHI, "%s", "D3D12Renderer: built a tessellated material PSO (Displacement pin)");
     }
+    if (skinned)
+        HE_LOG_INFO(RHI, "%s", "D3D12Renderer: built a SKINNED material twin");
     if (instanced)
         HE_LOG_INFO(RHI, "%s", gbuffer
             ? "D3D12Renderer: built an INSTANCED G-buffer material twin (one draw per batch)"
@@ -14041,6 +14073,7 @@ void D3D12Renderer::Shutdown()
     m_impl->m_whiteArrayTex.Reset();
     m_impl->m_pendingTexInval.clear();
     m_impl->m_matRootSig.Reset();
+    m_impl->m_skinMatRootSig.Reset();
     m_impl->m_uiMatRootSig.Reset();
     m_impl->m_uiMaterialPSOs.clear();
     m_impl->m_uiMatPass.clear();
@@ -14283,7 +14316,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     // draw needs the scene pass (its lighting block, its shadow maps).
     const bool groundNeedsPass = p.landscapeFrameLive && p.m_matReady && p.m_lsMatRootSig && m_contentManager
                               && p.landscapeFrame.materialId != HE::UUID{};
-    if (p.m_renderWorld.objects.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass) { drawLandscape(); return; }
+    if (p.m_renderWorld.objects.empty() && p.m_renderWorld.ribbonBatches.empty() && p.m_renderWorld.skinnedObjects.empty() && !groundNeedsPass) { drawLandscape(); return; }
 
     const uint64_t walk = p.m_extractor.fullExtractCount();
     {
@@ -14315,7 +14348,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     }
     p.statTotal   = static_cast<uint32_t>(p.m_renderWorld.objects.size());
     p.statVisible = static_cast<uint32_t>(p.m_sortedIndices.size());
-    if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass) { drawLandscape(); return; }
+    if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty() && p.m_renderWorld.skinnedObjects.empty() && !groundNeedsPass) { drawLandscape(); return; }
 
     if (p.m_renderGraph.empty())
     {
@@ -15138,6 +15171,13 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         // pipeline is that material's landscape variant on m_lsMatRootSig, and the patches are drawn instead of a mesh.
         const HE::LandscapeRenderFrame* lsDraw = nullptr;
         bool lsDrawn = false;
+        // A skeletal mesh with a graph material goes through drawDC12 too: with `skinDraw` set, dc is that very draw, the
+        // geometry is `skinMesh`, the pipeline is the material's skinned twin on m_skinMatRootSig and `skinBones` its palette.
+        // `skinDrawn` says it happened; without a twin nothing is drawn and the built-in skinned pass takes the draw.
+        const SkinnedDrawCall* skinDraw = nullptr;
+        const GpuSkeletalMesh12* skinMesh = nullptr;
+        D3D12_GPU_VIRTUAL_ADDRESS skinBones = 0;
+        bool skinDrawn = false;
         auto drawDC12 = [&](const DrawCall& dc) {
             if (drawIdx >= k_maxDraws) { p.noteDrawRingFull(); return; }
             // A trail carries no mesh asset — its geometry sits in this frame's
@@ -15147,6 +15187,16 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             {
                 if (auto it = ribbonMeshByDC.find(&dc); it != ribbonMeshByDC.end())
                     mesh = it->second;
+            }
+            GpuMesh skinGeometry;
+            if (skinDraw)
+            {
+                skinGeometry.vbv         = skinMesh->vbv;
+                skinGeometry.ibv         = skinMesh->ibv;
+                skinGeometry.indexCount  = skinMesh->indexCount;
+                skinGeometry.albedoTex   = skinMesh->albedoTex;
+                skinGeometry.albedoTried = true;   // resolved by ensureSkeletalAlbedo
+                mesh = &skinGeometry;
             }
             if (!mesh) mesh = p.resolveMesh(dc.meshAssetId, m_contentManager);
             GpuMesh& m    = mesh ? *mesh : p.cube;
@@ -15225,7 +15275,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     else
                     {
                         matPso = p.GetOrBuildMaterialPSO(matHash, matFrag, matVertBody,
-                                                         matPre, p.usingHDR, matTransp);
+                                                         matPre, p.usingHDR, matTransp, /*gbuffer=*/false,
+                                                         /*instanced=*/false, skinDraw != nullptr);
                         if (matPso && wantTwin)
                             matInstPso = p.GetOrBuildMaterialPSO(matHash, matFrag, matVertBody,
                                                                  matPre, p.usingHDR, false,
@@ -15342,7 +15393,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                         // Switch to the material root sig + ring SRV heap + material PSO.
                         ID3D12DescriptorHeap* mheaps[] = { p.m_matSrvHeap.Get() };
                         cl->SetDescriptorHeaps(1, mheaps);
-                        cl->SetGraphicsRootSignature(lsDraw ? p.m_lsMatRootSig.Get() : p.m_matRootSig.Get());
+                        cl->SetGraphicsRootSignature(lsDraw ? p.m_lsMatRootSig.Get()
+                                                   : skinDraw ? p.m_skinMatRootSig.Get() : p.m_matRootSig.Get());
                         p.bindClusterRoots(cl); // t24..t26 — fragmentClustered's light lists
                         cl->SetPipelineState(matPso);
                         // A Displacement PSO (HS/DS) takes the same index buffer as patches;
@@ -15352,6 +15404,13 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                         cl->SetGraphicsRootDescriptorTable(5, p.matSrvGpu(blk));
                         cl->IASetVertexBuffers(0, 1, &m.vbv);
                         cl->IASetIndexBuffer(&m.ibv);
+                        if (skinDraw)
+                        {
+                            const D3D12_VERTEX_BUFFER_VIEW vbvs[2] = { skinMesh->boneIdVbv, skinMesh->boneWgtVbv };
+                            cl->IASetVertexBuffers(1, 2, vbvs);
+                            cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootBonesCB, skinBones);
+                            skinDrawn = true;
+                        }
 
                         // HeLighting (b0 FS, b8 WPO VS) — same buffer, filled once per frame.
                         const D3D12_GPU_VIRTUAL_ADDRESS lightVA = p.m_matLightCB[p.frameIndex]->GetGPUVirtualAddress();
@@ -15470,7 +15529,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     }
                 }
             }
-            if (lsDraw) return;   // no material pipeline for the landscape: the caller draws its fixed blend, never a mesh
+            if (lsDraw || skinDraw) return;   // no material pipeline: the caller draws the ground's fixed blend / the built-in skinned shader, never a mesh
             // Base color: an explicit MaterialComponent override (dc.materialAssetId) wins
             // over the mesh's own baked texture; else the mesh's baked texture (A1); else flat.
             if (mesh) p.ensureMeshAlbedo(cl, m, dc.meshAssetId, m_contentManager);
@@ -15822,16 +15881,48 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
 
         // ── Skinned draw calls ────────────────────────────────────────────────
         p.skinVelDraws.clear();
-        if (p.m_skinnedPSO && p.skinnedRootSig && !cmds.skinnedDrawCalls().empty())
+        UINT skinnedIdx = 0;
+        const D3D12_GPU_VIRTUAL_ADDRESS bonesBase =
+            p.m_bonesCB[p.frameIndex] ? p.m_bonesCB[p.frameIndex]->GetGPUVirtualAddress() : 0;
+        uint8_t* bonesPtr = p.m_bonesCBPtr[p.frameIndex];
+        // The palette (clamped to 128 joints) into this draw's bones-ring slot, identity past what the draw brings: a
+        // character no animator has posed yet carries ONE matrix, and the slot's old content drew the rest of it as nothing.
+        auto uploadBones = [&](const SkinnedDrawCall& sdc) {
+            if (!bonesPtr || !bonesBase) return;
+            auto* dst = reinterpret_cast<glm::mat4*>(bonesPtr + static_cast<size_t>(skinnedIdx) * p.k_bonesCBSlot);
+            const size_t n = std::min(sdc.boneMatrices.size(), size_t(128));
+            std::copy_n(sdc.boneMatrices.begin(), n, dst);
+            std::fill(dst + n, dst + 128, glm::mat4(1.0f));
+        };
+        // Graph materials first, through drawDC12 and their skinned twin (it puts the scene state back). One bones-ring
+        // slot per draw, shared with the built-in loop below.
+        std::vector<const SkinnedDrawCall*> builtinSkinned;
+        for (const SkinnedDrawCall& sdc : cmds.skinnedDrawCalls())
+        {
+            GpuSkeletalMesh12* skm = nullptr;
+            if (bonesPtr && bonesBase && p.m_skinMatRootSig && skinnedIdx < p.k_maxSkinnedDraws)
+                skm = p.resolveSkeletalMesh12(sdc.meshAssetId, m_contentManager);
+            skinDrawn = false;
+            if (skm && skm->indexCount)
+            {
+                p.ensureSkeletalAlbedo(cl, *skm, sdc.meshAssetId, m_contentManager);
+                uploadBones(sdc);
+                skinMesh  = skm;
+                skinBones = bonesBase + static_cast<UINT64>(skinnedIdx) * p.k_bonesCBSlot;
+                skinDraw  = &sdc;
+                drawDC12(sdc);
+                skinDraw  = nullptr;
+            }
+            if (!skinDrawn) { builtinSkinned.push_back(&sdc); continue; }
+            if (p.taaFrame && p.taaVelocityRT && p.usingHDR)   // drawn again by the velocity pass
+                p.skinVelDraws.push_back({ &sdc, skm, skinBones });
+            ++skinnedIdx;
+        }
+        if (p.m_skinnedPSO && p.skinnedRootSig && !builtinSkinned.empty())
         {
             auto* activeSkinnedPso = (p.usingHDR && p.m_skinnedHdrPSO)
                                          ? p.m_skinnedHdrPSO.Get()
                                          : p.m_skinnedPSO.Get();
-
-            UINT skinnedIdx = 0;
-            const D3D12_GPU_VIRTUAL_ADDRESS bonesBase =
-                p.m_bonesCB[p.frameIndex] ? p.m_bonesCB[p.frameIndex]->GetGPUVirtualAddress() : 0;
-            uint8_t* bonesPtr = p.m_bonesCBPtr[p.frameIndex];
 
             // Switch to skinned root sig + PSO, re-bind per-frame CB and scene SRV table.
             cl->SetGraphicsRootSignature(p.skinnedRootSig.Get());
@@ -15846,8 +15937,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 cl->SetGraphicsRootDescriptorTable(5, p.sceneSrvGpu(ssrFwdSlot));
             }
 
-            for (const SkinnedDrawCall& sdc : cmds.skinnedDrawCalls())
+            for (const SkinnedDrawCall* builtinDraw : builtinSkinned)
             {
+                const SkinnedDrawCall& sdc = *builtinDraw;
                 if (drawIdx >= k_maxDraws) break;
                 if (skinnedIdx >= p.k_maxSkinnedDraws) break;
 
@@ -15864,13 +15956,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 cl->SetGraphicsRootDescriptorTable(4, p.sceneSrvGpu(
                     textured ? static_cast<UINT>(albedoSlot) : p.k_albedoNullSlot));
 
-                // Upload bone matrices (clamped to 128) into the bones ring slot.
-                if (bonesPtr && bonesBase)
-                {
-                    const size_t boneCount = std::min(sdc.boneMatrices.size(), size_t(128));
-                    uint8_t* dst = bonesPtr + static_cast<size_t>(skinnedIdx) * p.k_bonesCBSlot;
-                    std::memcpy(dst, sdc.boneMatrices.data(), boneCount * sizeof(glm::mat4));
-                }
+                uploadBones(sdc);
 
                 // Per-object CB (reuses perObjectRing / drawIdx).
                 PerObjectCB o{};
@@ -16085,8 +16171,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     const auto it = p.taaPrevSkins.find(sdc.entityId);
                     const bool known = it != p.taaPrevSkins.end() && it->second.bones.size() == sdc.boneMatrices.size();
                     const std::vector<glm::mat4>& prevBones = known ? it->second.bones : sdc.boneMatrices;
-                    std::memcpy(prevBonesPtr + static_cast<size_t>(slot) * p.k_bonesCBSlot, prevBones.data(),
-                                boneCount * sizeof(glm::mat4));
+                    auto* prevDst = reinterpret_cast<glm::mat4*>(prevBonesPtr + static_cast<size_t>(slot) * p.k_bonesCBSlot);
+                    std::copy_n(prevBones.begin(), boneCount, prevDst);
+                    std::fill(prevDst + boneCount, prevDst + 128, glm::mat4(1.0f));   // as uploadBones
                     if (!p.taaCurSkins.count(sdc.entityId))
                         p.taaCurSkins[sdc.entityId] = D3D12RendererImpl::PrevSkin{ sdc.transform, sdc.boneMatrices };
 

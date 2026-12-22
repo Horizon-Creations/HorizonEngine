@@ -15599,7 +15599,8 @@ static const MaterialShaderVariant* bakedMetalVariant(const ContentManager* cm, 
 void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string& fragGlsl,
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
-                                               bool blend, bool gbuffer, bool instanced, bool* pending)
+                                               bool blend, bool gbuffer, bool instanced, bool* pending,
+                                               bool skinned)
 {
 	if (pending) *pending = false;
 	// What the pak baked for the twin asked for (CHUNK_PSHD v4). A twin it did not bake is
@@ -15608,12 +15609,16 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 	// could; the instanced one returns null and the caller loops with the plain PSO.
 	if (precompiled && gbuffer && precompiled->fragmentGBuffer.empty()) precompiled = nullptr;
 	if (precompiled && instanced && precompiled->vertexInstanced.empty()) return nullptr;
+	// The skinned twin of an older pak (no vertexSkinned) cross-compiles; where that is not
+	// possible the build fails once and the character keeps the built-in skinned shader.
+	if (precompiled && skinned && precompiled->vertexSkinned.empty()) precompiled = nullptr;
 	if (blend)   key ^= 0xB1E4DB1E4DB1E4DULL; // blended variant gets its own cache slot
 	if (gbuffer) key ^= 0x6BB0F6BB0F6BB0F6ULL; // deferred G-buffer variant, own cache slot
 	// `key` also keys the fragment cache below: the instanced twin (2e) gets its
 	// own PSO slot but shares the plain form's fragment.
 	const uint64_t fragKey = key;
 	if (instanced) key ^= 0x1D57A9CEDB0B1E55ULL;
+	if (skinned)   key ^= 0x5C1BB0DE5AFE0001ULL;
 	if (auto it = m_materialPipelineCache.find(key); it != m_materialPipelineCache.end())
 		return it->second;
 	const bool background = pending && materialPipelineAsyncEnabled();
@@ -15632,7 +15637,8 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 		// Baked at export time — no runtime cross-compile. Forward PSOs take the
 		// baked clustered twin under the same rule as the cross-compiled path
 		// below (Thema 117); a pak without it keeps the plain window variant.
-		vertMSL = instanced ? precompiled->vertexInstanced : precompiled->vertex;
+		vertMSL = skinned   ? precompiled->vertexSkinned
+		        : instanced ? precompiled->vertexInstanced : precompiled->vertex;
 		fragMSL = gbuffer   ? precompiled->fragmentGBuffer : precompiled->fragment;
 		if (m_forwardClustered && !gbuffer && !precompiled->fragmentClustered.empty())
 		{
@@ -15640,7 +15646,7 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 			// one anyway (not for the instanced twin: it has no clustered form), but
 			// then the plain fragment no longer pairs with it and there is no fallback
 			// to offer.
-			if (!instanced && !precompiled->vertexClustered.empty()) vertMSL = precompiled->vertexClustered;
+			if (!instanced && !skinned && !precompiled->vertexClustered.empty()) vertMSL = precompiled->vertexClustered;
 			else                                       fragFallbackMSL = fragMSL;
 			fragMSL = precompiled->fragmentClustered;
 			bakedClustered = true;
@@ -15653,7 +15659,7 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 		// WPO materials get the graph-generated vertex; everything else the shared one.
 		// The instanced twin takes the instanced form of either.
 		const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
-		const auto& v = instanced
+		const auto& v = skinned ? m_matShaderLib.skinnedVertex(vertBody, Backend::Metal) : instanced
 			? (vertBody.empty() ? m_matShaderLib.standardVertexInstanced(Backend::Metal)
 			                    : m_matShaderLib.customVertexInstanced(vh, vertBody, Backend::Metal))
 			: (vertBody.empty() ? m_matShaderLib.standardVertex(Backend::Metal)
@@ -17263,7 +17269,8 @@ void MetalRenderer::BindMaterialPreambleSlots(void* renderEncoder, bool frameSta
 }
 
 void MetalRenderer::EncodeSkinnedObjects(void* renderEncoder, const glm::mat4& viewProj,
-                                         bool shadows, const void* sceneUniformsPtr)
+                                         bool shadows, const void* sceneUniformsPtr,
+                                         const HE::MaterialShaderLibrary::Lighting& matLight)
 {
 	if (!m_skinnedPipeline || m_renderWorld.skinnedObjects.empty())
 		return;
@@ -17293,6 +17300,23 @@ void MetalRenderer::EncodeSkinnedObjects(void* renderEncoder, const glm::mat4& v
 
 	constexpr int kMaxBones = 128;
 	std::vector<glm::mat4> boneScratch(kMaxBones, glm::mat4(1.0f));
+
+	// Sections with a graph material draw after the built-in ones, with the material's
+	// skinned twin: its textures take slots 1..4, where the built-in shader has its shadow
+	// map, sky cube and AO.
+	struct GraphDraw
+	{
+		const SkinnedRenderObject* obj;
+		const GpuSkeletalMesh*     mesh;
+		id<MTLBuffer>              bones;
+		UnlitUniforms              u;
+		void*                      pipeline;
+		void*                      tex;
+		MtlIndexRange              range;
+		HE::UUID                   materialId;
+		bool                       wpo;
+	};
+	std::vector<GraphDraw> graphDraws;
 
 	for (const SkinnedRenderObject& obj : m_renderWorld.skinnedObjects)
 	{
@@ -17341,6 +17365,24 @@ void MetalRenderer::EncodeSkinnedObjects(void* renderEncoder, const glm::mat4& v
 
 			const MtlIndexRange range = SectionIndexRange(sec, smesh->indexCount);
 			if (range.count == 0) continue;
+#if defined(HE_HAVE_SHADERC)
+			{
+				uint64_t shKey = 0; std::string shFrag, shVert;
+				if (ResolveMaterialShader(materialId, shKey, shFrag, shVert))
+				{
+					bool pending = false;
+					void* pipe = GetOrBuildMaterialPipeline(shKey, shFrag, shVert,
+						bakedMetalVariant(m_contentManager, materialId), /*blend=*/false, /*gbuffer=*/false,
+						/*instanced=*/false, &pending, /*skinned=*/true);
+					if (pending) continue; // compiling: appears when its pipeline lands
+					if (pipe)
+					{
+						graphDraws.push_back({ &obj, smesh, boneBuf, u, pipe, texPtr, range, materialId, !shVert.empty() });
+						continue;
+					}
+				}
+			}
+#endif
 			[encoder setVertexBuffer:(__bridge id<MTLBuffer>)smesh->vertexBuf  offset:0 atIndex:0];
 			[encoder setVertexBytes:&u length:sizeof(u) atIndex:1];
 			[encoder setVertexBuffer:(__bridge id<MTLBuffer>)smesh->boneIdBuf  offset:0 atIndex:2];
@@ -17356,6 +17398,78 @@ void MetalRenderer::EncodeSkinnedObjects(void* renderEncoder, const glm::mat4& v
 			m_counters.tris += static_cast<uint32_t>(range.count / 3);
 		}
 		// boneBuf is released here (ARC); the encoder holds its own strong reference
+	}
+
+	// The same binds as a graph-material draw of the opaque loop (EncodeScene), plus the
+	// joint ids, weights and palette. HeLighting is on fragment buffer 1 for the whole pass.
+	for (const GraphDraw& g : graphDraws)
+	{
+		// Resolving a texture may load and move the material pool: collect first, fetch after.
+		void* gtex[HE::kMatMaxGraphTextures] = { nullptr };
+		{
+			HE::UUID    ids[HE::kMatMaxGraphTextures]{};
+			std::string paths[HE::kMatMaxGraphTextures];
+			uint32_t arrMask = 0;
+			if (const MaterialAsset* ma = m_contentManager->getMaterial(g.materialId))
+			{
+				arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+				for (size_t i = 0; i < size_t(HE::kMatMaxGraphTextures); ++i)
+				{
+					if (i < ma->graphTextureIds.size())   ids[i]   = ma->graphTextureIds[i];
+					if (i < ma->graphTexturePaths.size()) paths[i] = ma->graphTexturePaths[i];
+				}
+			}
+			for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
+				if (ids[i] != HE::UUID{} || !paths[i].empty())
+					gtex[i] = ResolveGraphTexture(ids[i], paths[i], (arrMask >> i) & 1u);
+		}
+		void* weights = ResolveGraphTexture(HE::kDefaultLayer0WeightTextureId, {});
+
+		float params[HE::kMatParamFloats] = { 0 };
+		{
+			const MaterialAsset* ma = m_contentManager->getMaterial(g.materialId);
+			// The entity's override belongs to its own material, not to another slot's.
+			const std::vector<float>* src =
+				!g.obj->paramOverride.empty() && g.materialId == g.obj->materialAssetId ? &g.obj->paramOverride
+				: ma ? &ma->shaderParamData : nullptr;
+			if (src)
+				std::memcpy(params, src->data(), std::min(src->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+		}
+
+		[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)g.pipeline];
+		[encoder setFragmentBytes:params length:sizeof(params) atIndex:2];
+		for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
+			if (gtex[i])
+			{
+				[encoder setFragmentTexture:(__bridge id<MTLTexture>)gtex[i] atIndex:(i + 1)];
+				[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:(i + 1)];
+			}
+		if (weights)
+		{
+			[encoder setFragmentTexture:(__bridge id<MTLTexture>)weights atIndex:13];
+			[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_linearSampler atIndex:13];
+		}
+		BindRvtForDraw(renderEncoder, g.materialId);
+		[encoder setFragmentTexture:(__bridge id<MTLTexture>)g.tex atIndex:0];
+		[encoder setVertexBuffer:(__bridge id<MTLBuffer>)g.mesh->vertexBuf offset:0 atIndex:0];
+		[encoder setVertexBytes:&g.u length:sizeof(g.u) atIndex:1];
+		if (g.wpo)
+		{
+			[encoder setVertexBytes:&matLight length:sizeof(matLight) atIndex:2];
+			[encoder setVertexBytes:params length:sizeof(params) atIndex:3];
+		}
+		[encoder setVertexBuffer:(__bridge id<MTLBuffer>)g.mesh->boneIdBuf  offset:0
+		                 atIndex:HE::MaterialShaderLibrary::kMetalBoneIdsBufferIndex];
+		[encoder setVertexBuffer:(__bridge id<MTLBuffer>)g.mesh->boneWgtBuf offset:0
+		                 atIndex:HE::MaterialShaderLibrary::kMetalBoneWeightsBufferIndex];
+		[encoder setVertexBuffer:g.bones offset:0 atIndex:HE::MaterialShaderLibrary::kMetalBonesBufferIndex];
+		[encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+		                    indexCount:g.range.count
+		                     indexType:MTLIndexTypeUInt32
+		                   indexBuffer:(__bridge id<MTLBuffer>)g.mesh->indexBuf
+		             indexBufferOffset:g.range.offset];
+		++m_counters.draws;
+		m_counters.tris += static_cast<uint32_t>(g.range.count / 3);
 	}
 
 	// Restore the regular scene pipeline for subsequent passes
@@ -18453,7 +18567,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 
 	// ── Skinned geometry: drawn after opaque, before sky so they occlude the background.
 	wire(true);
-	EncodeSkinnedObjects(renderEncoder, viewProj, shadows, &scene);
+	EncodeSkinnedObjects(renderEncoder, viewProj, shadows, &scene, matLight);
 	wire(false);
 	SamplePoint(renderEncoder, "Skinned");
 

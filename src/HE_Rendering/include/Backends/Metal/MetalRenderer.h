@@ -553,7 +553,8 @@ private:
 	// Skinned geometry pass: draws all skeletal mesh objects from the current
 	// render world using the linear blend-skinning vertex shader.
 	void EncodeSkinnedObjects(void* renderEncoder, const glm::mat4& viewProj,
-	                          bool shadows, const void* sceneUniformsPtr);
+	                          bool shadows, const void* sceneUniformsPtr,
+	                          const HE::MaterialShaderLibrary::Lighting& matLight);
 
 	// Resolves the base-color texture of an explicit MaterialComponent override,
 	// uploading it on first sight and caching by material UUID. Returns true if
@@ -1083,7 +1084,8 @@ private:
 	                                 const std::string& vertBody = {},
 	                                 const MaterialShaderVariant* precompiled = nullptr,
 	                                 bool blend = false, bool gbuffer = false,
-	                                 bool instanced = false, bool* pending = nullptr);
+	                                 bool instanced = false, bool* pending = nullptr,
+	                                 bool skinned = false);
 	// Resolve a material's custom shader: true + (key,frag) if it has customShaderFragGlsl.
 	bool  ResolveMaterialShader(const HE::UUID& materialId, uint64_t& key, std::string& frag,
 	                            std::string& vertBody);

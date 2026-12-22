@@ -251,6 +251,28 @@ inline void DescribeMaterialRootSignature(MaterialRootSignature& out,
 // copy only a World Position Offset vertex reads, and a UI quad has none.
 // Not a range of the mesh signature: the resolve's slots and he_tests' cold-RVT
 // negative control count on that one ending where it does.
+// A skeletal mesh with a graph material: the material signature plus the joint palette,
+// b2 in the vertex stage (MaterialShaderLibrary::skinnedVertex).
+constexpr UINT kRootBonesCB         = kParamCount;     // 9
+constexpr UINT kSkinnedParamCount   = kParamCount + 1;
+struct SkinnedMaterialRootSignature
+{
+    MaterialRootSignature     mat;
+    D3D12_ROOT_PARAMETER      params[kSkinnedParamCount]{};
+    D3D12_ROOT_SIGNATURE_DESC desc{};
+};
+inline void DescribeSkinnedMaterialRootSignature(SkinnedMaterialRootSignature& out)
+{
+    DescribeMaterialRootSignature(out.mat); // its table points at out.mat.ranges, so `out` must stay put
+    for (UINT i = 0; i < kParamCount; ++i) out.params[i] = out.mat.params[i];
+    out.params[kRootBonesCB].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    out.params[kRootBonesCB].Descriptor       = { 2, 0 };
+    out.params[kRootBonesCB].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    out.desc               = out.mat.desc;
+    out.desc.NumParameters = kSkinnedParamCount;
+    out.desc.pParameters   = out.params;
+}
+
 constexpr UINT kUIBackdropReg   = 9;
 constexpr UINT kUISlotBackdrop  = kSrvPerDraw;
 constexpr UINT kUISrvCount      = kSrvPerDraw + 1;

@@ -75,15 +75,28 @@ struct WpoBody
 // The U block stays as it is (the fragment stage declares the same block, and
 // GL links both stages into one program); u.model is unused in this form.
 // The non-instanced text is unchanged, byte for byte.
-std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced = false)
+//
+// `skinned` emits the twin a skeletal mesh draws with: pos / nrm are blended by up to four
+// joint matrices before anything else reads them, so a WPO body, the varyings and U work on
+// the posed vertex. Where the joints come from:
+//   * Ssbo (Metal): ids, weights and palette at bindings 10 / 11 / 12, pinned to vertex
+//     buffers 5 / 6 / 7 (2 / 3 are the WPO blocks').
+//   * Attributes: ids and weights at locations 3 / 4 (the skeletal mesh's own vertex
+//     buffers), the palette in the uniform block HeBones. `bonesOwnSet` puts it at set 1
+//     binding 0 (Vulkan: the ring the built-in skinned pipeline binds there, set 0 is the
+//     material's), otherwise it is binding 2, b2 in HLSL.
+enum class BonesAt { None, Shared, OwnSet };
+std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced = false,
+                           BonesAt bones = BonesAt::None)
 {
     const bool ssbo = (input == VertexInput::Ssbo);
+    const bool skinned = bones != BonesAt::None;
     const char* M   = instanced ? "heModel" : "u.model";
     const char* MVP = instanced ? "heMvp" : "u.mvp";
     // The WPO variants rebind the attributes to pos/nrm/uv so the graph body and
     // the shared tail below read the same names on either data path.
-    const char* pos = (ssbo || wpo) ? "pos" : "aPos";
-    const char* nrm = (ssbo || wpo) ? "nrm" : "aNormal";
+    const char* pos = (ssbo || wpo || skinned) ? "pos" : "aPos";
+    const char* nrm = (ssbo || wpo || skinned) ? "nrm" : "aNormal";
     const char* uv  = wpo ? "uv" : (ssbo ? "vec2(d[b + 6], d[b + 7])" : "aUV");
     // Alignment run after `vec4 wp` — cosmetic, kept per-variant (see the note above).
     const char* wpPad = wpo ? "   " : (ssbo ? "  " : " ");
@@ -102,6 +115,17 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
                       "layout(location = 5) in vec4 aInstCol1;\n"
                       "layout(location = 6) in vec4 aInstCol2;\n"
                       "layout(location = 7) in vec4 aInstCol3;\n";
+    if (skinned)
+        src += ssbo ? "layout(std430, set = 0, binding = 10) readonly buffer BoneIds { uvec4 v[]; } boneIds;\n"
+                      "layout(std430, set = 0, binding = 11) readonly buffer BoneWeights { vec4 v[]; } boneWeights;\n"
+                      "layout(std430, set = 0, binding = 12) readonly buffer HeBones { mat4 m[]; } heBones;\n"
+             : bones == BonesAt::OwnSet
+                    ? "layout(location = 3) in uvec4 aBoneIDs;\n"
+                      "layout(location = 4) in vec4 aBoneWeights;\n"
+                      "layout(std140, set = 1, binding = 0) uniform HeBones { mat4 m[128]; } heBones;\n"
+                    : "layout(location = 3) in uvec4 aBoneIDs;\n"
+                      "layout(location = 4) in vec4 aBoneWeights;\n"
+                      "layout(std140, set = 0, binding = 2) uniform HeBones { mat4 m[128]; } heBones;\n";
     src += "layout(std140, set = 0, binding = 1) uniform U {\n"
            "    mat4 mvp; mat4 model; vec4 color; vec4 flags; vec4 pbr;\n"
            "} u;\n";
@@ -132,20 +156,37 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
     }
     else if (wpo)
         src += "    vec3 pos = aPos;\n    vec3 nrm = aNormal;\n    vec2 uv = aUV;\n";
+    else if (skinned)
+        src += "    vec3 pos = aPos;\n    vec3 nrm = aNormal;\n";
+    if (skinned)
+    {
+        src += ssbo ? "    uvec4 heIds = boneIds.v[gl_VertexIndex];\n"
+                      "    vec4  heWgt = boneWeights.v[gl_VertexIndex];\n"
+                    : "    uvec4 heIds = aBoneIDs;\n"
+                      "    vec4  heWgt = aBoneWeights;\n";
+        src += "    mat4 heSkin = heWgt.x * heBones.m[heIds.x] + heWgt.y * heBones.m[heIds.y]\n"
+               "                + heWgt.z * heBones.m[heIds.z] + heWgt.w * heBones.m[heIds.w];\n"
+               "    vec4 hePosed = heSkin * vec4(pos, 1.0);\n"
+               "    pos = hePosed.xyz;\n"
+               "    nrm = mat3(heSkin) * nrm;\n";
+    }
+    // Skinned: the vec4 itself, the expression of the built-in skinned and the TAA velocity
+    // vertex shaders, whose depth test needs the same bits.
+    const std::string pos4 = skinned ? std::string("hePosed") : std::string("vec4(") + pos + ", 1.0)";
     src += "    vec4 wp";
     src += wpPad;
     src += "= ";
     src += M;
-    src += " * vec4(";
-    src += pos;
-    src += ", 1.0);\n";
+    src += " * ";
+    src += pos4;
+    src += ";\n";
     if (!wpo) // the WPO tail writes gl_Position last, from the offset position
     {
         src += "    gl_Position = ";
         src += MVP;
-        src += " * vec4(";
-        src += pos;
-        src += ", 1.0);\n";
+        src += " * ";
+        src += pos4;
+        src += ";\n";
     }
     src += "    vNormal   = mat3(";
     src += M;
@@ -1155,7 +1196,41 @@ std::string buildCustomVertex(const std::string& body, bool ssbo, bool instanced
 // customVertexInstanced shares m_cvertCache with customVertex; the salt keeps
 // the two forms of one body apart.
 constexpr uint64_t kInstancedKeySalt = 0x1D57A9CEDB0B1E55ULL;
+constexpr uint64_t kSkinnedKeySalt   = 0x5C1BB0DE5AFE0001ULL;
 } // namespace
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::skinnedVertex(
+    const std::string& vertBody, Backend backend)
+{
+    // customVertex's cache, own key range; the standard vertex is the empty body.
+    const uint64_t key = (std::hash<std::string>{}(vertBody) ^ kSkinnedKeySalt)
+                       ^ (0xC2B2AE3D27D4EB4FULL * (static_cast<uint64_t>(backend) + 1));
+    if (auto it = m_cvertCache.find(key); it != m_cvertCache.end()) return it->second;
+
+    using namespace he::shaderc;
+    const WpoBody wpo{ wpoDeclarations(), vertBody };
+    const bool metal = backend == Backend::Metal;
+    const std::string src = assembleVertex(metal ? VertexInput::Ssbo : VertexInput::Attributes,
+        vertBody.empty() ? nullptr : &wpo, /*instanced=*/false,
+        backend == Backend::SpirV ? BonesAt::OwnSet : BonesAt::Shared);
+    Compiled out;
+    if (metal)
+    {
+        std::vector<MslPin> pins = { { Stage::Vertex, 0, 0, 0 }, { Stage::Vertex, 0, 1, 1 },
+            { Stage::Vertex, 0, 10, kMetalBoneIdsBufferIndex },
+            { Stage::Vertex, 0, 11, kMetalBoneWeightsBufferIndex },
+            { Stage::Vertex, 0, 12, kMetalBonesBufferIndex } };
+        if (!vertBody.empty())
+        {
+            pins.push_back({ Stage::Vertex, 0, 8, 2 });
+            pins.push_back({ Stage::Vertex, 0, 9, 3 });
+        }
+        out = toCompiled(compileMslPinned(src, Stage::Vertex, pins));
+    }
+    else
+        out = toCompiled(compile(src, Stage::Vertex, toTarget(backend)));
+    return m_cvertCache.emplace(key, std::move(out)).first->second;
+}
 
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::customVertex(
     uint64_t bodyHash, const std::string& body, Backend backend)

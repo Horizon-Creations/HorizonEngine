@@ -67,10 +67,13 @@ GL_PAIRS += [
     ("GL 4.1 instanced plain",               "inst_gl410.vert",      "wind_gl410.frag"),
     ("ES 3.0 instanced Wind Sway",           "wind_inst_es300.vert", "wind_es300.frag"),
     ("GL 4.3 instanced Wind Sway clustered", "wind_inst_gl430.vert", "wind_gl430_clustered.frag"),
+    ("GL 4.1 skinned Wind Sway",             "wind_skin_gl410.vert", "wind_gl410.frag"),
+    ("GL 4.1 skinned plain",                 "skin_gl410.vert",      "wind_gl410.frag"),
+    ("GL 4.3 skinned Wind Sway clustered",   "wind_skin_gl430.vert", "wind_gl430_clustered.frag"),
 ]
-SPV += ["wind_inst_vk_vert.spv"]
-HLSL += [("vs_5_0", "wind_inst_hlsl_vert.hlsl")]
-MSL += ["wind_inst_metal_vert.metal", "inst_metal_vert.metal"]
+SPV += ["wind_inst_vk_vert.spv", "wind_skin_vk_vert.spv"]
+HLSL += [("vs_5_0", "wind_inst_hlsl_vert.hlsl"), ("vs_5_0", "wind_skin_hlsl_vert.hlsl")]
+MSL += ["wind_inst_metal_vert.metal", "inst_metal_vert.metal", "wind_skin_metal_vert.metal", "skin_metal_vert.metal"]
 DUMP_CASES = "Engine water material: dump*,Graph instancing: dump*"
 
 

@@ -1,6 +1,8 @@
 #include "doctest.h"
 #include "TestFsUtil.h"
 #include "SkeletalMeshImporter.h"
+#include "AnimationClipImporter.h"
+#include <HorizonScene/AnimationPreview.h>
 #include <ContentManager/Assets.h>
 #include <ContentManager/ContentManager.h>
 #include <filesystem>
@@ -531,6 +533,94 @@ TEST_CASE("SkeletalMeshImporter writes one section per material and keeps the sk
     REQUIRE(loaded->sections.size() == 2);
     CHECK(loaded->sections[1].materialPath == "Imported/M_Prop.hasset");
     CHECK(loaded->indices == mesh->indices);
+
+    he_test::removeAllQuiet(dir);
+}
+
+// Blender writes a joint that does not move as a two-key STEP channel, other exporters leave
+// it out. Both used to reach the clip as "no channel", which the evaluator reads as the
+// identity: every such joint fell onto its parent and the character folded into a ball.
+TEST_CASE("AnimationClipImporter: STEP, CUBICSPLINE and unanimated joints keep the pose")
+{
+    const fs::path dir = fs::temp_directory_path() / "he_clip_interpolation_test";
+    fs::create_directories(dir);
+
+    const float data[] = {
+        0, 1, 2,                                   //  0: hip key times
+        0,1,0,  0,1,0,  0,2,0,                     // 12: hip translation, STEP
+        0, 1,                                      // 48: root key times
+        0,0,0,  0,0,0,  0,0,0,                     // 56: root translation, CUBICSPLINE: in, value, out
+        0,0,0,  1,0,0,  0,0,0,
+    };
+    {
+        std::ofstream f(dir / "clip.bin", std::ios::binary);
+        REQUIRE(f.good());
+        f.write(reinterpret_cast<const char*>(data), sizeof(data));
+    }
+    REQUIRE(sizeof(data) == 128);
+    {
+        std::ofstream f(dir / "clip.gltf");
+        REQUIRE(f.good());
+        f << R"({
+"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+"nodes":[
+  {"name":"root","children":[1]},
+  {"name":"hip","children":[2],"translation":[0,1,0]},
+  {"name":"tail","translation":[0,0,3]}
+],
+"skins":[{"joints":[0,1,2]}],
+"animations":[{"name":"Mix","samplers":[
+  {"input":0,"output":1,"interpolation":"STEP"},
+  {"input":2,"output":3,"interpolation":"CUBICSPLINE"}
+],"channels":[
+  {"sampler":0,"target":{"node":1,"path":"translation"}},
+  {"sampler":1,"target":{"node":0,"path":"translation"}}
+]}],
+"accessors":[
+  {"bufferView":0,"componentType":5126,"count":3,"type":"SCALAR","min":[0],"max":[2]},
+  {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},
+  {"bufferView":2,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},
+  {"bufferView":3,"componentType":5126,"count":6,"type":"VEC3"}
+],
+"bufferViews":[
+  {"buffer":0,"byteOffset":0, "byteLength":12},
+  {"buffer":0,"byteOffset":12,"byteLength":36},
+  {"buffer":0,"byteOffset":48,"byteLength":8},
+  {"buffer":0,"byteOffset":56,"byteLength":72}
+],
+"buffers":[{"uri":"clip.bin","byteLength":128}]
+})";
+    }
+
+    const auto clips = AnimationClipImporter::import(dir / "clip.gltf");
+    REQUIRE(clips.size() == 1);
+    CHECK(clips[0]->duration == doctest::Approx(2.0f));
+
+    SkeletalMeshAsset mesh;
+    mesh.skeleton.resize(3);
+    for (int i = 0; i < 3; ++i)
+    {
+        mesh.skeleton[i].parent = i - 1;
+        mesh.skeleton[i].inverseBindMatrix = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+    }
+    const auto at = [&](float t) {
+        std::vector<glm::mat4> m;
+        AnimationPreview::evaluateClipPose(mesh, *clips[0], t, m);
+        REQUIRE(m.size() == 3);
+        return m;
+    };
+
+    // The tail has no channel at all: it keeps its node's own offset.
+    CHECK(at(0.0f)[2][3].y == doctest::Approx(1.0f));
+    CHECK(at(0.0f)[2][3].z == doctest::Approx(3.0f));
+    // STEP holds until the key and jumps on it, never in between.
+    CHECK(at(1.5f)[1][3].y == doctest::Approx(1.0f));
+    CHECK(at(1.99f)[1][3].y == doctest::Approx(1.0f));
+    CHECK(at(2.0f)[1][3].y == doctest::Approx(2.0f));
+    // Flat tangents make a cubic from 0 to 1 the smoothstep: 0.15625 at a quarter, not 0.25.
+    CHECK(at(0.25f)[0][3].x == doctest::Approx(0.15625f).epsilon(0.02));
+    CHECK(at(0.5f)[0][3].x == doctest::Approx(0.5f).epsilon(0.01));
+    CHECK(at(1.0f)[0][3].x == doctest::Approx(1.0f));
 
     he_test::removeAllQuiet(dir);
 }

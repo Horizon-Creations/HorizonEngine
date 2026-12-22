@@ -24,6 +24,8 @@
 #include <vector>
 #include <MaterialGraph/MaterialGraph.h>
 #include <material/MaterialShaderLibrary.h>
+#include <material/MaterialShaderBake.h>
+#include <ContentManager/Assets.h>
 
 namespace fs = std::filesystem;
 using namespace HE;
@@ -181,6 +183,86 @@ TEST_CASE("GL links the instanced WPO twin: the shared blocks match the fragment
 		if (!fu.empty()) CHECK_MESSAGE(vu == fu, "vertex:\n", vu, "\nfragment:\n", fu);
 	}
 }
+TEST_CASE("The skinned material vertex cross-compiles on every backend and leaves the others alone")
+{
+	const MatShaderGen gen = windGraph();
+	using B = MaterialShaderLibrary::Backend;
+	MaterialShaderLibrary lib;
+	const uint64_t vh = std::hash<std::string>{}(gen.vertexBody);
+	for (B b : { B::Metal, B::GLSL410, B::GLSL430, B::GLSLES300, B::HLSL, B::SpirV })
+	{
+		INFO("backend ", (int)b);
+		const auto& sv = lib.skinnedVertex({}, b);
+		const auto& cv = lib.skinnedVertex(gen.vertexBody, b);
+		CHECK_MESSAGE(sv.ok, sv.log);
+		CHECK_MESSAGE(cv.ok, cv.log);
+		if (b == B::SpirV)
+		{
+			CHECK_FALSE(sv.spirv.empty());
+			CHECK_FALSE(cv.spirv.empty());
+			continue;
+		}
+		for (const std::string* s : { &sv.source, &cv.source })
+		{
+			if (b == B::Metal)
+			{
+				// ids / weights / palette where MetalRenderer binds them, clear of the WPO
+				// blocks (HeLighting 2, HeParams 3).
+				CHECK(s->find("boneIds [[buffer(5)]]") != std::string::npos);
+				CHECK(s->find("boneWeights [[buffer(6)]]") != std::string::npos);
+				CHECK(s->find("heBones [[buffer(7)]]") != std::string::npos);
+			}
+			else if (b == B::HLSL)
+			{
+				CHECK(s->find("register(b2)") != std::string::npos);  // D3D11 slot / D3D12 kRootBonesCB
+				CHECK(s->find("uint4 aBoneIDs : TEXCOORD3") != std::string::npos);
+				CHECK(s->find("float4 aBoneWeights : TEXCOORD4") != std::string::npos);
+			}
+			else
+			{
+				CHECK(s->find("layout(location = 3) in") != std::string::npos);
+				CHECK(s->find("layout(location = 4) in") != std::string::npos);
+				CHECK_FALSE(block(*s, "HeBones", "heBones").empty()); // bound by that name
+			}
+		}
+		if (b == B::Metal) CHECK(cv.source.find("[[buffer(2)]]") != std::string::npos);
+
+		// Own cache slots: neither form changes what the plain and instanced calls return.
+		MaterialShaderLibrary fresh;
+		CHECK(fresh.standardVertex(b).source == lib.standardVertex(b).source);
+		CHECK(fresh.customVertex(vh, gen.vertexBody, b).source == lib.customVertex(vh, gen.vertexBody, b).source);
+		CHECK(lib.standardVertex(b).source.find("heBones") == std::string::npos);
+	}
+
+	// GL links vertex and fragment into one program: what both declare must be identical.
+	for (B b : { B::GLSL410, B::GLSLES300 })
+	{
+		const auto& fs = lib.fragment(std::hash<std::string>{}(gen.glsl), gen.glsl, b);
+		const auto& vs = lib.skinnedVertex(gen.vertexBody, b);
+		REQUIRE_MESSAGE(fs.ok, fs.log);
+		CHECK(block(vs.source, "HeLighting", "heLight") == block(fs.source, "HeLighting", "heLight"));
+	}
+}
+
+TEST_CASE("An exported game gets the skinned vertex for every backend")
+{
+	const MatShaderGen gen = windGraph();
+	MaterialShaderLibrary lib;
+	for (RendererBackend rb : { RendererBackend::OpenGL, RendererBackend::Vulkan, RendererBackend::D3D11,
+	                            RendererBackend::D3D12, RendererBackend::Metal })
+	{
+		INFO("backend ", (int)rb);
+		MaterialShaderVariant var;
+		std::string error;
+		std::vector<std::string> warnings;
+		REQUIRE_MESSAGE(bakeMaterialShaderVariant(lib, rb, gen.glsl, gen.vertexBody, var, error, warnings), error);
+		CHECK_FALSE(var.vertexSkinned.empty());
+		CHECK(var.vertexSkinned != var.vertex);
+		// GL's clustered pair is GLSL 4.30 on both stages.
+		CHECK(var.vertexSkinnedClustered.empty() == (rb != RendererBackend::OpenGL));
+	}
+}
+
 TEST_CASE("Graph instancing: dump the instanced Wind Sway twins for the offline compilers (HE_DUMP_WATER_SHADERS)")
 {
 	// The in-process checks above stop at SPIRV-Cross. The Metal side of 2e is a text patch
@@ -229,6 +311,14 @@ TEST_CASE("Graph instancing: dump the instanced Wind Sway twins for the offline 
 	// Metal: both twins as MetalRenderer builds them (pinned, instance array at buffer 5).
 	put("wind_inst_metal_vert.metal", need(lib.customVertexInstanced(vh, gen.vertexBody, B::Metal), "MSL wind twin").source);
 	put("inst_metal_vert.metal",      need(lib.standardVertexInstanced(B::Metal), "MSL plain twin").source);
+	// The skinned twins, the same way.
+	put("wind_skin_gl410.vert",       need(lib.skinnedVertex(gen.vertexBody, B::GLSL410), "GL410 skinned wind twin").source);
+	put("skin_gl410.vert",            need(lib.skinnedVertex({}, B::GLSL410), "GL410 skinned twin").source);
+	put("wind_skin_gl430.vert",       need(lib.skinnedVertex(gen.vertexBody, B::GLSL430), "GL430 skinned wind twin").source);
+	put("wind_skin_hlsl_vert.hlsl",   need(lib.skinnedVertex(gen.vertexBody, B::HLSL), "HLSL skinned wind twin").source);
+	putSpv("wind_skin_vk_vert.spv",   need(lib.skinnedVertex(gen.vertexBody, B::SpirV), "SPIR-V skinned wind twin").spirv);
+	put("wind_skin_metal_vert.metal", need(lib.skinnedVertex(gen.vertexBody, B::Metal), "MSL skinned wind twin").source);
+	put("skin_metal_vert.metal",      need(lib.skinnedVertex({}, B::Metal), "MSL skinned twin").source);
 }
 #endif // HE_TESTS_HAVE_SHADERC
 

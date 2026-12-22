@@ -99,6 +99,20 @@ bool bakeMaterialShaderVariant(MaterialShaderLibrary& lib, RendererBackend backe
 		                   "this material with the 8-light window): " + clFrag.log
 		                   + (clVert ? " " + clVert->log : std::string()));
 
+	// The skinned vertex, for every backend: without it a shipped game (which may have no
+	// translator) would draw its characters with the built-in shader, unlike the editor.
+	const auto& vs = lib.skinnedVertex(vertBody, lb);
+	if (vs.ok)
+		var.vertexSkinned = payload(vs, lb);
+	else
+		warnings.push_back("skinned vertex precompile failed (a skeletal mesh with this material "
+		                   "cross-compiles it at load or draws built-in): " + vs.log);
+	if (!var.vertexClustered.empty())
+	{
+		const auto& vsc = lib.skinnedVertex(vertBody, clTarget);
+		if (vsc.ok) var.vertexSkinnedClustered = payload(vsc, clTarget);
+	}
+
 	// The deferred twin and the instanced vertex twins. Only where the renderer reads a
 	// baked one (OpenGL, Metal); baking them elsewhere would add bytes nothing consumes.
 	// The G-buffer pipeline draws the plain vertex stage, so only the fragment is new.

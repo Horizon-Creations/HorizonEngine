@@ -4514,6 +4514,7 @@ void VulkanRenderer::destroyMaterialResources()
     if (m_lsMatPipelineLayout) { vkDestroyPipelineLayout(m_device, m_lsMatPipelineLayout, nullptr); m_lsMatPipelineLayout = VK_NULL_HANDLE; }
     if (m_lsMatSetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_lsMatSetLayout, nullptr); m_lsMatSetLayout = VK_NULL_HANDLE; }
     if (m_matPipelineLayout) { vkDestroyPipelineLayout(m_device, m_matPipelineLayout, nullptr); m_matPipelineLayout = VK_NULL_HANDLE; }
+    if (m_skinMatPipelineLayout) { vkDestroyPipelineLayout(m_device, m_skinMatPipelineLayout, nullptr); m_skinMatPipelineLayout = VK_NULL_HANDLE; }
     if (m_matSetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_matSetLayout, nullptr); m_matSetLayout = VK_NULL_HANDLE; }
     if (m_whiteArrayView)    { vkDestroyImageView(m_device, m_whiteArrayView, nullptr);         m_whiteArrayView = VK_NULL_HANDLE; }
     if (m_whiteCubeView)     { vkDestroyImageView(m_device, m_whiteCubeView, nullptr);          m_whiteCubeView  = VK_NULL_HANDLE; }
@@ -4686,7 +4687,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                                                       const std::string& vertBody,
                                                       const MaterialShaderVariant* precompiled,
                                                       bool hdr, bool transparent, bool gbuffer,
-                                                      bool instanced)
+                                                      bool instanced, bool skinned)
 {
     // `gbuffer` (Thema 150): `frag` is the material's G-BUFFER tail
     // (resolveGBufferShaders), drawn into m_gbufferRP's four targets. Its own
@@ -4696,8 +4697,9 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     // G-buffer SPIR-V, and its forward variant would write LIT colour into GB0.
     // Displacement (Thema 207): foldDisplacement filed the body under this very
     // hash (before the G-buffer salt below), only on a device with tessellation.
+    // A skinned twin takes none: a character draws the material untessellated.
     const std::string* disp = nullptr;
-    if (m_tessSupported)
+    if (m_tessSupported && !skinned)
         if (auto it = m_tessDispByKey.find(hash); it != m_tessDispByKey.end()) disp = &it->second;
     // A height that samples heLandscapeWeights on a device whose layout left binding
     // 14 out (see below) would make the pipeline invalid: draw it untessellated.
@@ -4718,6 +4720,24 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     if (instanced && precompiled) return VK_NULL_HANDLE;
     const uint64_t libHash = hash;
     if (instanced) hash ^= 0x1D57A9CEDB0B1E55ULL;
+    // `skinned`: the twin whose vertex blends by the joint palette at set 1 (skinnedVertex), ids and
+    // weights at locations 3/4 from vertex bindings 1/2. Its own pipeline key. A pak from before
+    // vertexSkinned cross-compiles it.
+    if (skinned)
+    {
+        if (!m_skinMatPipelineLayout && m_skinnedBonesDSL)
+        {
+            const VkDescriptorSetLayout sets[2] = { m_matSetLayout, m_skinnedBonesDSL };
+            VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+            plci.setLayoutCount = 2;
+            plci.pSetLayouts    = sets;
+            if (vkCreatePipelineLayout(m_device, &plci, nullptr, &m_skinMatPipelineLayout) != VK_SUCCESS)
+                m_skinMatPipelineLayout = VK_NULL_HANDLE;
+        }
+        if (!m_skinMatPipelineLayout) return VK_NULL_HANDLE;
+        if (precompiled && precompiled->vertexSkinned.empty()) precompiled = nullptr;
+        hash ^= 0x5C1BB0DE5AFE0001ULL;
+    }
     // A layer-blend graph samples heLandscapeWeights; on a device whose layout had to
     // leave binding 14 out (createMaterialResources) its pipeline would be invalid. No
     // pipeline then — drawDCVk draws it built-in PBR, the warm-up skips it. Checked
@@ -4777,7 +4797,8 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     if (precompiled && m_forwardClustered && m_clusterReady && !precompiled->fragmentClustered.empty())
     {
         std::vector<uint32_t> preVs, preFs;
-        const std::string& vsBytes = precompiled->vertexClustered.empty()
+        const std::string& vsBytes = skinned ? precompiled->vertexSkinned
+            : precompiled->vertexClustered.empty()
             ? precompiled->vertex : precompiled->vertexClustered;
         if (HE::MaterialShaderLibrary::spirvFromBytes(vsBytes, preVs)
             && HE::MaterialShaderLibrary::spirvFromBytes(precompiled->fragmentClustered, preFs))
@@ -4789,7 +4810,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     if (!built && precompiled)
     {
         std::vector<uint32_t> preVs, preFs;
-        if (HE::MaterialShaderLibrary::spirvFromBytes(precompiled->vertex, preVs)
+        if (HE::MaterialShaderLibrary::spirvFromBytes(skinned ? precompiled->vertexSkinned : precompiled->vertex, preVs)
             && HE::MaterialShaderLibrary::spirvFromBytes(precompiled->fragment, preFs))
             built = makePair(preVs, preFs, "baked variant");
         if (!built)
@@ -4800,7 +4821,8 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
         // Standard vertex (no WPO) or the graph's custom vertex body, cross-compiled to
         // SPIR-V — or their instanced twins.
         const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
-        const HE::MaterialShaderLibrary::Compiled& vc = instanced
+        const HE::MaterialShaderLibrary::Compiled& vc = skinned ? m_matShaderLib.skinnedVertex(vertBody, Backend::SpirV)
+            : instanced
             ? (vertBody.empty() ? m_matShaderLib.standardVertexInstanced(Backend::SpirV)
                                 : m_matShaderLib.customVertexInstanced(vh, vertBody, Backend::SpirV))
             : (vertBody.empty() ? m_matShaderLib.standardVertex(Backend::SpirV)
@@ -4897,6 +4919,23 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     vi.pVertexBindingDescriptions      = binds;
     vi.vertexAttributeDescriptionCount = instanced ? 7u : 3u;
     vi.pVertexAttributeDescriptions    = attrs;
+    const VkVertexInputBindingDescription skinBinds[3] = {
+        binds[0],
+        { 1, 4u * sizeof(uint32_t), VK_VERTEX_INPUT_RATE_VERTEX },   // joint ids
+        { 2, 4u * sizeof(float),    VK_VERTEX_INPUT_RATE_VERTEX },   // weights
+    };
+    const VkVertexInputAttributeDescription skinAttrs[5] = {
+        attrs[0], attrs[1], attrs[2],
+        { 3, 1, VK_FORMAT_R32G32B32A32_UINT,   0 },
+        { 4, 2, VK_FORMAT_R32G32B32A32_SFLOAT, 0 },
+    };
+    if (skinned)
+    {
+        vi.vertexBindingDescriptionCount   = 3;
+        vi.pVertexBindingDescriptions      = skinBinds;
+        vi.vertexAttributeDescriptionCount = 5;
+        vi.pVertexAttributeDescriptions    = skinAttrs;
+    }
 
     VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -4961,7 +5000,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     pci.pDepthStencilState  = &ds;
     pci.pColorBlendState    = &cb;
     pci.pDynamicState       = &dyn;
-    pci.layout              = m_matPipelineLayout;
+    pci.layout              = skinned ? m_skinMatPipelineLayout : m_matPipelineLayout;
     pci.renderPass          = rp;
     pci.subpass             = 0;
 
@@ -4992,6 +5031,8 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     }
     else if (pci.stageCount == 4u)
         HE_LOG_INFO(RHI, "%s", "VulkanRenderer: built a tessellated material pipeline (Displacement pin)");
+    else if (skinned)
+        HE_LOG_INFO(RHI, "%s", "VulkanRenderer: built a SKINNED material twin");
     else if (instanced)
         HE_LOG_INFO(RHI, "%s", gbuffer
             ? "VulkanRenderer: built an INSTANCED G-buffer material twin (one draw per batch)"
@@ -12555,7 +12596,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     // that has nothing BUT a trail still has something to draw past here.
     // (With a tile landscape the frame goes on without objects: its ground is drawn by the material path further down, which needs
     // this frame's lighting block and descriptor pool, both made below.)
-    if (m_renderWorld.objects.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive) return;
+    if (m_renderWorld.objects.empty() && m_renderWorld.ribbonBatches.empty() && m_renderWorld.skinnedObjects.empty() && !m_landscapeFrameLive) return;
 
     refineObjectBounds();
     // PBR scalars per object, per material slot and per skinned object, each from
@@ -12566,7 +12607,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     cullCameraObjects();
     m_statTotal   = static_cast<uint32_t>(m_renderWorld.objects.size());
     m_statVisible = static_cast<uint32_t>(m_sortedIndices.size());
-    if (m_sortedIndices.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive) return;
+    if (m_sortedIndices.empty() && m_renderWorld.ribbonBatches.empty() && m_renderWorld.skinnedObjects.empty() && !m_landscapeFrameLive) return;
 
     if (m_renderGraph.empty())
     {
@@ -13008,6 +13049,13 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         const HE::LandscapeRenderFrame* lsDraw = nullptr;
         HE::VulkanLandscape::MaterialImages lsImages;
         bool lsDrawn = false;
+        // A skeletal mesh with a graph material goes through drawDCVk too: with `skinDraw` set, dc is that very draw, the
+        // geometry is `skinMesh`, the pipeline is the material's skinned twin and set 1 the bone ring at `skinBonesOffset`.
+        // `skinDrawn` says it happened; without a twin nothing is drawn and the built-in skinned pass takes the draw.
+        const SkinnedDrawCall* skinDraw = nullptr;
+        const GpuSkeletalMesh* skinMesh = nullptr;
+        uint32_t skinBonesOffset = 0;
+        bool skinDrawn = false;
         auto drawDCVk = [&](const DrawCall& dc) {
             // A trail carries no mesh asset — its geometry sits in this frame's
             // ribbon pool, looked up by the DrawCall that was synthesised for it.
@@ -13016,6 +13064,16 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             {
                 if (auto it = ribbonMeshByDC.find(&dc); it != ribbonMeshByDC.end())
                     mesh = it->second;
+            }
+            GpuMesh skinGeometry;
+            if (skinDraw)
+            {
+                skinGeometry.vbuf       = skinMesh->vb;
+                skinGeometry.ibuf       = skinMesh->ib;
+                skinGeometry.indexCount = static_cast<uint32_t>(skinMesh->indexCount);
+                skinGeometry.albedoView = skinMesh->texView;
+                skinGeometry.albedoSet  = skinMesh->albedoSet;
+                mesh = &skinGeometry;
             }
             if (!mesh) mesh = resolveMesh(dc.meshAssetId);
             const GpuMesh& m    = mesh ? *mesh : m_cube;
@@ -13110,7 +13168,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                     else
                     {
                         matPipe = GetOrBuildMaterialPipeline(matHash, matFrag, matVertBody,
-                                                             matPre, hdr, matTransp);
+                                                             matPre, hdr, matTransp, /*gbuffer=*/false,
+                                                             /*instanced=*/false, skinDraw != nullptr);
                         if (matPipe != VK_NULL_HANDLE && wantTwin)
                             matInstPipe = GetOrBuildMaterialPipeline(matHash, matFrag, matVertBody,
                                                                      matPre, hdr, false,
@@ -13506,7 +13565,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             const uint32_t dynOffsets[HE::vkmat::kDynamicOffsetCount] = {
                                 static_cast<uint32_t>(slot), static_cast<uint32_t>(slot), static_cast<uint32_t>(slot) };
                             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                                    lsDraw ? m_lsMatPipelineLayout : m_matPipelineLayout, 0, 1, &set,
+                                                    lsDraw ? m_lsMatPipelineLayout
+                                                    : skinDraw ? m_skinMatPipelineLayout : m_matPipelineLayout, 0, 1, &set,
                                                     HE::vkmat::kDynamicOffsetCount, dynOffsets);
                             return true;
                         };
@@ -13526,6 +13586,15 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                         }
                         auto drawMatInstance = [&](const glm::mat4& model) {
                             if (!bindMatSlot(matPipe, viewProj * model, model)) return;
+                            if (skinDraw)
+                            {
+                                const VkBuffer     vbs[2]     = { skinMesh->boneIdVb, skinMesh->boneWgtVb };
+                                const VkDeviceSize offsets[2] = { 0, 0 };
+                                vkCmdBindVertexBuffers(cmd, 1, 2, vbs, offsets);
+                                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skinMatPipelineLayout,
+                                                        1, 1, &m_boneDescSet[m_currentFrame], 1, &skinBonesOffset);
+                                skinDrawn = true;
+                            }
                             vkCmdDrawIndexed(cmd, range.count, 1, range.start, 0, 0);
                             ++m_statDraws;
                             m_statTris += range.count / 3;
@@ -13569,7 +13638,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                     }
                 }
             }
-            if (lsDraw) return;   // no material pipeline for the landscape: the caller draws its fixed blend, never a mesh
+            if (lsDraw || skinDraw) return;   // no material pipeline: the caller draws the ground's fixed blend / the built-in skinned shader, never a mesh
             // Base color: an explicit MaterialComponent override (dc.materialAssetId), once its
             // material is loaded, fully replaces the mesh's baked texture — even to flat.
             VkDescriptorSet albedoSet = m.albedoSet;             // baked (A1); null → flat
@@ -14049,7 +14118,41 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         const VkPipeline skinnedPipe = hdr && m_skinnedPipelineHDR
             ? m_skinnedPipelineHDR : m_skinnedPipeline;
         m_skinVelDraws.clear();   // what this pass draws, drawn again by the velocity pass (encodeTaaVelocity)
-        if (skinnedPipe && !cmds.skinnedDrawCalls().empty())
+        constexpr VkDeviceSize kBoneSlotSize = 128 * sizeof(glm::mat4);
+        constexpr uint32_t     kMaxSkinnedVk = 256;
+        uint32_t skinnedIdx = 0;
+        // The palette (clamped to 128 joints, identity past the skeleton) into this draw's slot of the bone ring.
+        auto uploadBones = [&](const SkinnedDrawCall& dc) {
+            if (!m_boneUBOPtr[m_currentFrame]) return;
+            auto* dst = reinterpret_cast<glm::mat4*>(static_cast<uint8_t*>(m_boneUBOPtr[m_currentFrame])
+                                                     + skinnedIdx * kBoneSlotSize);
+            const size_t n = std::min(dc.boneMatrices.size(), size_t(128));
+            std::copy_n(dc.boneMatrices.begin(), n, dst);
+            std::fill(dst + n, dst + 128, glm::mat4(1.0f));
+        };
+        // Graph materials first, through drawDCVk and their skinned twin (it puts the scene state back). One bone-ring slot
+        // per draw, shared with the built-in loop below.
+        std::vector<const SkinnedDrawCall*> builtinSkinned;
+        for (const SkinnedDrawCall& dc : cmds.skinnedDrawCalls())
+        {
+            const GpuSkeletalMesh* smesh = nullptr;
+            if (m_boneUBOPtr[m_currentFrame] && m_boneDescSet[m_currentFrame] && skinnedIdx < kMaxSkinnedVk)
+                smesh = resolveSkeletalMesh(dc.meshAssetId);
+            skinDrawn = false;
+            if (smesh && smesh->indexCount)
+            {
+                uploadBones(dc);
+                skinMesh        = smesh;
+                skinBonesOffset = static_cast<uint32_t>(skinnedIdx * kBoneSlotSize);
+                skinDraw        = &dc;
+                drawDCVk(dc);
+                skinDraw        = nullptr;
+            }
+            if (!skinDrawn) { builtinSkinned.push_back(&dc); continue; }
+            if (hdr && m_taaFrame) m_skinVelDraws.push_back({ &dc, smesh, skinBonesOffset });
+            ++skinnedIdx;
+        }
+        if (skinnedPipe && !builtinSkinned.empty())
         {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skinnedPipe);
             // set=0 (scene.frag per-frame data) is already bound from DrawScene preamble.
@@ -14057,31 +14160,14 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skinnedPipeLayout,
                                     0, 1, &m_frameUBO[m_currentFrame].set, 1, &m_sceneMatOffset);
 
-            constexpr int          kMaxBones     = 128;
-            constexpr VkDeviceSize kBoneSlotSize = 128 * sizeof(glm::mat4);
-            constexpr uint32_t     kMaxSkinnedVk = 256;
-            static const glm::mat4 kIdentity(1.0f);
-            uint32_t skinnedIdx = 0;
-
-            for (const SkinnedDrawCall& dc : cmds.skinnedDrawCalls())
+            for (const SkinnedDrawCall* builtinDraw : builtinSkinned)
             {
+                const SkinnedDrawCall& dc = *builtinDraw;
                 if (skinnedIdx >= kMaxSkinnedVk) break;
                 const GpuSkeletalMesh* smesh = resolveSkeletalMesh(dc.meshAssetId);
                 if (!smesh || !smesh->indexCount) continue;
 
-                // Upload bone matrices into this draw's slot of the per-frame ring buffer.
-                if (m_boneUBOPtr[m_currentFrame])
-                {
-                    auto* dst = reinterpret_cast<glm::mat4*>(
-                        static_cast<uint8_t*>(m_boneUBOPtr[m_currentFrame])
-                        + skinnedIdx * kBoneSlotSize);
-                    const int boneCount = static_cast<int>(
-                        std::min(dc.boneMatrices.size(), static_cast<size_t>(kMaxBones)));
-                    for (int b = 0; b < boneCount; ++b)
-                        dst[b] = dc.boneMatrices[b];
-                    for (int b = boneCount; b < kMaxBones; ++b)
-                        dst[b] = kIdentity;
-                }
+                uploadBones(dc);
 
                 // Bind bones descriptor set at set=1 with a dynamic offset into the ring buffer.
                 uint32_t dynOffset = static_cast<uint32_t>(skinnedIdx * kBoneSlotSize);
