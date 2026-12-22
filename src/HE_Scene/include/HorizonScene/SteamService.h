@@ -1,5 +1,4 @@
 #pragma once
-#include <Types/Defines.h>
 #include <filesystem>
 
 // The Steamworks runtime's lifecycle (Hive #359). One per process, main thread
@@ -8,7 +7,7 @@
 // callers need no #ifdef and this header is the same either way.
 namespace HE {
 
-class HE_API SteamService
+class SteamService
 {
 public:
     SteamService() = default;

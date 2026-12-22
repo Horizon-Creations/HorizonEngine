@@ -54,8 +54,9 @@ bool SteamService::init(const std::filesystem::path& devAppIdDir)
         HE_LOG_WARN(Core, "Steam: unavailable (could not load %s)", path.c_str());
         return false;
     }
-    // SteamAPI_InitFlat is SteamAPI_Init as the library exports it (SDK 1.59+);
-    // the plain name is an inline function in steam_api.h.
+    // SteamAPI_InitFlat is SteamAPI_Init as the library exports it (SDK 1.59+).
+    // The plain name is taken to be inline in steam_api.h, so not loadable by
+    // name; not checked against a real SDK.
     const auto initFlat = reinterpret_cast<decltype(&::SteamAPI_InitFlat)>(sharedlib::findSymbol(lib, "SteamAPI_InitFlat"));
     const auto run      = reinterpret_cast<decltype(&::SteamAPI_RunCallbacks)>(sharedlib::findSymbol(lib, "SteamAPI_RunCallbacks"));
     const auto stop     = reinterpret_cast<decltype(&::SteamAPI_Shutdown)>(sharedlib::findSymbol(lib, "SteamAPI_Shutdown"));

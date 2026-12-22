@@ -13,11 +13,15 @@ ruft Init, RunCallbacks und Shutdown. Ohne SDK, ohne Bibliothek oder ohne Steam-
   - `GameApplication.cpp:670` `init` (in `CreateRenderer`), `:3291` `runCallbacks` (Scope `SteamCallbacks`),
     `:4226` `shutdown` (Ende von `OnShutdown`).
   - `tests/test_steam_service.cpp`.
-- **Symbolnamen:** Gesucht wird `SteamAPI_InitFlat` (seit SDK 1.59), nicht `SteamAPI_Init`: Letzteres ist im
-  Header inline, also nicht per Namen ladbar. Dazu `SteamAPI_RunCallbacks`, `SteamAPI_Shutdown`. Kein Linken.
+- **Symbolnamen:** Gesucht wird `SteamAPI_InitFlat` (seit SDK 1.59), nicht `SteamAPI_Init`. Dass Letzteres im
+  Header inline (also nicht per Namen ladbar) ist, ist **ungeprüft**: Es stützt sich auf zwei fremde Bindings
+  (steamworks-rs ruft `InitFlat`, Steamworks.NET `SteamInternal_SteamAPI_Init`), nicht auf das SDK. Dazu
+  `SteamAPI_RunCallbacks`, `SteamAPI_Shutdown`. Kein Linken.
 - **Verifiziert** (macOS, M5):
   - Release: `HorizonGame`, `HorizonEditor`, `he_tests` bauen; `test_steam_service` 3/3, `test_audio` 70/70,
-    `test_audio_formats` 22/22; voller Build und `ctest` 419/419 (ohne SDK).
+    `test_audio_formats` 22/22; voller Build und `ctest` 419/419 (ohne SDK). Danach nur noch `HE_API` an der
+    Klasse entfernt: neu gebaut, `test_steam_service`, `test_audio_formats` und der Spiellauf wiederholt.
+  - Dev-Zweig mit `HE_GAME_DEV_HOTKEYS` in `GameApplication.cpp`: per `-fsyntax-only` geprüft, nicht gelinkt.
   - Unoptimiert: nur `test_steam_service.cpp` + `SteamService.cpp` mit `-O0 -g` einzeln gebaut, 3/3. **Kein**
     voller Debug-Build.
   - Mit **Attrappen-SDK** (selbst geschriebene Header + Mini-dylib): `HE_HAVE_STEAMWORKS` steht in `build.ninja`
@@ -26,8 +30,7 @@ ruft Init, RunCallbacks und Shutdown. Ohne SDK, ohne Bibliothek oder ohne Steam-
   - Spiel headless mit exportiertem Testprojekt, 60 Frames: eine Zeile
     `Steam: unavailable (built without ...)`, sauberes Shutdown, Exit 0.
 - **Nicht verifiziert:** Kein echtes SDK, kein Steam-Client. Signaturen und Header-Namen sind nur gegen die
-  Attrappe geprüft. Windows und Linux nicht gebaut. Der Init-Zweig mit `steam_appid.txt` aus
-  `GameApplication` (nur Debug/RelWithDebInfo) nicht gebaut. Frame-Kosten nicht gemessen.
+  Attrappe geprüft. Windows und Linux lokal nicht gebaut (CI). Frame-Kosten nicht gemessen.
 - **Entschieden:**
   - `init` in `CreateRenderer`, nicht `OnInit`: Das Overlay hängt sich beim Erzeugen des Grafikgeräts ein.
   - `steam_appid.txt` (AppID **480**, Spacewar) nur, wenn das Spiel mit `HE_GAME_DEV_HOTKEYS` gebaut ist
@@ -37,6 +40,12 @@ ruft Init, RunCallbacks und Shutdown. Ohne SDK, ohne Bibliothek oder ohne Steam-
   - **Export:** `ProjectExporter.cpp` (um `:1074`) kopiert jede Datei aus dem Runtime-Ordner. Eine dort von
     einem Dev-Lauf geschriebene `steam_appid.txt` käme in den Export → beim Export-Filter auslassen.
   - Das SDK liest `steam_appid.txt` aus dem **Arbeitsverzeichnis**, nicht zwingend aus dem exe-Ordner.
+  - In einer `.app` ist `SDL_GetBasePath()` `Contents/Resources`, nicht der exe-Ordner.
+  - `HE_API` ist das Makro von HorizonCore: An Klassen in `HorizonScene` hieße es unter Windows `dllimport`.
+    Scene exportiert über die `.def`-Datei, also ohne Makro.
+  - Mac mit iOS-SDK: Nach einer Header-Änderung bricht ein bestehender Build-Ordner bei `HorizonSDKiOS` ab
+    (`release MISMATCH`, `verify()` in `scripts/build_engine_sdk.py`; nicht von diesem Thema). Abhilfe:
+    das Skript einmal mit `--ios --profile release` von Hand laufen lassen.
   - Ohne Linken gehen `STEAM_CALLBACK`/`CCallResult` nicht ohne Weiteres: Callbacks per
     `SteamAPI_ManualDispatch_*` über dieselbe Symbolauflösung holen (dann ersetzt `RunFrame` `RunCallbacks`).
   - `HorizonGame` ohne `project.hcfg` stürzt im ersten Frame ab (`propagateTransforms`, Exit 139), auch ohne
