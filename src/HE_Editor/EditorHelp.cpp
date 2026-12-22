@@ -10137,6 +10137,14 @@ namespace
 	  "poses from the space and ignores the clip, which is what the node says out "
 	  "loud rather than leaving you to guess. Right-click takes it off again.",
 	  "", "systems#animation" },
+	{ "State Machine Transitions/Any State", "From Any State",
+	  "The transition starts from whichever state the machine is in, instead of "
+	  "from one picked state: a hit reaction or a death needs one of these and "
+	  "not one per state. They are asked before the state's own transitions, and "
+	  "never lead into the state the machine is already in. Dragging from the "
+	  "Any State node on the canvas makes the same thing. That node is not saved "
+	  "with the asset and returns to its place above the states on reopening.",
+	  "", "systems#animation" },
 	{ "State Machine Transitions/From", "From State",
 	  "The state this transition leaves. It stays connected when that state is "
 	  "renamed. With no state picked the transition is never considered and no "
@@ -10164,21 +10172,60 @@ namespace
 	  "", "systems#animation" },
 	{ "State Machine Transitions/Thresh", "Threshold",
 	  "The number the parameter is compared against. With the comparison it is "
-	  "the whole condition — nothing about the clip or its length is consulted. "
-	  "The machine still only looks at transitions leaving the state it is in, "
-	  "and only when it is not already mid-crossfade.",
+	  "the whole condition; how far the clip has played is a matter for Has Exit "
+	  "Time. A Bool or Trigger parameter is 1 when on and 0 when off, so 'greater "
+	  "than 0.5' reads as on and 'less than 0.5' as off.",
+	  "", "systems#animation" },
+	{ "State Machine Transitions/+ Condition", "Add Condition",
+	  "Adds another condition to this transition, and all of them have to hold at "
+	  "once. For one or the other, make two transitions between the same states. "
+	  "The new row is kept once something is entered in it; the \xc3\x97 behind a "
+	  "row takes it off again.",
+	  "", "systems#animation" },
+	{ "State Machine Transitions/Has Exit Time", "",
+	  "Makes the transition wait until the state it leaves has played far enough. "
+	  "The conditions count only from then on. With no condition at all the "
+	  "transition is taken as soon as that point is reached, which is how an "
+	  "attack returns to idle when its clip is through.",
+	  "", "systems#animation" },
+	{ "State Machine Transitions/Exit Time", "",
+	  "How far the state has to have played, counted in runs of its clip: 0.9 is "
+	  "nine tenths of the way through, 2.5 is halfway through the third run. "
+	  "Below 1 a looping state offers the chance again in every run; from 1 on it "
+	  "is reached once and stays reached. A state that does not loop stops at 1, "
+	  "so a larger number there never comes.",
 	  "", "systems#animation" },
 	{ "State Machine Transitions/Duration", "Crossfade Duration",
 	  "How long the blend into the new state lasts, in seconds. Both clips are "
 	  "sampled and mixed for that long, which is what smooths a hard change of "
-	  "pose; zero makes the swap immediate. While a crossfade is running the "
-	  "machine considers no further transition.",
+	  "pose; zero makes the swap immediate. Whether another transition may cut in "
+	  "while it runs is up to Interruption.",
+	  "", "systems#animation" },
+	{ "State Machine Transitions/Interruption", "Interruption Source",
+	  "Which transitions may cut into this crossfade while it runs. None lets it "
+	  "finish first. Current allows those of the state being left, but only the "
+	  "ones listed above this one. Next allows those of the state being entered. "
+	  "Any State transitions may cut in with both. The new blend starts from the "
+	  "pose the character is in at that moment, so nothing jumps.",
 	  "", "systems#animation" },
 	{ "State Machine Transitions/+ Transition", "Add Transition",
 	  "Appends an empty transition to the list. It stays inert until you pick a "
-	  "state at each end and give it a parameter to watch — a row with no "
-	  "parameter never fires. Dragging from one state's Out pin to another's In "
-	  "pin on the canvas produces the same row with both ends already filled in.",
+	  "state at each end and give it a condition or an exit time to wait for. "
+	  "Dragging from one state's Out pin to another's In pin on the canvas "
+	  "produces the same row with both ends already filled in.",
+	  "", "systems#animation" },
+	{ "State Machine Parameters/Type", "Parameter Type",
+	  "What the parameter stands for. Float is any number, Int a whole one, Bool "
+	  "is on or off. A Trigger is switched on once and goes off again by itself "
+	  "when a transition with an 'is set' condition on it is taken. It decides "
+	  "how the default value is edited here; a condition compares the number "
+	  "either way.",
+	  "", "systems#animation" },
+	{ "State Machine Parameters/Default Value", "",
+	  "What the parameter holds on every entity running this machine until a "
+	  "script or the sync graph writes something else. Changing the type brings "
+	  "the value along: rounded for Int, on for anything but 0 for Bool and "
+	  "Trigger.",
 	  "", "systems#animation" },
 	{ "State Machine Parameters/+ Param", "Add Parameter",
 	  "Declares the parameter named in the field beside it and gives it a "

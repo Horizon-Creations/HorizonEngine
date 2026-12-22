@@ -211,7 +211,7 @@ std::vector<Docs::Page> characterPages()
 				{ "Add a state per animation",
 				  "Idle, Walk, Run." },
 				{ "Connect them with transitions",
-				  "Each transition carries one condition on a parameter." },
+				  "Each transition carries conditions on parameters, an exit time, or both." },
 				{ "Put it on the character",
 				  "The skeletal mesh side of the entity is what plays it." },
 			}),
@@ -268,10 +268,6 @@ std::vector<Docs::Page> characterPages()
 		secs.push_back(section("gaps", "Honestly", "What the animator does not do yet", {
 			lead("Worth reading before you plan around it."),
 			bullets({
-				"A cross-fade cannot be interrupted. While a transition is running, "
-				"no other transition is even considered — so a character that starts "
-				"a half-second blend into Run and is hit in the middle of it finishes "
-				"arriving at Run first.",
 				"Additive layers work in LOCAL joint space only. That is right for a "
 				"breathing wobble or a flinch, and subtly wrong for an aim offset "
 				"over a spine that is already twisted: mesh-space additive, which is "

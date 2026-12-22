@@ -21,6 +21,7 @@
 #include <Diagnostics/Logger.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -41,6 +42,12 @@ struct State
 	CollabDocSync::DocMirror collabSyncMirror;
 
 	GraphEditor::State geState;
+	// shortcut: the Any State node's place is not saved, it is put above the
+	// states on every load. Give it a key in the asset when somebody misses it.
+	ImVec2 anyStatePos = ImVec2(60.0f, 60.0f);
+	// The transition whose "+ Condition" was pressed and that has nothing typed
+	// into its new row yet (-1 = none). See the blank row in render().
+	int    blankConditionOn = -1;
 
 	// ── The sync graph ───────────────────────────────────────────────────────
 	// The second half of the asset: a HorizonCode graph fired once per frame per
@@ -64,6 +71,10 @@ struct State
 };
 
 static AssetPanelState<State> s_states;
+
+// The canvas node that stands for "every state": the source of the transitions
+// with fromAnyState. Not a state, so it has an id none can have (they start at 1).
+constexpr int kAnyStateNode = -1;
 
 // The reset a reload needs: drop `loaded` so the next frame re-reads the file,
 // clear `dirty` (anything "unsaved" is stale once a peer's change has landed),
@@ -90,6 +101,14 @@ static State& stateFor(const std::string& path, AppContext& ctx)
 		{
 			HE::AnimatorStateMachineGraph parsed;
 			if (HE::animatorStateMachineFromJson(asset->graphJson, parsed)) st.graph = std::move(parsed);
+		}
+		if (!st.graph.states.empty())
+		{
+			// Above the topmost state, over the leftmost: in view, and on nobody.
+			st.anyStatePos = ImVec2(st.graph.states[0].x, st.graph.states[0].y);
+			for (const auto& s : st.graph.states)
+				st.anyStatePos = ImVec2(std::min(st.anyStatePos.x, s.x), std::min(st.anyStatePos.y, s.y));
+			st.anyStatePos.y -= 80.0f;
 		}
 		if (!asset->syncGraphJson.empty())
 		{
@@ -443,23 +462,31 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 
 		GraphEditor::Model m;
 		m.nodeIds = [&st] {
-			std::vector<int> ids; ids.reserve(st.graph.states.size());
+			std::vector<int> ids; ids.reserve(st.graph.states.size() + 1);
+			ids.push_back(kAnyStateNode);
 			for (const auto& s : st.graph.states) ids.push_back(s.id);
 			return ids;
 		};
 		m.getPos = [&st](int id, float& x, float& y) {
-			if (const HE::AnimationState* s = findStateById(st.graph, id)) { x = s->x; y = s->y; }
+			if (id == kAnyStateNode) { x = st.anyStatePos.x; y = st.anyStatePos.y; }
+			else if (const HE::AnimationState* s = findStateById(st.graph, id)) { x = s->x; y = s->y; }
 		};
 		m.setPos = [&st](int id, float x, float y) {
-			if (HE::AnimationState* s = findStateById(st.graph, id)) { s->x = x; s->y = y; }
+			if (id == kAnyStateNode) st.anyStatePos = ImVec2(x, y);
+			else if (HE::AnimationState* s = findStateById(st.graph, id)) { s->x = x; s->y = y; }
 		};
 		m.title = [&st](int id) -> std::string {
+			if (id == kAnyStateNode) return "Any State";
 			const HE::AnimationState* s = findStateById(st.graph, id);
 			return s ? s->name : std::string();
 		};
-		m.headerColor = [](int) -> ImU32 { return GraphEditor::categoryColor("Material"); };
-		m.pins = [](int) -> std::vector<GraphEditor::Pin> {
+		m.headerColor = [](int id) -> ImU32 {
+			return GraphEditor::categoryColor(id == kAnyStateNode ? "Flow" : "Material");
+		};
+		m.pins = [](int id) -> std::vector<GraphEditor::Pin> {
 			// Generic control-flow pins — transitions carry no data type, just topology.
+			// Any State is only ever left, so it has no way in.
+			if (id == kAnyStateNode) return { { 0, "Out", IM_COL32(200, 200, 200, 255), false, true } };
 			return {
 				{ 0, "In",  IM_COL32(200, 200, 200, 255), true,  true },
 				{ 0, "Out", IM_COL32(200, 200, 200, 255), false, true },
@@ -470,17 +497,20 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 			ls.reserve(st.graph.transitions.size());
 			for (const auto& t : st.graph.transitions)
 			{
-				if (!findStateById(st.graph, t.fromStateId) || !findStateById(st.graph, t.toStateId))
+				if ((!t.fromAnyState && !findStateById(st.graph, t.fromStateId))
+				    || !findStateById(st.graph, t.toStateId))
 					continue; // dangling (an end not picked yet, hand-edited) — skip, don't crash
-				ls.push_back({ t.fromStateId, 0, t.toStateId, 0 });
+				ls.push_back({ t.fromAnyState ? kAnyStateNode : t.fromStateId, 0, t.toStateId, 0 });
 			}
 			return ls;
 		};
 		m.connect = [&st](int outNode, int /*outPin*/, int inNode, int /*inPin*/) -> bool {
-			if (!findStateById(st.graph, outNode) || !findStateById(st.graph, inNode)) return false;
+			const bool any = outNode == kAnyStateNode;
+			if ((!any && !findStateById(st.graph, outNode)) || !findStateById(st.graph, inNode)) return false;
 			HE::AnimationTransition t;
-			t.fromStateId = outNode;
-			t.toStateId   = inNode;
+			t.fromAnyState = any;
+			if (!any) t.fromStateId = outNode;
+			t.toStateId = inNode;
 			st.graph.transitions.push_back(std::move(t));
 			return true;
 		};
@@ -491,7 +521,9 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 			const std::string name = it->name;
 			st.graph.states.erase(it);
 			st.graph.transitions.erase(std::remove_if(st.graph.transitions.begin(), st.graph.transitions.end(),
-				[id](const HE::AnimationTransition& t) { return t.fromStateId == id || t.toStateId == id; }),
+				[id](const HE::AnimationTransition& t) {
+					return (!t.fromAnyState && t.fromStateId == id) || t.toStateId == id;
+				}),
 				st.graph.transitions.end());
 			if (st.graph.startState == name) st.graph.startState.clear();
 		};
@@ -512,7 +544,9 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 			}
 			return created;
 		};
-		m.nodeBodyHeight = [](int) -> float { return 74.0f; }; // name + loop, clip slot, blend-space slot
+		m.nodeBodyHeight = [](int id) -> float {
+			return id == kAnyStateNode ? 0.0f : 74.0f; // name + loop, clip slot, blend-space slot
+		};
 		m.drawNodeBody = [&st, &ctx, &structuralEdit](int id, ImVec2 bodyMin, ImVec2 bodyMax, float zoom)
 		{
 			HE::AnimationState* s = findStateById(st.graph, id);
@@ -586,11 +620,13 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 		};
 
 		if (st.geState.viewKey.empty() && !st.relPath.empty()) st.geState.viewKey = "asm:" + st.relPath;
+		const bool movingAny = st.geState.dragNode == kAnyStateNode; // read first: the release clears it
 		const bool changed = GraphEditor::draw("##asm_graphcanvas", m, st.geState, avail);
 		// liveEdit is the same answer mid-gesture: a node being dragged has
 		// already moved. Folded in here because structuralEdit only marks the
-		// graph dirty — no undo snapshot to spam.
-		if (changed || st.geState.liveEdit) structuralEdit = true;
+		// graph dirty — no undo snapshot to spam. Moving the Any State node
+		// changes nothing a save would write.
+		if ((changed || st.geState.liveEdit) && !movingAny) structuralEdit = true;
 	}
 	ImGui::EndChild();
 
@@ -629,7 +665,8 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 			// Duration. Its own scope, because "Duration" here is a crossfade and
 			// "Duration" elsewhere is a clip length.
 			HE::Ed::Help::Scope helpScope("State Machine Transitions");
-			const char* opNames[] = { ">", "<", "==", "!=", "is set" }; // TransitionOp order
+			static const char* const opNames[] = { ">", "<", "==", "!=", "is set" };    // TransitionOp order
+			static const char* const interruptNames[] = { "None", "Current", "Next" }; // TransitionInterruption order
 			std::vector<const char*> stateNames;
 			stateNames.reserve(st.graph.states.size());
 			for (const auto& s : st.graph.states) stateNames.push_back(s.name.c_str());
@@ -639,6 +676,7 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 					if (st.graph.states[si].id == id) return si;
 				return -1; // no such state: the combo shows nothing picked
 			};
+			ImGui::PushItemWidth(-80.0f); // room for the longest label, or "Thresh" and its remove button
 			int transToDelete = -1;
 			for (int i = 0; i < static_cast<int>(st.graph.transitions.size()); ++i)
 			{
@@ -646,24 +684,38 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 				ImGui::PushID(i);
 				int fromIdx = stateIndex(t.fromStateId);
 				int toIdx   = stateIndex(t.toStateId);
-				ImGui::TextDisabled("%s -> %s", fromIdx < 0 ? "(none)" : stateNames[fromIdx],
+				ImGui::TextDisabled("%s -> %s", t.fromAnyState ? "Any State"
+				                                : fromIdx < 0 ? "(none)" : stateNames[fromIdx],
 				                    toIdx < 0 ? "(none)" : stateNames[toIdx]);
-				if (ImGui::Combo("From##t", &fromIdx, stateNames.data(), stateCount))
-				{ t.fromStateId = st.graph.states[fromIdx].id; structuralEdit = true; }
-				EditorWidgets::helpForLabel("From##t");
+				if (EditorWidgets::checkbox("Any State##t", &t.fromAnyState))
+				{
+					// Nothing reads the source now, and collaboration keys a transition
+					// by it: left in, this one would pass for that state's own.
+					t.fromStateId  = 0;
+					structuralEdit = true;
+				}
+				if (!t.fromAnyState)
+				{
+					if (ImGui::Combo("From##t", &fromIdx, stateNames.data(), stateCount))
+					{ t.fromStateId = st.graph.states[fromIdx].id; structuralEdit = true; }
+					EditorWidgets::helpForLabel("From##t");
+				}
 				if (ImGui::Combo("To##t", &toIdx, stateNames.data(), stateCount))
 				{ t.toStateId = st.graph.states[toIdx].id; structuralEdit = true; }
 				EditorWidgets::helpForLabel("To##t");
-				// A new transition has nothing to type into yet: draw a blank
-				// condition and keep it only once something is entered, so that
-				// looking at the asset does not change it.
+				// A new condition has nothing in it yet: draw a blank row after the
+				// real ones and keep it only once something is entered. Looking at
+				// the asset must not change it, and a stored condition without a
+				// parameter would keep the transition from ever firing. A
+				// transition waiting for its exit time needs no condition.
 				HE::AnimationCondition blank;
-				const bool none = t.conditions.empty();
-				const int rows = none ? 1 : static_cast<int>(t.conditions.size());
-				for (int ci = 0; ci < rows; ++ci)
+				const int  have = static_cast<int>(t.conditions.size());
+				const bool drawBlank = st.blankConditionOn == i || (have == 0 && !t.hasExitTime);
+				int condToDelete = -1;
+				for (int ci = 0; ci < have + (drawBlank ? 1 : 0); ++ci)
 				{
-					auto& c = none ? blank : t.conditions[ci];
-					ImGui::PushID(ci);
+					auto& c = ci == have ? blank : t.conditions[ci];
+					ImGui::PushID(ci); // the blank's stays its own once it is kept, and so does the focus
 					char pb[64];
 					std::snprintf(pb, sizeof(pb), "%s", c.paramName.c_str());
 					int opIdx = static_cast<int>(c.op);
@@ -675,21 +727,50 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 					ImGui::DragFloat("Thresh##t", &c.threshold, 0.01f, -999.0f, 999.0f, "%.2f");
 					structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
 					EditorWidgets::helpForLabel("Thresh##t");
+					if (ci < have || st.blankConditionOn == i)
+					{
+						ImGui::SameLine();
+						if (EditorWidgets::dangerSmallButton("\xc3\x97##c")) condToDelete = ci;
+					}
 					ImGui::PopID();
 				}
 				const HE::AnimationCondition untouched;
-				if (none && (!blank.paramName.empty() || blank.op != untouched.op
-				             || blank.threshold != untouched.threshold))
+				if (!blank.paramName.empty() || blank.op != untouched.op
+				    || blank.threshold != untouched.threshold)
+				{
 					t.conditions.push_back(std::move(blank));
+					st.blankConditionOn = -1;
+				}
+				else if (condToDelete == have) st.blankConditionOn = -1;
+				else if (condToDelete >= 0)
+				{ t.conditions.erase(t.conditions.begin() + condToDelete); structuralEdit = true; }
+				if (!drawBlank && EditorWidgets::smallButton("+ Condition##t")) st.blankConditionOn = i;
+
+				structuralEdit |= EditorWidgets::checkbox("Has Exit Time##t", &t.hasExitTime);
+				if (t.hasExitTime)
+				{
+					ImGui::DragFloat("Exit Time##t", &t.exitTime, 0.01f, 0.0f, 999.0f, "%.2f");
+					structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
+					EditorWidgets::helpForLabel("Exit Time##t");
+				}
 				ImGui::DragFloat("Duration##t", &t.duration, 0.01f, 0.0f, 10.0f, "%.2f s");
 				structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
 				EditorWidgets::helpForLabel("Duration##t");
+				int interruptIdx = static_cast<int>(t.interruption);
+				if (ImGui::Combo("Interruption##t", &interruptIdx, interruptNames, IM_ARRAYSIZE(interruptNames)))
+				{ t.interruption = static_cast<HE::TransitionInterruption>(interruptIdx); structuralEdit = true; }
+				EditorWidgets::helpForLabel("Interruption##t");
 				if (EditorWidgets::dangerSmallButton("Remove##t")) transToDelete = i;
 				ImGui::Separator();
 				ImGui::PopID();
 			}
+			ImGui::PopItemWidth();
 			if (transToDelete >= 0)
-			{ st.graph.transitions.erase(st.graph.transitions.begin() + transToDelete); structuralEdit = true; }
+			{
+				st.graph.transitions.erase(st.graph.transitions.begin() + transToDelete);
+				st.blankConditionOn = -1; // an index into what just moved
+				structuralEdit = true;
+			}
 			if (EditorWidgets::smallButton("+ Transition##sm")) { st.graph.transitions.push_back({}); structuralEdit = true; }
 			ImGui::TreePop();
 		}
@@ -697,13 +778,40 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 		if (ImGui::TreeNodeEx("Default Params##sm", ImGuiTreeNodeFlags_None))
 		{
 			HE::Ed::Help::Scope helpScope("State Machine Parameters");
+			static const char* const typeNames[] = { "Float", "Int", "Bool", "Trigger" }; // ParamType order
 			std::string paramToDelete;
 			for (auto& [k, v] : st.graph.defaultParams)
 			{
 				ImGui::PushID(k.c_str());
-				ImGui::SetNextItemWidth(-40.0f);
-				ImGui::DragFloat(k.c_str(), &v, 0.01f, -999.0f, 999.0f, "%.2f");
-				structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
+				ImGui::TextUnformatted(k.c_str());
+				const auto declared = st.graph.paramTypes.find(k);
+				auto type = declared == st.graph.paramTypes.end() ? HE::ParamType::Float : declared->second;
+				int typeIdx = static_cast<int>(type);
+				ImGui::SetNextItemWidth(90.0f);
+				if (ImGui::Combo("##type", &typeIdx, typeNames, IM_ARRAYSIZE(typeNames)))
+				{
+					type = static_cast<HE::ParamType>(typeIdx);
+					st.graph.paramTypes[k] = type;
+					// The value stays a float, but one the new type can have.
+					if (type == HE::ParamType::Int) v = std::round(v);
+					else if (type != HE::ParamType::Float) v = v != 0.0f ? 1.0f : 0.0f;
+					structuralEdit = true;
+				}
+				EditorWidgets::helpForKey("State Machine Parameters/Type");
+				ImGui::SameLine();
+				if (type == HE::ParamType::Bool || type == HE::ParamType::Trigger)
+				{
+					bool on = v != 0.0f;
+					if (EditorWidgets::checkbox("##value", &on)) { v = on ? 1.0f : 0.0f; structuralEdit = true; }
+				}
+				else
+				{
+					const bool whole = type == HE::ParamType::Int; // the format is what rounds the drag
+					ImGui::SetNextItemWidth(-40.0f);
+					ImGui::DragFloat("##value", &v, whole ? 0.1f : 0.01f, -999.0f, 999.0f, whole ? "%.0f" : "%.2f");
+					structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
+				}
+				EditorWidgets::helpForKey("State Machine Parameters/Default Value");
 				ImGui::SameLine();
 				if (EditorWidgets::dangerSmallButton("\xc3\x97")) paramToDelete = k;
 				ImGui::PopID();
