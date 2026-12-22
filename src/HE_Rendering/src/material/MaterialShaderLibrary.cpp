@@ -1614,7 +1614,16 @@ std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbuffe
     static const std::string kDiscard = ") discard;\n";
     const size_t body = gbufferGlsl.find("void main() {");
     const size_t at   = body == std::string::npos ? body : gbufferGlsl.find(kDiscard, body);
-    return at == std::string::npos ? std::string() : gbufferGlsl.substr(0, at + kDiscard.size()) + "}\n";
+    if (at == std::string::npos) return {};
+    std::string depth = gbufferGlsl.substr(0, at + kDiscard.size()) + "}\n";
+    // Nothing writes the G-buffer's outputs any more, and a shadow map has no targets for them.
+    for (size_t line = 0; (line = depth.find("layout(location = ", line)) != std::string::npos;)
+    {
+        const size_t end = depth.find('\n', line) + 1;
+        if (depth.substr(line, end - line).find(" out vec4 oGB") != std::string::npos) depth.erase(line, end - line);
+        else line = end;
+    }
+    return depth;
 }
 
 bool MaterialShaderLibrary::resolveMaskedDepthShaders(const ContentManager& cm, const UUID& materialId,

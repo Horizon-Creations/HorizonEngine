@@ -2064,6 +2064,7 @@ bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
 			continue;
 		}
 		i = ~i;
+		if (giInsts[i].tint.w == 0.0) continue;   // seen in mirrors only, shades nothing (HE::GiMirrorObjects)
 		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
 		vec3 dL = mat3(giInsts[i].invTransform) * d;
 		float t; int tri;
@@ -6875,6 +6876,7 @@ void OpenGLRenderer::UpdateGIAccel()
 	if (!(m_giEnabled || m_giReflEnabled) || !m_giSupported) return;
 
 	m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+	if (m_giReflEnabled) m_giMirror.collect(m_renderWorld, m_contentManager);
 
 	// Before any instance reads an offset: a compaction moves the ranges.
 	if (m_giBlas.compactIfWasteful())
@@ -6901,31 +6903,44 @@ void OpenGLRenderer::UpdateGIAccel()
 	m_giShadowInstancesCpu.clear();
 	m_giBoxesCpu.clear();
 	m_giShadowBoxesCpu.clear();
-	for (const RenderObject& obj : m_renderWorld.objects)
+	m_giReflInstancesCpu.clear();
+	m_giReflBoxesCpu.clear();
+	// `mirrorOnly`: an object of HE::GiMirrorObjects, for the reflection kernel's list alone.
+	auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
 	{
 		// A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
-		if (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj))) continue;
+		if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj)))) return;
 		// Default-cube fallback — an entity without a resolvable mesh asset
 		// RENDERS as the default cube (draw-loop fallback), so it must occlude
 		// as one too, or plain cube entities cast no GI shadow at all.
 		HE::UUID    effectiveId = obj.meshAssetId;
 		GIBlasRange range       = resolveRange(effectiveId);
-		if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
-		if (!range.valid) continue;
+		if (!range.valid && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
+		if (!range.valid) return;
 		// A probe ray bounces the object's mean colour, a mirror reads the
 		// materials themselves with the tint (HE::GiSurfaceTable).
 		GIInstanceGpu inst;
 		inst.invTransform = glm::inverse(obj.transform);
-		inst.tint         = glm::vec4(HE::GiSurfaceTable::objectTint(obj), 1.0f);
+		inst.tint         = glm::vec4(HE::GiSurfaceTable::objectTint(obj), mirrorOnly ? 0.0f : 1.0f);
 		inst.materials    = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
 		inst.baseColor    = glm::vec4(m_giSurfaces.meanAlbedo(obj, inst.materials), 0.0f);
 		inst.nodeOffset   = range.nodeOffset;
 		inst.triOffset    = range.triOffset;
 		inst.landIndex    = obj.landscapeIndex;   // paint sampling at the hit
 		const HE::AABB box = HE::giInstanceBox(m_giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
+		if (mirrorOnly) { m_giReflInstancesCpu.push_back(inst); m_giReflBoxesCpu.push_back(box); return; }
 		if (shadowFilter.keeps(obj)) { m_giShadowInstancesCpu.push_back(inst); m_giShadowBoxesCpu.push_back(box); }
 		if (casterFilter.keeps(obj)) { m_giInstancesCpu.push_back(inst);       m_giBoxesCpu.push_back(box); }
+	};
+	for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, false);
+	if (m_giReflEnabled) for (const RenderObject& obj : m_giMirror.objects()) addInstance(obj, true);
+	if (!m_giReflInstancesCpu.empty())   // the scene's first, then those: one list, one tree over both
+	{
+		m_giReflInstancesCpu.insert(m_giReflInstancesCpu.begin(), m_giInstancesCpu.begin(), m_giInstancesCpu.end());
+		m_giReflBoxesCpu.insert(m_giReflBoxesCpu.begin(), m_giBoxesCpu.begin(), m_giBoxesCpu.end());
 	}
+	m_giReflInstanceCount = static_cast<int>(m_giReflInstancesCpu.size());
+	if (m_giReflInstanceCount) HE::appendGiInstanceTree(m_giReflInstancesCpu, m_giReflTree.build(m_giReflBoxesCpu));
 	m_giInstanceCount = static_cast<int>(m_giInstancesCpu.size());
 	meshStreamCounters().giInstances.store(static_cast<uint32_t>(m_giInstanceCount), std::memory_order_relaxed);
 	if (m_giInstanceCount == 0) return;
@@ -7002,6 +7017,14 @@ void OpenGLRenderer::UpdateGIAccel()
 	glBufferData(GL_SHADER_STORAGE_BUFFER,
 	             static_cast<GLsizeiptr>(m_giInstancesCpu.size() * sizeof(GIInstanceGpu)),
 	             m_giInstancesCpu.data(), GL_DYNAMIC_DRAW);
+	if (m_giReflInstanceCount)
+	{
+		if (!m_giReflInstanceSSBO) glGenBuffers(1, &m_giReflInstanceSSBO);
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_giReflInstanceSSBO);
+		glBufferData(GL_SHADER_STORAGE_BUFFER,
+		             static_cast<GLsizeiptr>(m_giReflInstancesCpu.size() * sizeof(GIInstanceGpu)),
+		             m_giReflInstancesCpu.data(), GL_DYNAMIC_DRAW);
+	}
 	if (m_giShadowSep)
 	{
 		// The shadow kernel's own list, thinned by distance.
@@ -7049,6 +7072,8 @@ void OpenGLRenderer::DestroyGIAccel()
 	if (m_giNodeSSBO)     { glDeleteBuffers(1, &m_giNodeSSBO);     m_giNodeSSBO = 0; }
 	if (m_giTriSSBO)      { glDeleteBuffers(1, &m_giTriSSBO);      m_giTriSSBO = 0; }
 	if (m_giInstanceSSBO) { glDeleteBuffers(1, &m_giInstanceSSBO); m_giInstanceSSBO = 0; }
+	if (m_giReflInstanceSSBO) { glDeleteBuffers(1, &m_giReflInstanceSSBO); m_giReflInstanceSSBO = 0; }
+	m_giReflInstanceCount = 0;
 	if (m_giLandSSBO)     { glDeleteBuffers(1, &m_giLandSSBO);     m_giLandSSBO     = 0; }
 	if (m_giMatSSBO)      { glDeleteBuffers(1, &m_giMatSSBO);      m_giMatSSBO      = 0; }
 	if (m_giTileTex)      { glDeleteTextures(1, &m_giTileTex);     m_giTileTex      = 0; }
@@ -7777,7 +7802,7 @@ unsigned int OpenGLRenderer::RenderGIReflections(int width, int height,
 	glUseProgram(m_giReflCSProgram);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_giNodeSSBO);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_giTriSSBO);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_giInstanceSSBO);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_giReflInstanceCount ? m_giReflInstanceSSBO : m_giInstanceSSBO);
 	auto loc = [&](const char* n) { return glGetUniformLocation(m_giReflCSProgram, n); };
 	auto bindTex = [&](GLenum unit, const char* name, unsigned int tex, int slot)
 	{
@@ -7825,7 +7850,7 @@ unsigned int OpenGLRenderer::RenderGIReflections(int width, int height,
 		glUniform4fv(loc("uLightColorType"), lights.count, glm::value_ptr(lights.colorType[0]));
 		glUniform4fv(loc("uLightDirCos"),    lights.count, glm::value_ptr(lights.dirCos[0]));
 	}
-	glUniform1i(loc("uGiInstanceCount"), m_giInstanceCount);
+	glUniform1i(loc("uGiInstanceCount"), m_giReflInstanceCount ? m_giReflInstanceCount : m_giInstanceCount);
 	// Painted landscapes: table + one weightmap each (units 5..8). Unused units
 	// take the black dummy; uGiLandCount gates the kernel, which never samples
 	// a slot it was not given.

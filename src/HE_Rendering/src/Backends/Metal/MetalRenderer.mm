@@ -2717,7 +2717,7 @@ kernel void giShadowRay(uint2 gid [[thread_position_in_grid]],
 			params.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			params.accept_any_intersection(true);
 			intersection_query<triangle_data, instancing> q;
-			q.reset(r, accel, params);
+			q.reset(r, accel, 0x01, params);
 			GI_PROCEED(q, 0.0, 0.0)
 			sunVis += (q.get_committed_intersection_type() == intersection_type::none) ? 1.0 : 0.0;
 		}
@@ -2750,7 +2750,7 @@ kernel void giShadowRay(uint2 gid [[thread_position_in_grid]],
 		lparams.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 		lparams.accept_any_intersection(true);
 		intersection_query<triangle_data, instancing> lq;
-		lq.reset(lr, accel, lparams);
+		lq.reset(lr, accel, 0x01, lparams);
 		GI_PROCEED(lq, 0.0, 0.0)
 		if (lq.get_committed_intersection_type() != intersection_type::none)
 			localVis[i] = 0.0;
@@ -2893,7 +2893,7 @@ kernel void giProbeUpdate(uint2 texel   [[thread_position_in_threadgroup]],
 	intersection_params params;
 	params.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 	intersection_query<triangle_data, instancing> q;
-	q.reset(r, accel, params);
+	q.reset(r, accel, 0x01, params);
 	GI_PROCEED(q, 0.0, 0.0)
 
 	float3 radiance;
@@ -2934,7 +2934,7 @@ kernel void giProbeUpdate(uint2 texel   [[thread_position_in_threadgroup]],
 			sparams.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			sparams.accept_any_intersection(true);
 			intersection_query<triangle_data, instancing> sq;
-			sq.reset(sr, accel, sparams);
+			sq.reset(sr, accel, 0x01, sparams);
 			GI_PROCEED(sq, 0.0, 0.0)
 			if (sq.get_committed_intersection_type() != intersection_type::none)
 				ndl = 0.0;
@@ -2973,7 +2973,7 @@ kernel void giProbeUpdate(uint2 texel   [[thread_position_in_threadgroup]],
 			lparams.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			lparams.accept_any_intersection(true);
 			intersection_query<triangle_data, instancing> lq;
-			lq.reset(lr, accel, lparams);
+			lq.reset(lr, accel, 0x01, lparams);
 			GI_PROCEED(lq, 0.0, 0.0)
 			if (lq.get_committed_intersection_type() != intersection_type::none)
 				continue;
@@ -3480,7 +3480,7 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 				sp2.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 				sp2.accept_any_intersection(true);
 				intersection_query<triangle_data, instancing> sq;
-				sq.reset(sr, accel, sp2);
+				sq.reset(sr, accel, 0x01, sp2);
 				GI_PROCEED(sq, camDist * P.rvt.x, P.rvt.x)
 				if (sq.get_committed_intersection_type() != intersection_type::none)
 					ndl = 0.0;
@@ -9718,6 +9718,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 
 	m_giInstMats.clear();
 	m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+	if (m_giReflEnabled && m_giHwRt) m_giMirror.collect(m_renderWorld, m_contentManager);
 
 	// Software path (no HW inline ray tracing, or HE_GI_FORCE_SW): CPU BVH into
 	// plain buffers, no command encoding needed — everything downstream is
@@ -9756,21 +9757,22 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		instanceLandIndex.reserve(m_renderWorld.objects.size());
 
 		const HE::GiCasterFilter casterFilter = HE::GiCasterFilter::For(m_renderWorld, m_giReflEnabled);   // GiCasterRange.h
-		for (RenderObject& obj : m_renderWorld.objects)
+		// `mirrorOnly`: an object of HE::GiMirrorObjects, behind all others and with the mask only a reflection ray asks for.
+		auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
 		{
 			// A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
-			if (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj)) continue;
+			if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj))) return;
 			// Same fallback the shadow-caster/G-buffer DRAW loops use: an entity
 			// without a resolvable mesh asset renders as the default cube, so it
 			// must occlude as one too — skipping it here made such objects
 			// (plain cube entities) receive lighting but cast NOTHING.
 			HE::UUID effectiveId = obj.meshAssetId;
 			const GpuMesh* resolved = ResolveMesh(effectiveId);
-			if (!resolved) { effectiveId = HE::kDefaultCubeMeshId; resolved = ResolveMesh(effectiveId); }
-			if (!resolved) continue;
+			if (!resolved && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; resolved = ResolveMesh(effectiveId); }
+			if (!resolved) return;
 			GpuMesh& mesh = const_cast<GpuMesh&>(*resolved); // m_meshCache entry; safe, owned by this class
 			if (!mesh.blas) mesh.blas = BuildBLAS(mesh);
-			if (!mesh.blas) continue;
+			if (!mesh.blas) return;
 			HE::GiBlasRange meshUv;   // the kernel reads the vertices' own UVs: no packed range
 			meshUv.uvExtent = glm::vec2(1.0f);
 			AddGiInstMat(obj, effectiveId, meshUv);
@@ -9799,7 +9801,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			instanceBaseColor.push_back(glm::vec4(albedo, metallic));
 			instanceBaseColor.push_back(glm::vec4(emissive, roughness));
 			instanceLandIndex.push_back(obj.landscapeIndex); // paint sampling at the hit
-		}
+		};
+		for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, false);
 		// The ground as a mesh with its BLAS: at most 513 x 513 vertices of `hf`, without the quads inside `hole` (first and
 		// one past the last quad in x and z; empty = none).
 		const auto groundMesh = [&](GpuMesh& mesh, const GiHeightfield& hf, const glm::vec4& holeLocal) {
@@ -9902,6 +9905,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			break;
 		}
 		if (uniqueBlas.empty()) return;
+		const NSUInteger sceneCount = (NSUInteger)instanceBlasIndex.size();
+		if (m_giReflEnabled) for (const RenderObject& obj : m_giMirror.objects()) addInstance(obj, true);
 
 		const NSUInteger count = (NSUInteger)instanceBlasIndex.size();
 		id<MTLBuffer> instanceBuf = [device
@@ -9931,7 +9936,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			                                                       ? MTLAccelerationStructureInstanceOptionNonOpaque
 			                                                       : MTLAccelerationStructureInstanceOptionOpaque)
 			                                                | (i == farInstance ? 0 : MTLAccelerationStructureInstanceOptionDisableTriangleCulling);
-			instances[i].mask                               = 0xFF;
+			instances[i].mask                               = i < sceneCount ? HE::kGiMaskScene : HE::kGiMaskMirror;
 			instances[i].intersectionFunctionTableOffset    = 0;
 			const glm::mat4& t = instanceTransform[i];
 			// MTLPackedFloat4x3: 3 rows x 4 columns (Metal's instance-transform

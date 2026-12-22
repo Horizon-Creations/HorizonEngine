@@ -79,6 +79,9 @@ bool giHoleAt(int inst, int tri, float t)
 }
 
 #ifdef GI_HW_RT
+#ifndef GI_CLOSEST_MASK
+#define GI_CLOSEST_MASK 0x01   // what a closest-hit ray sees; 0x02 = in mirrors only (HE::GiMirrorObjects), gi_refl.comp asks for both
+#endif
 layout(set = 0, binding = GI_BIND_TLAS) uniform accelerationStructureEXT uTlas; // this frame's TLAS (instance custom index = giInsts index)
 
 // An instance is opaque (the hardware takes the hit itself) unless one of its materials has holes: then each of its
@@ -99,7 +102,7 @@ int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut,
 {
     gRayO = o; gRayD = d;
     rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, uTlas, gl_RayFlagsNoneEXT, 0xFF, o, tMin, d, tMax);
+    rayQueryInitializeEXT(rq, uTlas, gl_RayFlagsNoneEXT, GI_CLOSEST_MASK, o, tMin, d, tMax);
     GI_PROCEED(rq)
     tOut   = tMax;
     triOut = -1;
@@ -114,7 +117,7 @@ bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
 {
     gRayO = o; gRayD = d;
     rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, uTlas, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, o, tMin, d, tMax);
+    rayQueryInitializeEXT(rq, uTlas, gl_RayFlagsTerminateOnFirstHitEXT, 0x01, o, tMin, d, tMax);
     GI_PROCEED(rq)
     return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
@@ -226,6 +229,7 @@ bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
             continue;
         }
         i = ~i;
+        if (giInsts[i].offsets.w != 0) continue;   // seen in mirrors only, shades nothing (HE::GiMirrorObjects)
         vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
         vec3 dL = mat3(giInsts[i].invTransform) * d;
         float t; int tri;

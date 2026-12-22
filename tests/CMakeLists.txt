@@ -84,6 +84,7 @@ add_executable(he_tests
     test_gi_blas_store.cpp
     test_gi_surface_table.cpp
     test_gi_instance_tree.cpp
+    test_gi_mirror_objects.cpp
     # Rays / resolution / blur per GI-reflection tier, one table for all backends.
     test_gi_reflection_tier.cpp
     # Staging ring + mesh-memory free list of the Vulkan upload path (REN-802/803).
@@ -616,6 +617,7 @@ add_executable(he_tests
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GiInstanceSurface.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GiSurfaceTable.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GiInstanceTree.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GiMirrorObjects.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/RenderWorld.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/FrustumCuller.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/FrameCull.cpp

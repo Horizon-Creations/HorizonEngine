@@ -1104,6 +1104,7 @@ bool giSceneAnyHit(float3 o, float3 d, float tMin, float tMax)
             continue;
         }
         i = ~i;
+        if (giInsts[i].offsets.w != 0) continue;   // seen in mirrors only, shades nothing (HE::GiMirrorObjects)
         float3 oL = mul(giInsts[i].invTransform, float4(o, 1.0)).xyz;
         float3 dL = mul((float3x3)giInsts[i].invTransform, d);
         float t; int tri;

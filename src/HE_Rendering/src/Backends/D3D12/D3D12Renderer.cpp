@@ -24,6 +24,7 @@
 #include <HorizonRendering/GIJitter.h>       // GI: wrapped cone-jitter frame index (all backends)
 #include <HorizonRendering/GIReflectionTier.h> // GI reflections: rays / blur reach per quality tier (all backends)
 #include <HorizonRendering/GiInstanceTree.h>
+#include <HorizonRendering/GiMirrorObjects.h>
 #include <HorizonRendering/GiSurfaceTable.h> // GI reflections: a hit's materials and textures (all backends)
 #include <HorizonRendering/GiLandscape.h>       // GI reflections: painted / auto landscape at a hit (all backends)
 #include <ContentManager/DefaultAssets.h>    // GI: default-cube occluder fallback
@@ -9226,12 +9227,12 @@ float2 main(In i) : SV_Target
         glm::mat4 invTransform;
         glm::vec4 baseColor;
         // materials = the object's run in the GI-reflection kernel's material table,
-        // first | count << 24 (HE::GiSurfaceTable). It and `unused` are the former
+        // first | count << 24 (HE::GiSurfaceTable). It and `mirrorOnly` are the former
         // pad words, so the struct stays 96 bytes and the shadow/probe kernels and
         // the DXR blobs (which declare the same GiInst) keep reading it unchanged.
         // baseColor: the mean colour a probe ray bounces in giInstancesCpu, the
         // object's tint (and landscape) in giReflInstancesCpu.
-        int32_t   nodeOffset = 0, triOffset = 0, materials = 0, unused = 0;
+        int32_t   nodeOffset = 0, triOffset = 0, materials = 0, mirrorOnly = 0;
     };
     static_assert(sizeof(GIInstanceGpu) == 96, "HLSL GiInst is 96 bytes (invTransform + baseColor + offsets)");
     // Painted / auto landscape for the reflection kernel — HE::GiLandscape (GiLandscape.h); the HLSL's GiLand,
@@ -9393,8 +9394,11 @@ float2 main(In i) : SV_Target
     HE::GiBlasStore                giBlas;
     std::vector<GIInstanceGpu>     giInstancesCpu;
     std::vector<HE::AABB>          giBoxesCpu;       // their world boxes
-    HE::GiInstanceTree             giInstanceTree;
-    int  giInstanceCount = 0;
+    std::vector<HE::AABB>          giReflBoxesCpu;   // of the mirror-only ones; before a tree is built, of all in the reflections' list
+    HE::GiInstanceTree             giInstanceTree, giReflTree;
+    HE::GiMirrorObjects            giMirror;         // plants and figures, in the reflections' list only
+    int  giInstanceCount = 0, giReflInstanceCount = 0;
+    bool giReflTreeOk = false;                       // the reflections' list has a tree behind it (the software kernel needs it)
     ComPtr<ID3D12Resource> giNodeSB, giTriSB;
     uint8_t*               giNodePtr = nullptr;
     uint8_t*               giTriPtr  = nullptr;
@@ -9693,6 +9697,7 @@ float2 main(In i) : SV_Target
         if (!(giEnabled || giReflEnabled) || !giSupported) return;
 
         giSurfaces.begin(cm);   // may load a texture: before anything points into the assets
+        if (giReflEnabled) giMirror.collect(rw, cm);
 
         // Before any instance reads an offset: a compaction moves the ranges.
         if (giBlas.compactIfWasteful())
@@ -9756,24 +9761,28 @@ float2 main(In i) : SV_Target
         };
 #endif
         const HE::GiCasterFilter casterFilter = HE::GiCasterFilter::For(rw, giReflEnabled);   // GiCasterRange.h
-        for (const RenderObject& obj : rw.objects)
+        giReflBoxesCpu.clear();
+        // `mirrorOnly`: an object of HE::GiMirrorObjects, for the reflection kernel's list alone.
+        auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
         {
             // A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
-            if (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj)) continue;
+            if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj))) return;
             // Default-cube fallback — entities without a resolvable mesh RENDER
             // as the default cube, so they must occlude as one too.
             HE::UUID    effectiveId = obj.meshAssetId;
             GIBlasRange range       = resolveRange(effectiveId);
-            if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
-            if (!range.valid) continue;
+            if (!range.valid && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
+            if (!range.valid) return;
             GIInstanceGpu inst;
             inst.invTransform = glm::inverse(obj.transform);
             inst.materials    = giSurfaces.addObject(obj, effectiveId, range, &rw.landscapes);
             inst.baseColor    = glm::vec4(giSurfaces.meanAlbedo(obj, inst.materials), 1.0f);   // what a probe ray bounces
             inst.nodeOffset   = range.nodeOffset;
             inst.triOffset    = range.triOffset;
-            giInstancesCpu.push_back(inst);
-            giBoxesCpu.push_back(HE::giInstanceBox(giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform));
+            inst.mirrorOnly   = mirrorOnly ? 1 : 0;
+            const HE::AABB box = HE::giInstanceBox(giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
+            if (mirrorOnly) giReflBoxesCpu.push_back(box);
+            else { giInstancesCpu.push_back(inst); giBoxesCpu.push_back(box); }
             if (giReflEnabled)
             {
                 // A mirror reads the object's materials with their textures, so its copy carries
@@ -9793,6 +9802,7 @@ float2 main(In i) : SV_Target
                 const GiHwBlas& hb = resolveHwBlas(effectiveId, range);
                 if (!hb.valid)
                 {
+                    if (mirrorOnly) return;
                     hwAll = false; // incomplete TLAS would misalign InstanceID ↔ giInsts
                     giHwInstancesCpu.clear();
                 }
@@ -9804,8 +9814,8 @@ float2 main(In i) : SV_Target
                     for (int r = 0; r < 3; ++r)
                         for (int c = 0; c < 4; ++c)
                             di.Transform[r][c] = m[c][r];
-                    di.InstanceID   = static_cast<UINT>(giInstancesCpu.size() - 1);
-                    di.InstanceMask = 0xFF;
+                    di.InstanceID   = static_cast<UINT>((mirrorOnly ? giReflInstancesCpu : giInstancesCpu).size() - 1);
+                    di.InstanceMask = mirrorOnly ? HE::kGiMaskMirror : HE::kGiMaskScene;
                     di.InstanceContributionToHitGroupIndex = 0;
                     // Opaque, unless a material has holes: then the kernels are
                     // asked for each of its triangles. No facing cull (the SW
@@ -9818,14 +9828,27 @@ float2 main(In i) : SV_Target
                 }
             }
 #endif
-        }
-        giInstanceCount = static_cast<int>(giInstancesCpu.size());
+        };
+        for (const RenderObject& obj : rw.objects) addInstance(obj, false);
+        if (giReflEnabled) for (const RenderObject& obj : giMirror.objects()) addInstance(obj, true);
+        giInstanceCount     = static_cast<int>(giInstancesCpu.size());
+        giReflInstanceCount = static_cast<int>(giReflInstancesCpu.size());
         meshStreamCounters().giInstances.store(static_cast<uint32_t>(giInstanceCount), std::memory_order_relaxed);
         if (giInstanceCount == 0) return;
-        // The software kernels' tree over these instances, behind them in both lists.
+        // The software kernels' tree over these instances, behind them in both lists. With mirror-only objects the
+        // reflections need one of their own, and not when the hardware kernel answers them.
         const std::vector<HE::GiInstanceTreeNode>& tree = giInstanceTree.build(giBoxesCpu);
         HE::appendGiInstanceTree(giInstancesCpu, tree);
-        if (giReflEnabled) HE::appendGiInstanceTree(giReflInstancesCpu, tree);
+        giReflTreeOk = giReflEnabled;
+        if (giReflEnabled && giReflBoxesCpu.empty()) HE::appendGiInstanceTree(giReflInstancesCpu, tree);
+#if HE_D3D12_DXR
+        else if (hwAll && giReflHwPSO) giReflTreeOk = false;
+#endif
+        else if (giReflEnabled)
+        {
+            giReflBoxesCpu.insert(giReflBoxesCpu.begin(), giBoxesCpu.begin(), giBoxesCpu.end());
+            HE::appendGiInstanceTree(giReflInstancesCpu, giReflTree.build(giReflBoxesCpu));
+        }
 
         // Nodes/tris only when a BLAS was appended (or a compaction moved them):
         // the new tail, or a fresh buffer — see uploadGiBlasArray.
@@ -10273,7 +10296,7 @@ float2 main(In i) : SV_Target
         for (UINT f = 0; ok && f < k_frameCount; ++f)
         {
             giShadowCB[f]   = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giShadowCBPtr[f]));
-            giCountCB[f]    = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giCountCBPtr[f]));
+            giCountCB[f]    = createUploadBuffer(k_cbSlot * 2, reinterpret_cast<void**>(&giCountCBPtr[f]));   // [1] = the reflections'
             giHfCB[f]       = createUploadBuffer(k_cbSlot * 3, reinterpret_cast<void**>(&giHfCBPtr[f]));
             if (giHfCBPtr[f]) std::memset(giHfCBPtr[f], 0, k_cbSlot * 3);   // w = 0: no height clipmap
             giTemporalCB[f] = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giTemporalCBPtr[f]));
@@ -11094,10 +11117,9 @@ float2 main(In i) : SV_Target
                                                    * static_cast<float>(std::max(outputHeight, 1)));
             cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, skyReflValid ? 1.0f : 0.0f, radiansPerPixel);
             if (giReflCBPtr[fi]) std::memcpy(giReflCBPtr[fi], &cb, sizeof(cb));
-            // The count CB is also written by the shadow/probe dispatches (same
-            // value); a reflection-only frame has neither, so it is written here too.
-            const glm::ivec4 cnt(giInstanceCount, 0, 0, 0);
-            if (giCountCBPtr[fi]) std::memcpy(giCountCBPtr[fi], &cnt, sizeof(cnt));
+            // The second slot of the count CB: the shadow/probe dispatches of this frame read the first, and their list is shorter.
+            const glm::ivec4 cnt(hwRefl || giReflTreeOk ? giReflInstanceCount : 0, 0, 0, 0);
+            if (giCountCBPtr[fi]) std::memcpy(giCountCBPtr[fi] + k_cbSlot, &cnt, sizeof(cnt));
 
             toState(giReflRawTex.Get(), giReflRawState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             ID3D12DescriptorHeap* heaps[] = { giSrvHeap.Get() };
@@ -11109,7 +11131,7 @@ float2 main(In i) : SV_Target
             if (hwRefl) // t13 = the TLAS, bound as a raw GPU VA (t7 is the landscape table)
                 cl->SetComputeRootShaderResourceView(9, giTlasBuf[fi]->GetGPUVirtualAddress());
 #endif
-            cl->SetComputeRootConstantBufferView(1, giCountCB[fi]->GetGPUVirtualAddress());
+            cl->SetComputeRootConstantBufferView(1, giCountCB[fi]->GetGPUVirtualAddress() + k_cbSlot);
             cl->SetComputeRootDescriptorTable(2, giSrvGpu(k_giReflCompute));
             cl->SetComputeRootShaderResourceView(3, giNodeSB->GetGPUVirtualAddress());
             cl->SetComputeRootShaderResourceView(4, giTriSB->GetGPUVirtualAddress());

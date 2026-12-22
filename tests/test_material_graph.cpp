@@ -622,6 +622,8 @@ TEST_CASE("Blend modes: opaque forces alpha 1, masked discards, translucent feed
 	// The shadow map's fragment: the mask and nothing behind it.
 	const std::string cut = HE::MaterialShaderLibrary::maskedDepthFragment(msk.glslGBuffer);
 	CHECK(cut.find("< 0.330000) discard;") != std::string::npos);
+	CHECK(cut.find("oGB") == std::string::npos);
+	CHECK(cut.find(" out ") == std::string::npos);
 	CHECK(cut.size() < msk.glslGBuffer.size());
 	CHECK(HE::MaterialShaderLibrary::maskedDepthFragment(HE::generateFragment(makeG(0.0f)).glslGBuffer).empty());
 	HE::MaterialShaderLibrary lib;

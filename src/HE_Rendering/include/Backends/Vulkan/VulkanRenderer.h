@@ -24,6 +24,7 @@
 #include <HorizonRendering/GiBvh.h>
 #include <HorizonRendering/GiBlasStore.h>
 #include <HorizonRendering/GiInstanceTree.h>
+#include <HorizonRendering/GiMirrorObjects.h>
 #include <HorizonRendering/GiSurfaceTable.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
@@ -1963,7 +1964,7 @@ private:
 		// count << 24 (HE::GiSurfaceTable) — a former pad word, so the struct
 		// stays 96 bytes. baseColor: the mean colour a probe ray bounces in
 		// m_giInstanceBuf, the object's tint (and landscape) in m_giReflInstanceBuf.
-		int32_t   nodeOffset = 0, triOffset = 0, materials = 0, unused = 0;
+		int32_t   nodeOffset = 0, triOffset = 0, materials = 0, mirrorOnly = 0;
 	};
 	static_assert(sizeof(GIInstanceGpu) == 96, "gi_*.comp's GiInst is 96 bytes (invTransform + baseColor + offsets)");
 	struct GiBuffer // host-visible, persistently mapped
@@ -2114,7 +2115,10 @@ private:
 	GiBuffer m_giReflInstanceBuf[3];
 	// Those materials (binding 16, same ring) and their textures, one array of tiles (binding 17) — GiSurfaceTable.h.
 	HE::GiSurfaceTable m_giSurfaces;
-	HE::GiInstanceTree m_giInstanceTree, m_giShadowTree;   // behind the instances of the two lists
+	HE::GiInstanceTree  m_giInstanceTree, m_giShadowTree, m_giReflTree;   // behind the instances of the lists
+	HE::GiMirrorObjects m_giMirror;                  // plants and figures, in the reflections' list only
+	int                 m_giReflInstanceCount = 0;
+	bool                m_giReflTreeOk = false;      // that list has a tree behind it (the software kernel needs it)
 	GiBuffer           m_giMatBuf[3];
 	GiImage            m_giTiles;
 	uint32_t           m_giTileLayers = 0;

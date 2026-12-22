@@ -10,6 +10,7 @@ ok = done and looked at, built = compiles and is tested, not seen on that backen
 | 3 | The bounce does not know the tile landscape's ground | ok | built | ok | ok | hardware kernels had it, software ones not |
 | 7 | Timber under the eaves mirrors the sky | ok | ok | ok | ok | CI only |
 | 8 | Leafy shadow maps (GI off) only on D3D12 | ok | ok | ok | ok | CI only |
+| 6 | Grass and figures are missing in reflections | ok | ok | ok | ok | hardware only, CI only |
 | 5 | D3D11 has no reflections | - | ok | - | - | - |
 | 4 | Without ray tracing hardware every ray tries every object | ok | ok | ok | ok | CI only |
 
@@ -81,3 +82,17 @@ the material's own mask (`MaterialShaderLibrary::resolveMaskedDepthShaders`), an
 `HE_MASKED_SHADOWS=0` = solid, the A/B. Compared with D3D12 in the forest and at its edge: the same shadows, no validation errors.
 Shadow pass in the forest on Vulkan: 2.2 ms solid, 2.6 ms masked (the village's trees have no stand-ins).
 Vulkan: the shadow pass now draws from the material rings before `DrawScene`; whoever is first empties them (`m_matFrameOpen`).
+
+## 6. Grass and figures in reflections
+
+The ray tracing scene is the shadow casters. Grass without a shadow, foliage clusters and skinned meshes were in no mirror.
+`GiMirrorObjects` hands them to the REFLECTION kernels only, behind the scene's instances (`offsets.w` / instance mask 2; GL `tint.w` = 0):
+
+- plants: small meshes that cast no shadow and the instances of foliage clusters, up to 60 m, the nearest 4096
+- figures: one rigid static mesh per bone, placed by the bone's matrix, up to 100 m. No vertex work per frame; a joint overlaps
+  instead of bending, which is not seen in a reflection
+
+They shade nothing there (no any-hit ray meets them) and the probes and the sun shadow do not pay for them. `HE_GI_MIRROR_EXTRAS=0`
+takes them out (the A/B). The hardware kernels of the reflections skip the software tree. Metal: hardware ray tracing only.
+Seen with a mirror in the meadow and three walking figures: D3D12 and Vulkan with and without ray tracing hardware, D3D11, OpenGL.
+Found on the way: Vulkan built its top-level structure into one that was made for a smaller scene when the buffer still fitted.

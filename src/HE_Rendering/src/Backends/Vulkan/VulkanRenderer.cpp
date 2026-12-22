@@ -16005,6 +16005,7 @@ void VulkanRenderer::updateGiAccel()
     if (!(m_giEnabled || m_giReflEnabled)) return;
 
     m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+    if (m_giReflEnabled) m_giMirror.collect(m_renderWorld, m_contentManager);
 
     // Before any instance reads an offset: a compaction moves the ranges.
     if (m_giBlas.compactIfWasteful())
@@ -16093,17 +16094,19 @@ void VulkanRenderer::updateGiAccel()
     m_giHfActive = gHf && ensureGiHeightfield(*gHf);
     std::vector<GIInstanceGpu> shadowInstances;   // the software shadow kernel's list (shadowFilter)
     std::vector<HE::AABB>      boxes, shadowBoxes;   // the world boxes of the two lists
-    for (const RenderObject& obj : m_renderWorld.objects)
+    std::vector<HE::AABB>      reflBoxes;            // of the mirror-only objects
+    // `mirrorOnly`: an object of HE::GiMirrorObjects, for the reflection kernel's list alone.
+    auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
     {
         // A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
-        if (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj))) continue;
+        if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj)))) return;
         // Default-cube fallback — an entity without a resolvable mesh asset
         // RENDERS as the default cube (draw-loop fallback), so it must occlude
         // as one too, or plain cube entities cast no GI shadow at all.
         HE::UUID    effectiveId = obj.meshAssetId;
         GIBlasRange range       = resolveRange(effectiveId);
-        if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
-        if (!range.valid) continue;
+        if (!range.valid && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
+        if (!range.valid) return;
         GIInstanceGpu inst;
         inst.invTransform = glm::inverse(obj.transform);
         inst.materials    = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
@@ -16111,10 +16114,15 @@ void VulkanRenderer::updateGiAccel()
         inst.nodeOffset  = range.nodeOffset;
         inst.triOffset    = range.triOffset;
         const HE::AABB box = HE::giInstanceBox(m_giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
-        if (shadowFilter.keeps(obj)) { shadowInstances.push_back(inst); shadowBoxes.push_back(box); }
-        if (!casterFilter.keeps(obj)) continue;
-        instances.push_back(inst);
-        boxes.push_back(box);
+        inst.mirrorOnly = mirrorOnly ? 1 : 0;
+        if (mirrorOnly) reflBoxes.push_back(box);
+        else
+        {
+            if (shadowFilter.keeps(obj)) { shadowInstances.push_back(inst); shadowBoxes.push_back(box); }
+            if (!casterFilter.keeps(obj)) return;
+            instances.push_back(inst);
+            boxes.push_back(box);
+        }
         if (m_giReflEnabled)
         {
             // A mirror reads the object's materials with their textures, so its
@@ -16140,6 +16148,7 @@ void VulkanRenderer::updateGiAccel()
             const GiHwBlas& hb = resolveHwBlas(effectiveId, range);
             if (!hb.valid)
             {
+                if (mirrorOnly) return;
                 hwAll = false; // incomplete TLAS would misalign InstanceId ↔ giInsts
                 m_giHwInstancesCpu.clear();
             }
@@ -16151,8 +16160,8 @@ void VulkanRenderer::updateGiAccel()
                 for (int r = 0; r < 3; ++r)
                     for (int c = 0; c < 4; ++c)
                         vi.transform.matrix[r][c] = m[c][r];
-                vi.instanceCustomIndex = static_cast<uint32_t>(instances.size() - 1);
-                vi.mask                = 0xFF;
+                vi.instanceCustomIndex = static_cast<uint32_t>((mirrorOnly ? reflInstances : instances).size() - 1);
+                vi.mask                = mirrorOnly ? HE::kGiMaskMirror : HE::kGiMaskScene;
                 vi.instanceShaderBindingTableRecordOffset = 0;
                 // Opaque, unless a material has holes: then the kernels are asked
                 // for each of its triangles. No facing cull (SW Möller-Trumbore is
@@ -16164,13 +16173,23 @@ void VulkanRenderer::updateGiAccel()
                 m_giHwInstancesCpu.push_back(vi);
             }
         }
-    }
+    };
+    for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, false);
+    if (m_giReflEnabled) for (const RenderObject& obj : m_giMirror.objects()) addInstance(obj, true);
+    m_giReflInstanceCount = static_cast<int>(reflInstances.size());
     if (instances.empty()) return;
     // The software kernels' tree over the instances, behind them in each list.
     const size_t instanceCount = instances.size(), shadowCount = shadowInstances.size();
     const std::vector<HE::GiInstanceTreeNode>& tree = m_giInstanceTree.build(boxes);
     HE::appendGiInstanceTree(instances, tree);
-    if (m_giReflEnabled) HE::appendGiInstanceTree(reflInstances, tree);
+    // With mirror-only objects the reflections need a tree of their own, and not when the hardware kernel answers them.
+    m_giReflTreeOk = m_giReflEnabled && (reflBoxes.empty() || !(hwAll && m_giReflHwPipe));
+    if (m_giReflTreeOk && reflBoxes.empty()) HE::appendGiInstanceTree(reflInstances, tree);
+    else if (m_giReflTreeOk)
+    {
+        reflBoxes.insert(reflBoxes.begin(), boxes.begin(), boxes.end());
+        HE::appendGiInstanceTree(reflInstances, m_giReflTree.build(reflBoxes));
+    }
     if (shadowCount != instanceCount) HE::appendGiInstanceTree(shadowInstances, m_giShadowTree.build(shadowBoxes));
 
     if (m_giBlas.dirty() && !m_giBlas.nodes().empty())
@@ -16614,7 +16633,7 @@ bool VulkanRenderer::buildGiTlas(VkCommandBuffer cmd)
             VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
         aci.buffer = t.buffer.buf;
         aci.offset = 0;
-        aci.size   = sizes.accelerationStructureSize;
+        aci.size   = t.buffer.size;   // the whole buffer (a size class): the test above asks the BUFFER whether a grown scene still fits
         aci.type   = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
         if (m_pfnCreateAS(m_device, &aci, nullptr, &t.as) != VK_SUCCESS)
         {
@@ -18456,7 +18475,7 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
     // (giRvtAlbedo's footprint). Mirrors MetalRenderer::EncodeGIReflections's rp.rvt.x.
     const float radiansPerPixel = 2.0f / (std::max(std::abs(m_renderWorld.camera.projection[1][1]), 1e-4f)
                                            * static_cast<float>(std::max(outputHeight, 1)));
-    cb.rays       = glm::vec4(static_cast<float>(tier.rays), static_cast<float>(m_giInstanceCount),
+    cb.rays       = glm::vec4(static_cast<float>(tier.rays), hwRefl || m_giReflTreeOk ? static_cast<float>(m_giReflInstanceCount) : 0.0f,
                               m_skyReflValid ? 1.0f : 0.0f, radiansPerPixel);
     // The tile landscape's ground: no mesh, marched in its height clipmap (updateGiAccel uploaded it).
     const GiHeightfield* groundHf = m_giHfActive && m_giHfView ? HE::reflectedGround(m_renderWorld.heightfields) : nullptr;

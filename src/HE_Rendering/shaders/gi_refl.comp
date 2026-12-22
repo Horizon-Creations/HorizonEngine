@@ -73,6 +73,7 @@ const int kOctSize = 8; // must match the renderer-side atlas tiling
 #define GI_BIND_MATS  16
 #define GI_BIND_TILES 17
 #define GI_BIND_HF    18
+#define GI_CLOSEST_MASK 0xFF
 #include "gi_scene.glsl"
 
 // World-space geometric normal of triangle `tri` on instance `inst`, facing
