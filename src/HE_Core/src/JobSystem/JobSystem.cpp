@@ -228,6 +228,8 @@ static QueueClock::time_point queuedAtOf(JobState& job)
     return QueueClock::time_point(QueueClock::duration(ticks));
 }
 
+static bool runClaimed(const std::shared_ptr<JobState>& job);
+
 static bool pushReady(const std::shared_ptr<JobState>& job)
 {
     PoolCore& core = *job->core;
@@ -235,9 +237,19 @@ static bool pushReady(const std::shared_ptr<JobState>& job)
     {
         std::lock_guard<std::mutex> lock(core.mutex);
         if (core.dead) return false;
-        const JobPriority prio = job->priority.load();
-        core.queues[static_cast<size_t>(job->kind)][static_cast<size_t>(prio)]
-            .push(PoolTask{ {}, job->name, job, at }, job->order, core.nextSeq++);
+        if (core.threads != 0)
+        {
+            const JobPriority prio = job->priority.load();
+            core.queues[static_cast<size_t>(job->kind)][static_cast<size_t>(prio)]
+                .push(PoolTask{ {}, job->name, job, at }, job->order, core.nextSeq++);
+        }
+    }
+    if (core.threads == 0)
+    {
+        // shortcut: a job that keeps scheduling its own successor nests one stack
+        // frame per link here; queue and drain instead if one ever does.
+        if (claim(*job, JobStatus::Queued)) runClaimed(job);
+        return true;
     }
     core.cv.notify_one();
     return true;
@@ -712,6 +724,12 @@ void ThreadPool::enqueue(std::function<void()> fn, const char* name, HE::JobPrio
                          size_t copies)
 {
     if (copies == 0) return;
+    if (m_threads.empty())   // synchronous pool: done when this returns
+    {
+        HE_PROFILE_SCOPE_DYN(name);
+        for (size_t i = 0; i < copies; ++i) fn();
+        return;
+    }
     const HE::detail::QueueClock::time_point at = HE::detail::QueueClock::now();
     {
         std::lock_guard<std::mutex> lock(m_core->mutex);
@@ -898,6 +916,10 @@ void parallel_for_wait(ParallelForJob& job)
 // ─── globalPool ───────────────────────────────────────────────────────────────
 ThreadPool& globalPool()
 {
+#ifdef __EMSCRIPTEN__   // the web build has no threads (std::thread's constructor throws)
+    static ThreadPool pool(0);
+#else
     static ThreadPool pool(std::max<size_t>(1, std::thread::hardware_concurrency()));
+#endif
     return pool;
 }

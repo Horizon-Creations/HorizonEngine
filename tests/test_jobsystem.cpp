@@ -1145,3 +1145,75 @@ TEST_CASE("ThreadPool: destroying it while a capped lane holds work does not han
         CHECK(b.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
     }
 }
+
+// ─── ThreadPool(0): the synchronous pool of the web build (Hive #358) ─────────
+TEST_CASE("ThreadPool with 0 threads: work is done on the caller when the call returns")
+{
+    ThreadPool pool(0);
+    CHECK(pool.threadCount() == 0);
+    const std::thread::id caller = std::this_thread::get_id();
+    std::vector<int> order;
+    bool elsewhere = false;
+    auto note = [&](int i) { order.push_back(i); elsewhere |= std::this_thread::get_id() != caller; };
+
+    std::future<void> f = pool.submit([&] { note(1); });
+    CHECK(f.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    pool.post([&] { note(2); }, "TestSyncPost", 3);
+
+    // Priority and Io limit decide nothing: a nested job runs inside its parent.
+    JobHandle a = pool.schedule([&] {
+        note(3);
+        HE::JobDesc io = desc("TestSyncIo", JobPriority::Low);
+        io.kind = HE::JobKind::Io;
+        JobHandle inner = pool.schedule([&] { note(4); }, std::move(io));
+        CHECK(inner.status() == JobStatus::Done);
+        inner.wait();
+        pool.submit([&] { note(5); }).get();
+    }, desc("TestSyncOuter"));
+    CHECK(a.status() == JobStatus::Done);
+    JobHandle b = pool.schedule([&] { note(6); }, after("TestSyncAfter", { a }));
+    CHECK(b.status() == JobStatus::Done);
+
+    CHECK(order == std::vector<int>{ 1, 2, 2, 2, 3, 4, 5, 6 });
+    CHECK_FALSE(elsewhere);
+}
+
+TEST_CASE("ThreadPool with 0 threads: failure, cancellation and stale() end as on a threaded pool")
+{
+    ThreadPool pool(0);
+    int ran = 0, dropped = 0;
+
+    JobHandle bad = pool.schedule([] { throw std::runtime_error("decode failed"); }, desc("TestSyncThrows"));
+    CHECK(bad.status() == JobStatus::Failed);
+    CHECK_THROWS_AS(bad.wait(), std::runtime_error);
+    CHECK(pool.schedule([&] { ++ran; }, after("TestSyncAfterThrow", { bad })).status() == JobStatus::Cancelled);
+
+    HE::JobDesc cancelled = desc("TestSyncCancelled");
+    cancelled.cancel = HE::CancelToken::create();
+    cancelled.cancel.cancel();
+    cancelled.onCancelled = [&] { ++dropped; };
+    CHECK(pool.schedule([&] { ++ran; }, std::move(cancelled)).status() == JobStatus::Cancelled);
+
+    HE::JobDesc stale = desc("TestSyncStale");
+    stale.stale = [] { return true; };
+    stale.onCancelled = [&] { ++dropped; };
+    CHECK(pool.schedule([&] { ++ran; }, std::move(stale)).status() == JobStatus::Cancelled);
+
+    CHECK(ran == 0);
+    CHECK(dropped == 2);
+}
+
+TEST_CASE("ThreadPool with 0 threads: a job with an open dependency runs once that is done")
+{
+    std::promise<void> gate;
+    ThreadPool other(1), pool(0);
+    std::atomic<bool> ran{ false };
+    JobHandle dep = other.schedule([open = gate.get_future().share()] { open.wait(); }, desc("TestSyncGate"));
+    JobHandle job = pool.schedule([&] { ran.store(true); }, after("TestSyncWaits", { dep }));
+    CHECK(job.status() == JobStatus::Waiting);
+    CHECK_FALSE(ran.load());
+    gate.set_value();
+    REQUIRE(returnsWithin([job] { job.wait(); }));
+    CHECK(job.status() == JobStatus::Done);
+    CHECK(ran.load());
+}

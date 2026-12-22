@@ -14,6 +14,13 @@
 #include <ctime>
 #include <filesystem>
 
+#ifdef __EMSCRIPTEN__
+// A wasm trap raises no signal and nothing of ours runs after it: the browser's
+// console has the stack.
+void CrashHandler::install(const std::string&) {}
+void CrashHandler::uninstall() {}
+#else
+
 // ─── Module-level state (both platforms) ─────────────────────────────────────
 
 static char s_crashDir[512] = {};  // set by install()
@@ -463,3 +470,5 @@ void CrashHandler::uninstall()
     std::signal(SIGABRT, s_prevSIGABRT);
 #endif
 }
+
+#endif // __EMSCRIPTEN__

@@ -185,3 +185,39 @@ WebGL2-Fallback.
   `src/HE_Rendering/CMakeLists.txt` einen Web-Zweig bekommen.
 - **Next steps:** 1. Schritt 3: `cmake --build build-web --target HorizonCore`, Fehler der Reihe nach. 2. `JobSystem.cpp`
   mit 0 Workern unter `__EMSCRIPTEN__`.
+
+## Handoff Schritt 3 (HE_Core, 2026-12-22)
+
+- **Topic / step:** #358 Web-Export, Schritt 3 von 13
+- **Branch:** `claude/web-export-wasm-webgpu`
+- **Done:** `HorizonCore`, `Jolt` und `lua_static` bauen mit emcmake zu statischen wasm-Libs. entt ist header-only (`HE_Scene/vendor`).
+  - `ThreadPool(0)` ist ein synchroner Pool: `submit`/`post`/`schedule` führen die Arbeit auf dem Aufrufer aus, bevor sie
+    zurückkehren (`JobSystem.cpp`, `pushReady` und `enqueue`). `globalPool()` nimmt ihn unter `__EMSCRIPTEN__`, `parallel_for`
+    ist dort eine einfache Schleife. Die Worker-Schleife des Desktops ist unverändert.
+  - `-fwasm-exceptions` im Web-Block der Root-`CMakeLists.txt`, für C und C++. Ohne das Flag baut alles auch, aber der erste
+    `throw` beendet die Seite (`catch` ist wegkompiliert; in node nachgestellt).
+  - `CrashHandler` ist im Web leer: `execinfo.h` fehlt, und ein wasm-Trap ist kein Signal.
+  - `ContentManager::awaitBacklogRoom` wartet auf einem synchronen Pool nicht (es wartete 10 s auf sich selbst);
+    `IntegrityProbe::start` reicht seinen Job ohne gehaltenen Mutex ein.
+- **Kein Guard nötig (gemessen):** `posix_spawnp` liefert `ENOSYS`, `dlopen` „dynamic linking not enabled"; `Process.cpp` und
+  `DynLib.cpp` melden das über ihre vorhandenen Fehlerwege. `hardware_concurrency()` ist 1, `HpakWriter` startet also keine
+  Threads. Sockets gibt es in HE_Core nicht (HE_Net).
+- **Verified:** Das ganze Archiv (`--whole-archive`, plus Jolt und Lua) linkt ohne offene Symbole und läuft in node: von 609
+  Fällen aus 51 HE_Core-Testdateien sind 596 grün, die 13 anderen brauchen einen echten Thread, eine ladbare
+  Bibliothek oder einen noch wartenden Job (die übrigen Fälle aus `test_jobsystem` mit eigenen Workern liefen dort nicht mit).
+  Dazu fünf Web-Fälle (Pool, Process/DynLib, IntegrityProbe, Log-Banner, Jolt-Kugel auf Boden + entt); das Testprojekt
+  liegt nicht im Repo. Desktop (Windows, Release): `ctest` 420 von 420 grün, mit drei neuen Fällen für `ThreadPool(0)`.
+- **Not verified:** im Browser (nur node), `Application`/`Window` zur Laufzeit, Größe der fertigen wasm, Linux und macOS lokal.
+- **Traps:**
+  - Unter Windows ruft `emsdk_env.sh` `python3` auf und scheitert am Store-Platzhalter: `EMSDK_PYTHON`, `EM_CONFIG` und
+    `PATH` von Hand setzen. `emcmake cmake -G Ninja` konfiguriert dort sonst ohne Änderung.
+  - `std::mutex` sperrt im Web nie: ein doppeltes Lock fällt dort nicht auf, auf dem Desktop mit `ThreadPool(0)` schon.
+  - `std::thread` und `std::async(launch::async)` werfen im Web `system_error`; ein `cv.wait` auf einen anderen Thread kehrt nie zurück.
+  - Ein Job, der sich selbst immer wieder nachplant, verschachtelt im synchronen Pool den Stack. In der Laufzeit gibt es keinen.
+- **Pending für Schritt 4 und 5 (werfen im Web):** `GameApplication.cpp:472` (Audio-Init), `SkyNoise3D.cpp:43`,
+  `AntiCheatTelemetry.cpp:184`, `EngineApi.cpp:3680`, `LandscapePackBuild.cpp:82/618`; `PhysicsWorld.cpp:519` nimmt
+  `JPH::JobSystemThreadPool`. Die Aufrufer des Pools in HE_Scene halten beim Einreihen keine Sperre (durchgesehen).
+  `platformName()` in `HardwareInfo.cpp` meldet im Web „unknown", die Profiler-Aufnahme (`Application.cpp:1320`) „Linux".
+- **Link-Flags für HorizonGame:** `-sALLOW_MEMORY_GROWTH` und ein größerer `-sSTACK_SIZE` (Vorgabe 64 KB; der Test lief mit
+  8 MB, wie der Desktop). `-fwasm-exceptions` kommt schon aus der Root-`CMakeLists.txt`.
+- **Next steps:** 1. Schritt 4: `cmake --build <web> --target HorizonScene -- -k 0`, dann die Liste oben. 2. Schritt 5: Hauptschleife.

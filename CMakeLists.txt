@@ -34,6 +34,10 @@ option(HE_PLATFORM_WEB "Build the game runtime for the browser (set by the Emscr
 if(EMSCRIPTEN)
     set_property(CACHE HE_PLATFORM_WEB PROPERTY VALUE ON)
     set(HE_RUNTIME_FLAVOR "app-basic" CACHE STRING "" FORCE)
+    # Emscripten compiles catch blocks out by default: the first throw would abort
+    # the page. Every object has to agree, C too (Lua's longjmp), hence before the deps.
+    add_compile_options(-fwasm-exceptions)
+    add_link_options(-fwasm-exceptions)
 elseif(HE_PLATFORM_WEB)
     message(FATAL_ERROR "HE_PLATFORM_WEB needs the Emscripten toolchain: configure with emcmake cmake")
 endif()

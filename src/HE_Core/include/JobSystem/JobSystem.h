@@ -224,6 +224,12 @@ struct JobDesc
 
 // Fixed-size thread pool. Workers pull tasks from three priority queues (see
 // HE::JobPriority); within one priority they are FIFO.
+//
+// With 0 threads the pool is synchronous (the web build's globalPool): submit(),
+// post() and schedule() run the work on the calling thread before they return, a
+// scheduled job with open dependencies as soon as the last one has finished.
+// Priorities, order and limits then have nothing to decide. So never call them
+// while holding a lock the job takes, and never let a job wait for its caller.
 class HE_API ThreadPool {
 public:
     explicit ThreadPool(size_t threadCount);
@@ -306,7 +312,8 @@ private:
     std::shared_ptr<HE::detail::PoolCore> m_core;   // shared with jobs: see JobSystem.cpp
 };
 
-// Process-wide thread pool (hardware_concurrency threads, created on first use).
+// Process-wide thread pool (hardware_concurrency threads, 0 on the web, created on
+// first use).
 HE_API ThreadPool& globalPool();
 
 // Default minimum number of indices per parallel_for chunk. Below 2× this a call
@@ -394,14 +401,14 @@ void parallel_for(size_t count, F&& f, const char* name = "ParallelFor",
                   size_t minGrain = kParallelForMinGrain)
 {
     if (count == 0) return;
-    if (count / std::max<size_t>(1, minGrain) < 2)
+    if (count / std::max<size_t>(1, minGrain) < 2 || globalPool().threadCount() == 0)
     {
         for (size_t i = 0; i < count; ++i) f(i);
         return;
     }
 
     ThreadPool& pool = globalPool();
-    const size_t workers = std::max<size_t>(1, pool.threadCount());
+    const size_t workers = pool.threadCount();
     const size_t chunks  = parallel_for_chunks(count, minGrain, workers);
 
     using Fn = std::remove_reference_t<F>;

@@ -1438,6 +1438,9 @@ void ContentManager::pushAsyncResult(AsyncSink& sink, AsyncResult&& result)
 void ContentManager::awaitBacklogRoom(AsyncSink& sink, const LoadInterest& interest)
 {
 	if (sink.backlogBytes.load(std::memory_order_relaxed) < kAsyncBacklogBytes) return;
+	// shortcut: on a synchronous pool (web) this IS the thread that takes the results, so
+	// the backlog is unbounded there; hold loads back at the request if it ever matters.
+	if (globalPool().threadCount() == 0) return;
 	HE_PROFILE_SCOPE_N("AssetBacklogWait");
 	const auto until = std::chrono::steady_clock::now() + kAsyncBacklogMaxWait;
 	for (;;)

@@ -14,6 +14,7 @@
 //             with a fast fail that no exception filter ever sees. Next to the
 //             .crash file a minidump (.dmp, same stem) is written for a debugger.
 //             The process then exits with the exception code as its exit status.
+//   Web     — nothing: both calls are empty.
 //
 // Call CrashHandler::install() once at application startup before any other
 // work. The crash file path is "<crashDir>/he_crash_<timestamp>.crash".

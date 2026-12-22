@@ -217,13 +217,19 @@ void IntegrityProbe::waitForJob()
 
 void IntegrityProbe::start(Inputs in)
 {
-	std::lock_guard<std::mutex> lk(m_mutex);
-	if (m_state.load(std::memory_order_acquire) == State::Running) return;
-	m_state.store(State::Running, std::memory_order_release);
+	{
+		std::lock_guard<std::mutex> lk(m_mutex);
+		if (m_state.load(std::memory_order_acquire) == State::Running) return;
+		m_state.store(State::Running, std::memory_order_release);
+	}
+	// Submitted without the lock: on a synchronous pool (web) the job runs right
+	// here, and its publish() takes m_mutex.
 	// `in` is the job's private copy; nothing on the main thread is touched.
-	m_job = globalPool().submit([this, in = std::move(in)] {
+	std::future<void> job = globalPool().submit([this, in = std::move(in)] {
 		publish(probe(in));
 	}, "IntegrityProbe");
+	std::lock_guard<std::mutex> lk(m_mutex);
+	m_job = std::move(job);
 }
 
 void IntegrityProbe::runNow(const Inputs& in)
