@@ -38,6 +38,7 @@ add_library(HorizonImporters STATIC
     src/MeshSimplify/AutoLod.cpp
     src/MeshSimplify/Impostor.cpp
     src/MeshSimplify/MeshletCull.cpp
+    src/VegetationGen/VegetationSpecies.cpp
 )
 set_target_properties(HorizonImporters PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(HorizonImporters
@@ -49,6 +50,7 @@ target_link_libraries(HorizonImporters
 target_include_directories(HorizonImporters
     PUBLIC  src/AssetImporter
     PUBLIC  src/MeshSimplify
+    PUBLIC  src/VegetationGen
     PRIVATE vendor   # stb_image.h, cgltf.h, dr_wav.h
     # stb_vorbis.c is vendored once, beside miniaudio, and AudioImporter.cpp
     # compiles its own copy to validate .ogg sources (see the note there).

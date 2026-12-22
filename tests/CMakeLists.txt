@@ -259,6 +259,8 @@ add_executable(he_tests
     # editor yet (Thema 331 S2): triangle/attribute floors, UV-seam and border locks,
     # the foliage alpha-coverage retry loop.
     test_mesh_simplifier.cpp
+    # The vegetation generator's species description: presets and every field through its JSON file.
+    test_vegetation_species.cpp
     # Auto-LOD chains: generator, sidecars, screen-error distances, foliage/LOD fill (Thema 331 S3).
     test_auto_lod.cpp
     # Impostor bake: CPU albedo+alpha picture of a plant, the sized card, the cut-out material (Thema 331 S4).
