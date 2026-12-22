@@ -3828,6 +3828,226 @@ const MatGraphNode* approxSource(const MaterialGraph& g, int dstNode, int dstPin
 }
 } // namespace
 
+// ── The same pins with their TEXTURE kept (MatGiTexture.h) ───────────────────
+namespace
+{
+// value = sample * mul + add; without a texture `add` alone. A scalar sits in all four lanes.
+struct TexFold
+{
+    const MatGraphNode* tex = nullptr;
+    MatGiTexture        t;                              // uv, channel, slice, meanOnly
+    float mul[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float add[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    std::string param;                                  // a colour parameter multiplied on, by name
+    void scale(const float k[4]) { for (int i = 0; i < 4; ++i) { mul[i] *= k[i]; add[i] *= k[i]; } }
+    void shift(const float k[4], float sign) { for (int i = 0; i < 4; ++i) add[i] += k[i] * sign; }
+};
+
+// The texture's UV as scale + offset on the mesh UV. An unwired Texture Sample UV is 0 (one texel, as the
+// shader reads it); the array and bombing nodes fall back to the mesh UV.
+void texFoldUv(const MaterialGraph& g, const MatGraphNode& n, int depth, MatGiTexture& t,
+               const std::map<std::string, bool>* sw)
+{
+    const MatGraphLink* l = approxFindLink(g, n.id, 0);
+    if (!l)
+    {
+        if (n.type == MatNodeType::TextureSample) t.uv[0] = t.uv[1] = 0.0f;
+        return;
+    }
+    float s[4] = { 1.0f, 1.0f, 0.0f, 0.0f };   // what the chain so far does to its input
+    for (int guard = 0; l && guard < 32; ++guard)
+    {
+        const MatGraphNode* u = g.findNode(l->srcNode);
+        if (!u) break;
+        float k[4];
+        if (u->type == MatNodeType::UV)
+        {
+            t.uv[0] = u->p[0] * s[0]; t.uv[1] = u->p[1] * s[1];
+            t.uv[2] = u->p[2] * s[0] + s[2]; t.uv[3] = u->p[3] * s[1] + s[3];
+            return;
+        }
+        if (u->type == MatNodeType::Reroute || u->type == MatNodeType::Panner) // a scrolling texture: where it starts
+        {
+            l = approxFindLink(g, u->id, 0);
+            continue;
+        }
+        if (u->type == MatNodeType::Multiply || u->type == MatNodeType::Add)
+        {
+            const bool aConst = approxFoldInput(g, *u, 0, depth + 1, k, sw);
+            if (!aConst && !approxFoldInput(g, *u, 1, depth + 1, k, sw)) break;
+            if (u->type == MatNodeType::Add) { s[2] += k[0] * s[0]; s[3] += k[1] * s[1]; }
+            else                             { s[0] *= k[0]; s[1] *= k[1]; }
+            l = approxFindLink(g, u->id, aConst ? 1 : 0);
+            continue;
+        }
+        if (approxFoldNode(g, u->id, depth + 1, k, sw)) // a constant UV: one texel
+        {
+            t.uv[0] = t.uv[1] = 0.0f;
+            t.uv[2] = k[0] * s[0] + s[2]; t.uv[3] = k[1] * s[1] + s[3];
+            return;
+        }
+        break;
+    }
+    t.meanOnly = 1; // world position, screen position ...: nothing a hit's mesh UV can answer
+}
+
+bool texFoldNode(const MaterialGraph& g, int nodeId, int srcPin, int depth, TexFold& out,
+                 const std::map<std::string, bool>* sw);
+
+bool texFoldInput(const MaterialGraph& g, const MatGraphNode& n, int pin, int depth, TexFold& out,
+                  const std::map<std::string, bool>* sw)
+{
+    if (const MatGraphLink* l = approxFindLink(g, n.id, pin))
+        return texFoldNode(g, l->srcNode, l->srcPin, depth, out, sw);
+    return approxFoldInput(g, n, pin, depth, out.add, sw); // the pin's default
+}
+
+// One lane of a colour on all four, as a Float pin or Split RGBA takes it.
+void texFoldLane(TexFold& f, int lane)
+{
+    if (f.tex && f.t.channel == 0) f.t.channel = static_cast<uint8_t>(lane + 1);
+    const float m = f.mul[lane], a = f.add[lane];
+    for (int i = 0; i < 4; ++i) { f.mul[i] = m; f.add[i] = a; }
+}
+
+bool texFoldNode(const MaterialGraph& g, int nodeId, int srcPin, int depth, TexFold& out,
+                 const std::map<std::string, bool>* sw)
+{
+    if (depth > 32) return false;
+    const MatGraphNode* n = g.findNode(nodeId);
+    if (!n) return false;
+    if (approxFoldNode(g, nodeId, depth, out.add, sw)) return true;   // no texture in there
+
+    TexFold a, b, t;
+    switch (n->type)
+    {
+    case MatNodeType::TextureSample:
+    case MatNodeType::TextureBombSample:
+    case MatNodeType::TextureArraySample:
+    case MatNodeType::TextureArrayBombSample:
+        out.tex = n;
+        out.t.channel = srcPin == 1 ? 4 : 0;
+        texFoldUv(g, *n, depth, out.t, sw);
+        if (n->type == MatNodeType::TextureArraySample || n->type == MatNodeType::TextureArrayBombSample)
+        {
+            float s[4];
+            if (approxFoldInput(g, *n, 1, depth + 1, s, sw)) out.t.slice = static_cast<uint8_t>(std::clamp(s[0] + 0.5f, 0.0f, 255.0f));
+        }
+        return true;
+    case MatNodeType::VertexColor: // the object's tint, which the consumer multiplies on anyway
+        for (float& v : out.add) v = 1.0f;
+        return true;
+    case MatNodeType::Reroute:
+    case MatNodeType::Saturate:    // a texture is in 0..1 already
+    case MatNodeType::Absolute:
+    case MatNodeType::Power:       // contrast is lost, the picture stays
+        return texFoldInput(g, *n, 0, depth + 1, out, sw);
+    case MatNodeType::StaticSwitch:
+    {
+        const auto it = sw ? sw->find(n->s.empty() ? "switch_" + std::to_string(n->id) : n->s) : std::map<std::string, bool>::const_iterator{};
+        const bool on = sw && it != sw->end() ? it->second : n->p[0] > 0.5f;
+        return texFoldInput(g, *n, on ? 0 : 1, depth + 1, out, sw);
+    }
+    case MatNodeType::OneMinus:
+    {
+        if (!texFoldInput(g, *n, 0, depth + 1, out, sw)) return false;
+        const float neg[4] = { -1.0f, -1.0f, -1.0f, -1.0f }, one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+        out.scale(neg);
+        out.shift(one, 1.0f);
+        return true;
+    }
+    case MatNodeType::SplitRGBA:
+        if (!texFoldInput(g, *n, 0, depth + 1, out, sw)) return false;
+        texFoldLane(out, std::clamp(srcPin, 0, 3));
+        return true;
+    case MatNodeType::Combine3:
+    case MatNodeType::CombineRGBA:
+        // Split and put back together is the common case: the colour behind the first lane.
+        if (!texFoldInput(g, *n, 0, depth + 1, a, sw) || !texFoldInput(g, *n, 1, depth + 1, b, sw) || !a.tex) return false;
+        out = a;
+        if (b.tex == a.tex && a.t.channel == 1 && b.t.channel == 2) out.t.channel = 0;
+        return true;
+    case MatNodeType::LandscapeLayerBlend: // which layer lies there is the terrain's to know: the first one with a texture
+        for (int i = 0; i < kMatMaxLandscapeLayers; ++i)
+            if (approxFindLink(g, n->id, i) && texFoldInput(g, *n, i, depth + 1, a, sw) && a.tex) { out = a; return true; }
+        return false;
+    case MatNodeType::If: // (condition, then, else)
+        if (texFoldInput(g, *n, 1, depth + 1, a, sw) && a.tex) { out = a; return true; }
+        return texFoldInput(g, *n, 2, depth + 1, out, sw);
+    case MatNodeType::Add:
+    case MatNodeType::Subtract:
+    case MatNodeType::Multiply:
+    case MatNodeType::Divide:
+    {
+        const bool fa = texFoldInput(g, *n, 0, depth + 1, a, sw), fb = texFoldInput(g, *n, 1, depth + 1, b, sw);
+        // A tint parameter stays live instead of being baked in at its default.
+        auto tint = [&](TexFold& f, int pin) -> bool
+        {
+            const MatGraphNode* p = n->type == MatNodeType::Multiply && f.param.empty() ? approxSource(g, n->id, pin, sw) : nullptr;
+            if (!p || (p->type != MatNodeType::ParamColor && p->type != MatNodeType::ParamVec4)) return false;
+            if (f.add[0] != 0.0f || f.add[1] != 0.0f || f.add[2] != 0.0f) return false;
+            f.param = p->s;
+            return true;
+        };
+        const bool ta = fa && a.tex, tb = fb && b.tex;
+        if (!ta && !tb) return false;
+        // Two textures: the colour beats the scalar (an AO or dirt mask), else the first.
+        const bool takeB = tb && (!ta || (a.t.channel != 0 && b.t.channel == 0));
+        out = takeB ? b : a;
+        const TexFold& other  = takeB ? a : b;
+        const bool     otherC = takeB ? fa && !ta : fb && !tb;
+        if (!otherC) return true;                       // unknown or a second texture: left out
+        if (n->type == MatNodeType::Multiply)      { if (!tint(out, takeB ? 0 : 1)) out.scale(other.add); }
+        else if (n->type == MatNodeType::Add)      out.shift(other.add, 1.0f);
+        else if (n->type == MatNodeType::Subtract)
+        {
+            const float neg[4] = { -1.0f, -1.0f, -1.0f, -1.0f };
+            if (takeB) { out.scale(neg); out.shift(other.add, 1.0f); }
+            else       out.shift(other.add, -1.0f);
+        }
+        else if (!takeB)                                // constant / texture is no `texture * k`
+        {
+            float inv[4];
+            for (int k = 0; k < 4; ++k) inv[k] = approxSafeDivide(1.0f, other.add[k]);
+            out.scale(inv);
+        }
+        return true;
+    }
+    case MatNodeType::Lerp:
+    {
+        const bool fa = texFoldInput(g, *n, 0, depth + 1, a, sw), fb = texFoldInput(g, *n, 1, depth + 1, b, sw),
+                   ft = texFoldInput(g, *n, 2, depth + 1, t, sw);
+        const bool ta = fa && a.tex, tb = fb && b.tex;
+        if (!ta && !tb)
+        {
+            if (!fa || !fb || !ft || !t.tex) return false;
+            // Two colours, the texture picks between them: linear in the texture again.
+            texFoldLane(t, 0);
+            out = t;
+            for (int k = 0; k < 4; ++k)
+            {
+                const float d = b.add[k] - a.add[k];
+                out.mul[k] = t.mul[k] * d;
+                out.add[k] = a.add[k] + t.add[k] * d;
+            }
+            return true;
+        }
+        const bool  known = ft && !t.tex;
+        const float w     = known ? t.add[0] : 0.0f;    // unknown blend: the first input
+        const bool  takeB = tb && (!ta || w > 0.5f);
+        out = takeB ? b : a;
+        if ((ta && tb) || !known || !(takeB ? fa : fb)) return true;
+        const float mine = takeB ? w : 1.0f - w, k[4] = { mine, mine, mine, mine };
+        out.scale(k);
+        out.shift(takeB ? a.add : b.add, 1.0f - mine);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+} // namespace
+
 MatApproxSurface matGraphApproxSurface(const MaterialGraph& g,
                                        const std::map<std::string, bool>* switchOverrides)
 {
@@ -3887,6 +4107,59 @@ MatApproxSurface matGraphApproxSurface(const MaterialGraph& g,
     };
     foldScalar(kMatOutputMetallicPin,  out.metallic);
     foldScalar(kMatOutputRoughnessPin, out.roughness);
+
+    auto floatParam = [&](int pin)
+    {
+        const MatGraphNode* src = approxSource(g, output->id, pin, switchOverrides);
+        return src && src->type == MatNodeType::ParamFloat ? src->s : std::string{};
+    };
+    out.metallicParam  = floatParam(kMatOutputMetallicPin);
+    out.roughnessParam = floatParam(kMatOutputRoughnessPin);
+
+    auto foldTex = [&](int pin, MatGiPin slot)
+    {
+        const MatGraphLink* l = approxFindLink(g, output->id, pin);
+        TexFold f;
+        if (!l || !texFoldNode(g, l->srcNode, l->srcPin, 0, f, switchOverrides) || !f.tex) return;
+        if (slot == kMatGiMask) texFoldLane(f, 0);      // a Float pin
+        MatGiTexture& t = out.tex[slot];
+        t      = f.t;
+        t.slot = f.tex->s.empty() ? MatGiTexture::kMesh : 0;
+        for (int k = 0; k < 3; ++k) { t.mul[k] = f.mul[k]; t.add[k] = f.add[k]; }
+        out.texPath[slot]  = f.tex->s;
+        out.texParam[slot] = f.param;
+    };
+    foldTex(kMatOutputBaseColorPin, kMatGiBase);
+    foldTex(kMatOutputEmissivePin,  kMatGiEmissive);
+    if (static_cast<int>(output->p[1]) == static_cast<int>(MatBlendMode::Masked))
+    {
+        foldTex(kMatOutputOpacityPin, kMatGiMask);
+        if (out.tex[kMatGiMask].used()) out.maskCutoff = output->p[2] > 0.0f ? output->p[2] : 0.5f;
+    }
     return out;
+}
+
+bool matGiSurfaceOf(const MatApproxSurface& ap, const std::vector<std::string>& graphTexturePaths,
+                    const std::vector<std::string>& graphParamNames, MatGiSurface& out)
+{
+    auto indexOf = [](const std::vector<std::string>& v, const std::string& s) -> int32_t
+    {
+        const auto it = std::find(v.begin(), v.end(), s);
+        return it == v.end() ? -1 : static_cast<int32_t>(it - v.begin());
+    };
+    out = {};
+    bool any = false;
+    for (int i = 0; i < kMatGiPinCount; ++i)
+    {
+        MatGiTexture& t = out.tex[i];
+        t = ap.tex[i];
+        if (t.used() && t.slot != MatGiTexture::kMesh) t.slot = indexOf(graphTexturePaths, ap.texPath[i]);
+        if (!ap.texParam[i].empty()) t.paramSlot = indexOf(graphParamNames, ap.texParam[i]);
+        any = any || t.used();
+    }
+    if (out.tex[kMatGiMask].used()) out.maskCutoff = ap.maskCutoff;
+    if (!ap.metallicParam.empty())  out.metallicSlot  = indexOf(graphParamNames, ap.metallicParam);
+    if (!ap.roughnessParam.empty()) out.roughnessSlot = indexOf(graphParamNames, ap.roughnessParam);
+    return any || out.metallicSlot >= 0 || out.roughnessSlot >= 0;
 }
 } // namespace HE

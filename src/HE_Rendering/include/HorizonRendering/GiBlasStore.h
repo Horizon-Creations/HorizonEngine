@@ -39,6 +39,7 @@ struct GiBlasRange
 	int32_t nodeOffset = 0, nodeCount = 0;
 	int32_t triOffset  = 0, triCount  = 0;
 	bool    valid      = false;   // false = the mesh has no geometry (cached as such)
+	glm::vec2 uvMin{0.0f}, uvExtent{0.0f}; // of the UVs packed into the triangles (GiBvh)
 };
 
 class HE_RENDERING_API GiBlasStore

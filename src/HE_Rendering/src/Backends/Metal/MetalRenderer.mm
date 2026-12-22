@@ -3080,6 +3080,59 @@ static bool giLandscapeAlbedo(const device GILand* lands, int li, int landCount,
 	return true;
 }
 
+// What a hit shows: the materials of the ray tracing scene and their textures (HE::GiMaterialGpu and
+// HE::GiSurfaceTable, GiSurfaceTable.h). A colour = tile(uv * xf.xy + xf.zw)[channel] * mul + add. An instance
+// names its run in the table (first | count << 24) and carries the object's own tint.
+struct GiMat { float4 base; float4 baseUv; float4 baseAdd; float4 emis; float4 emisUv; float4 emisAdd; float4 mask; float4 maskUv; float4 misc; };
+struct GiInstMat { int run; packed_float3 tint; };
+// Where on its mesh a hit lies: the material, the UV there (the table's transforms apply to it) and the UV area one
+// square metre covers (for the mip).
+struct GiHitUv { int mat; float2 uv; float uvArea; };
+
+// One texture of a material at that place. `code` = channel (0 rgb, 1..4 one lane) + 8 for the mean; `footprint` =
+// metres the reflected pixel covers there. Mirrors the HLSL and GLSL kernels line for line.
+static float4 giTile(texture2d_array<float> tiles, float layer, float4 xf, float code, GiHitUv h, float footprint)
+{
+	constexpr sampler s(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
+	int   ch  = int(code + 0.5);
+	const float lod = (ch >= 8) ? 8.0
+	                : clamp(0.5 * log2(max(h.uvArea * abs(xf.x * xf.y) * 65536.0 * footprint * footprint, 1e-9)), 0.0, 8.0);
+	const float4 v = tiles.sample(s, h.uv * xf.xy + xf.zw, uint(layer + 0.5), level(lod));
+	ch = ch & 7;
+	return (ch == 0) ? v : (ch == 1) ? v.xxxx : (ch == 2) ? v.yyyy : (ch == 3) ? v.zzzz : v.wwww;
+}
+// True where a Masked material has a hole: the ray goes on (leaves on cards).
+static bool giHole(const device GiMat& m, texture2d_array<float> tiles, GiHitUv h, float footprint)
+{
+	return m.mask.z > 0.0 && giTile(tiles, m.mask.w, m.maskUv, m.misc.x, h, footprint).x * m.mask.x + m.mask.y < m.mask.z;
+}
+
+// The hit of the hardware query: its material slot by the triangle's place in the index buffer (GiMat::misc.y = where
+// a slot ends) and the UV out of the mesh's own vertices (the table is built without a packed UV range for this path).
+static GiHitUv giHitUvHw(GiInstMat im, const device GiMat* mats, GIMeshPtrs m, bool haveMesh, uint prim, float2 bc,
+                         float4x3 o2w)
+{
+	GiHitUv h;
+	h.mat = im.run & 0xFFFFFF;
+	const int count = im.run >> 24;
+	for (int i = 1; i < count && float(prim) >= mats[h.mat].misc.y; ++i) ++h.mat;
+	h.uv     = float2(0.0);
+	h.uvArea = 1e12;   // no vertices to read: the texture's mean
+	if (!haveMesh) return h;
+	const uint i0 = m.idx[prim * 3 + 0], i1 = m.idx[prim * 3 + 1], i2 = m.idx[prim * 3 + 2];
+	const float2 a = float2(m.vtx[i0 * 8 + 6], m.vtx[i0 * 8 + 7]);
+	const float2 b = float2(m.vtx[i1 * 8 + 6], m.vtx[i1 * 8 + 7]);
+	const float2 c = float2(m.vtx[i2 * 8 + 6], m.vtx[i2 * 8 + 7]);
+	h.uv = a + (b - a) * bc.x + (c - a) * bc.y;
+	const float3 p0 = float3(m.vtx[i0 * 8], m.vtx[i0 * 8 + 1], m.vtx[i0 * 8 + 2]);
+	const float3 p1 = float3(m.vtx[i1 * 8], m.vtx[i1 * 8 + 1], m.vtx[i1 * 8 + 2]);
+	const float3 p2 = float3(m.vtx[i2 * 8], m.vtx[i2 * 8 + 1], m.vtx[i2 * 8 + 2]);
+	const float3x3 toW = float3x3(o2w[0], o2w[1], o2w[2]);
+	const float area = length(cross(toW * (p1 - p0), toW * (p2 - p0)));   // the triangle in world space, twice
+	h.uvArea = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / max(area, 1e-12);
+	return h;
+}
+
 // Same signed-octahedral mapping as kGIProbeMSL/kUnlitMSL (each MSL string is
 // its own compilation unit — copies are the established pattern here).
 static float3 octDecodeR(float2 e)
@@ -3191,7 +3244,10 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
                       array<texture2d<uint>, 4>  rvtTables        [[texture(13)]],
                       texture2d_array<float>     rvtHot           [[texture(17)]],
                       texture2d_array<float>     rvtCold          [[texture(18)]],
-                      device uint*               rvtFb            [[buffer(7)]])
+                      device uint*               rvtFb            [[buffer(7)]],
+                      const device GiMat*        giMats           [[buffer(8)]],
+                      const device GiInstMat*    instanceMats     [[buffer(9)]],
+                      texture2d_array<float>     giTiles          [[texture(19)]])
 {
 	if (float(gid.x) >= P.texSize.x || float(gid.y) >= P.texSize.y) return;
 	// Nearest sampling: interpolated oct-encoded normals / depths at geometry
@@ -3275,9 +3331,26 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 			intersection_params params; // committed closest hit (no accept_any)
 			params.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			intersection_query<triangle_data, instancing> q;
-			q.reset(r, accel, params);
-			q.next();
-			if (q.get_committed_intersection_type() == intersection_type::none)
+			// The closest hit that is not a hole in a Masked material.
+			const float camDist = length(Pw - P.camPos.xyz);
+			GiHitUv hit;
+			bool    found = false;
+			for (int layer = 0; layer < 12; ++layer)
+			{
+				q.reset(r, accel, params);
+				q.next();
+				if (q.get_committed_intersection_type() == intersection_type::none) break;
+				const uint id = q.get_committed_instance_id();
+				const bool haveMesh = P.extra.y > 0.5;
+				GIMeshPtrs hm;
+				if (haveMesh) hm = meshes[instanceMesh[id]];
+				hit = giHitUvHw(instanceMats[id], giMats, hm, haveMesh, q.get_committed_primitive_id(),
+				                q.get_committed_triangle_barycentric_coord(), q.get_committed_object_to_world_transform());
+				const float t = q.get_committed_distance();
+				if (!giHole(giMats[hit.mat], giTiles, hit, (camDist + t) * P.rvt.x)) { found = true; break; }
+				r.min_distance = t + max(1e-3, t * 1e-5);
+			}
+			if (!found)
 			{
 				// With the baked sky cube bound (P.land.z, EncodeSkyReflCube) a
 				// PRIMARY miss returns the real sky too — clouds, weather — at the
@@ -3289,10 +3362,7 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 				break;
 			}
 			const uint   instId   = q.get_committed_instance_id();
-			const float4 alb4     = instanceColors[instId * 2];     // rgb albedo, a metallic
-			const float4 emi4     = instanceColors[instId * 2 + 1]; // rgb emissive, a roughness
-			float3       albedo   = alb4.rgb;
-			const float3 emissive = emi4.rgb;
+			const device GiMat& mat = giMats[hit.mat];
 			const float  dist   = q.get_committed_distance();
 			const float3 hitPos = ro + rd * dist;
 
@@ -3324,6 +3394,16 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 					if (dot(hitN, rd) > 0.0) hitN = -hitN; // face the incoming ray (two-sided)
 				}
 			}
+			// The material at this point, with its textures. The mip follows what one SCREEN pixel covers there,
+			// seen through the mirror, widened by the lobe; 1 / cos stretches it one way only, so half of it (the
+			// square root) goes into a mip that is the same in both. Mirrors the HLSL and GLSL kernels.
+			const float cover = (camDist + dist) * P.rvt.x / sqrt(max(abs(dot(rd, hitN)), 0.1)) + dist * rough * rough;
+			float3 albedo = mat.baseAdd.rgb;
+			if (mat.base.w >= 0.0) albedo += giTile(giTiles, mat.base.w, mat.baseUv, mat.baseAdd.w, hit, cover).rgb * mat.base.rgb;
+			albedo = max(albedo, float3(0.0)) * float3(instanceMats[instId].tint);
+			float3 emissive = mat.emisAdd.rgb;
+			if (mat.emis.w >= 0.0) emissive += giTile(giTiles, mat.emis.w, mat.emisUv, mat.emisAdd.w, hit, cover).rgb * mat.emis.rgb;
+			emissive = max(emissive, float3(0.0));
 			bool rvtMapHit = false;
 			// Landscape hit: replace the flat per-instance tint with the paint at
 			// THIS point, or a red ridge on a green hillside mirrors as one
@@ -3399,7 +3479,7 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 			// on, everything else terminates. The mirror fraction of the local
 			// shading is withheld — the NEXT segment supplies it.
 			const float mirror = (b + 1 < maxBounce)
-				? alb4.a * (1.0 - smoothstep(0.2, 0.6, emi4.a)) : 0.0;
+				? mat.misc.z * (1.0 - smoothstep(0.2, 0.6, mat.misc.w)) : 0.0;
 			accum      += throughput * (Lsurf * (1.0 - mirror) + emissive);
 			throughput *= albedo * mirror;
 			if (mirror <= 0.05 ||
@@ -4064,6 +4144,48 @@ static int giSceneClosestHitTri(const device GiNode* nodes, const device GiTri* 
 	return bestInst;
 }
 
+// What a hit shows — see kGIReflMSL's copy (each MSL string is its own unit).
+struct GiMat { float4 base; float4 baseUv; float4 baseAdd; float4 emis; float4 emisUv; float4 emisAdd; float4 mask; float4 maskUv; float4 misc; };
+struct GiInstMat { int run; packed_float3 tint; };
+struct GiHitUv { int mat; float2 uv; float uvArea; };
+static float4 giTile(texture2d_array<float> tiles, float layer, float4 xf, float code, GiHitUv h, float footprint)
+{
+	constexpr sampler s(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
+	int   ch  = int(code + 0.5);
+	const float lod = (ch >= 8) ? 8.0
+	                : clamp(0.5 * log2(max(h.uvArea * abs(xf.x * xf.y) * 65536.0 * footprint * footprint, 1e-9)), 0.0, 8.0);
+	const float4 v = tiles.sample(s, h.uv * xf.xy + xf.zw, uint(layer + 0.5), level(lod));
+	ch = ch & 7;
+	return (ch == 0) ? v : (ch == 1) ? v.xxxx : (ch == 2) ? v.yyyy : (ch == 3) ? v.zzzz : v.wwww;
+}
+static bool giHole(const device GiMat& m, texture2d_array<float> tiles, GiHitUv h, float footprint)
+{
+	return m.mask.z > 0.0 && giTile(tiles, m.mask.w, m.maskUv, m.misc.x, h, footprint).x * m.mask.x + m.mask.y < m.mask.z;
+}
+// The slot and UV HE::packGiTriangleAttributes wrote into the triangle's .w lanes. Mirrors the HLSL and GLSL
+// kernels' giHitUv line for line.
+static GiHitUv giHitUvSw(GiInstMat im, GiTri t, float4x4 invTransform, float3 hitPos)
+{
+	const float3x3 toObj = float3x3(invTransform[0].xyz, invTransform[1].xyz, invTransform[2].xyz);
+	const uint3  w = uint3(as_type<uint>(t.v0.w), as_type<uint>(t.v1.w), as_type<uint>(t.v2.w));
+	const float2 a = float2(float(w.x >> 16u), float(w.x & 0x3FFFu)) / 16383.0;
+	const float2 b = float2(float(w.y >> 16u), float(w.y & 0x3FFFu)) / 16383.0;
+	const float2 c = float2(float(w.z >> 16u), float(w.z & 0x3FFFu)) / 16383.0;
+	const int slot = int(((w.x >> 14u) & 3u) | (((w.y >> 14u) & 3u) << 2u) | (((w.z >> 14u) & 3u) << 4u));
+	const float3 e1 = t.v1.xyz - t.v0.xyz, e2 = t.v2.xyz - t.v0.xyz;
+	const float3 n  = cross(e1, e2);
+	const float3 p  = (invTransform * float4(hitPos, 1.0)).xyz - t.v0.xyz;
+	const float  nn = max(dot(n, n), 1e-20);
+	const float  u  = dot(cross(p, e2), n) / nn;
+	const float  v  = dot(cross(e1, p), n) / nn;
+	GiHitUv h;
+	h.mat = (im.run & 0xFFFFFF) + min(slot, max((im.run >> 24) - 1, 0));
+	h.uv  = a + (b - a) * u + (c - a) * v;
+	const float area = length(transpose(toObj) * n) / max(abs(determinant(toObj)), 1e-20);
+	h.uvArea = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / max(area, 1e-12);
+	return h;
+}
+
 // Field lookup with the accumulated weight exposed (out-of-grid detection) —
 // the read-only twin of giSampleFieldIrradiance above.
 static float3 giReflFieldSw(texture2d<float, access::read> irradiance,
@@ -4121,7 +4243,10 @@ kernel void giReflRaySw(uint2 gid [[thread_position_in_grid]],
                         array<texture2d<uint>, 4>  rvtTables   [[texture(13)]],
                         texture2d_array<float>     rvtHot      [[texture(17)]],
                         texture2d_array<float>     rvtCold     [[texture(18)]],
-                        device uint*               rvtFb       [[buffer(7)]])
+                        device uint*               rvtFb       [[buffer(7)]],
+                        const device GiMat*        giMats       [[buffer(8)]],
+                        const device GiInstMat*    instanceMats [[buffer(9)]],
+                        texture2d_array<float>     giTiles      [[texture(19)]])
 {
 	if (float(gid.x) >= P.texSize.x || float(gid.y) >= P.texSize.y) return;
 	constexpr sampler smp(coord::normalized, address::clamp_to_edge, filter::nearest);
@@ -4174,11 +4299,23 @@ kernel void giReflRaySw(uint2 gid [[thread_position_in_grid]],
 		const int maxBounce = clamp(int(P.extra.w), 1, 4);
 		for (int b = 0; b < maxBounce; ++b)
 		{
-			float dist;
-			int   triIdx;
-			const int hitInst = giSceneClosestHitTri(nodes, tris, insts, instCount,
-			                                         ro, rd, 0.02, max(P.camPos.w, 1.0),
-			                                         dist, triIdx);
+			float   dist;
+			int     triIdx;
+			int     hitInst = -1;
+			GiHitUv hit;
+			// The closest hit that is not a hole in a Masked material.
+			const float camDist = length(Pw - P.camPos.xyz);
+			float   tMin = 0.02;
+			for (int layer = 0; layer < 12; ++layer)
+			{
+				const int inst = giSceneClosestHitTri(nodes, tris, insts, instCount,
+				                                      ro, rd, tMin, max(P.camPos.w, 1.0),
+				                                      dist, triIdx);
+				if (inst < 0) break;
+				hit = giHitUvSw(instanceMats[inst], tris[triIdx], insts[inst].invTransform, ro + rd * dist);
+				if (!giHole(giMats[hit.mat], giTiles, hit, (camDist + dist) * P.rvt.x)) { hitInst = inst; break; }
+				tMin = dist + max(1e-3, dist * 1e-5);
+			}
 			if (hitInst < 0)
 			{
 				// Miss → sky; see the HW kernel for the primary-miss rule.
@@ -4186,9 +4323,7 @@ kernel void giReflRaySw(uint2 gid [[thread_position_in_grid]],
 				if (b == 0 && P.land.z > 0.5) conf = roughFade;
 				break;
 			}
-			const float4 alb4     = insts[hitInst].baseColor; // rgb albedo, a metallic
-			const float4 emi4     = insts[hitInst].emissive;  // rgb emissive, a roughness
-			float3       albedo   = alb4.rgb;
+			const device GiMat& mat = giMats[hit.mat];
 			const float3 hitPos = ro + rd * dist;
 			// Geometric triangle normal, object → world via the row-vector product
 			// with the stored INVERSE transform ((M^-1)^T · n) — two-sided.
@@ -4204,6 +4339,14 @@ kernel void giReflRaySw(uint2 gid [[thread_position_in_grid]],
 					if (dot(hitN, rd) > 0.0) hitN = -hitN;
 				}
 			}
+			// The material at this point, with its textures — see the HW kernel.
+			const float cover = (camDist + dist) * P.rvt.x / sqrt(max(abs(dot(rd, hitN)), 0.1)) + dist * rough * rough;
+			float3 albedo = mat.baseAdd.rgb;
+			if (mat.base.w >= 0.0) albedo += giTile(giTiles, mat.base.w, mat.baseUv, mat.baseAdd.w, hit, cover).rgb * mat.base.rgb;
+			albedo = max(albedo, float3(0.0)) * float3(instanceMats[hitInst].tint);
+			float3 emissive = mat.emisAdd.rgb;
+			if (mat.emis.w >= 0.0) emissive += giTile(giTiles, mat.emis.w, mat.emisUv, mat.emisAdd.w, hit, cover).rgb * mat.emis.rgb;
+			emissive = max(emissive, float3(0.0));
 			bool rvtMapHit = false;
 			// Landscape hit → the paint at THIS point, not the terrain-wide mean
 			// (auto material: its slope/height masks, hence after hitN).
@@ -4241,8 +4384,8 @@ kernel void giReflRaySw(uint2 gid [[thread_position_in_grid]],
 				conf = roughFade * (1.0 - smoothstep(max(P.camPos.w, 1.0) * 0.75,
 				                                     max(P.camPos.w, 1.0), dist));
 			const float mirror = (b + 1 < maxBounce)
-				? alb4.a * (1.0 - smoothstep(0.2, 0.6, emi4.a)) : 0.0;
-			accum      += throughput * (Lsurf * (1.0 - mirror) + emi4.rgb);
+				? mat.misc.z * (1.0 - smoothstep(0.2, 0.6, mat.misc.w)) : 0.0;
+			accum      += throughput * (Lsurf * (1.0 - mirror) + emissive);
 			throughput *= albedo * mirror;
 			if (mirror <= 0.05 ||
 			    (throughput.r + throughput.g + throughput.b) < 0.01) break;
@@ -7450,6 +7593,7 @@ void MetalRenderer::Shutdown()
 	if (m_giProbeUpdatePipeline)    { CFBridgingRelease(m_giProbeUpdatePipeline);    m_giProbeUpdatePipeline = nullptr; }
 	if (m_giShadowRaySwPipeline)    { CFBridgingRelease(m_giShadowRaySwPipeline);    m_giShadowRaySwPipeline = nullptr; }
 	if (m_giProbeUpdateSwPipeline)  { CFBridgingRelease(m_giProbeUpdateSwPipeline);  m_giProbeUpdateSwPipeline = nullptr; }
+	if (m_giTileTex)       { CFBridgingRelease(m_giTileTex);       m_giTileTex = nullptr; m_giTileLayers = 0; }
 	if (m_giSwNodeBuf)     { CFBridgingRelease(m_giSwNodeBuf);     m_giSwNodeBuf = nullptr; }
 	if (m_giSwTriBuf)      { CFBridgingRelease(m_giSwTriBuf);      m_giSwTriBuf = nullptr; }
 	if (m_giSwInstanceBuf) { CFBridgingRelease(m_giSwInstanceBuf); m_giSwInstanceBuf = nullptr; }
@@ -9184,24 +9328,66 @@ static void giInstanceShading(const RenderObject& obj, const ContentManager* cm,
 	roughnessOut = s.roughness;
 }
 
+void MetalRenderer::AddGiInstMat(const RenderObject& obj, const HE::UUID& meshId, const HE::GiBlasRange& uv)
+{
+	GiInstMatGpu m;
+	if (m_giReflEnabled)
+	{
+		m.run = m_giSurfaces.addObject(obj, meshId, uv, &m_renderWorld.landscapes);
+		const glm::vec3 t = HE::GiSurfaceTable::objectTint(obj);
+		m.tint[0] = t.r; m.tint[1] = t.g; m.tint[2] = t.b;
+	}
+	m_giInstMats.push_back(m);
+}
+
+bool MetalRenderer::UpdateGiTiles()
+{
+	const uint32_t want = m_giSurfaces.tileCapacity();
+	if (want == 0) return false;
+	@autoreleasepool
+	{
+		if (!m_giTileTex || m_giTileLayers != want)
+		{
+			MTLTextureDescriptor* d = [[MTLTextureDescriptor alloc] init];
+			d.textureType      = MTLTextureType2DArray;
+			d.pixelFormat      = MTLPixelFormatRGBA8Unorm_sRGB;
+			d.width            = HE::GiSurfaceTable::kTileSize;
+			d.height           = HE::GiSurfaceTable::kTileSize;
+			d.mipmapLevelCount = HE::GiSurfaceTable::kTileMips;
+			d.arrayLength      = want;
+			d.usage            = MTLTextureUsageShaderRead;
+			d.storageMode      = MTLStorageModeShared;
+			id<MTLTexture> t = [(__bridge id<MTLDevice>)m_device newTextureWithDescriptor:d];
+			if (!t) return m_giTileTex != nullptr;
+			RetireGIObject(m_giTileTex);
+			m_giTileTex    = (void*)CFBridgingRetain(t);
+			m_giTileLayers = want;
+			m_giSurfaces.markAllDirty();
+		}
+		id<MTLTexture> t = (__bridge id<MTLTexture>)m_giTileTex;
+		for (const uint32_t layer : m_giSurfaces.takeDirtyTiles())
+		{
+			const uint8_t* src = m_giSurfaces.tilePixels(layer).data();
+			for (uint32_t m = 0; m < HE::GiSurfaceTable::kTileMips; ++m)
+			{
+				const NSUInteger s = HE::GiSurfaceTable::kTileSize >> m;
+				[t replaceRegion:MTLRegionMake2D(0, 0, s, s) mipmapLevel:m slice:layer withBytes:src bytesPerRow:s * 4 bytesPerImage:s * s * 4];
+				src += s * s * 4;
+			}
+		}
+	}
+	return true;
+}
+
 MetalRenderer::GISwBlasRange MetalRenderer::BuildGISwBlas(const HE::UUID& meshId)
 {
 	GISwBlasRange range;
-	if (!m_contentManager) return range;
-	const StaticMeshAsset* asset = m_contentManager->getStaticMesh(meshId);
-	if (!asset || asset->indices.empty()) return range;
-
-	// Same two layouts ResolveMesh uploads: cooked interleaved 8-float
-	// (position at offset 0) or loose tightly-packed 3-float positions.
-	HE::GiBvh bvh;
-	if (asset->cooked && !asset->interleaved.empty())
-		bvh = HE::buildGiBvh(asset->interleaved.data(), asset->vertexCount, 8,
-		                     asset->indices.data(), asset->indices.size());
-	else if (!asset->vertices.empty())
-		bvh = HE::buildGiBvh(asset->vertices.data(), asset->vertices.size() / 3, 3,
-		                     asset->indices.data(), asset->indices.size());
+	HE::GiBvhRefitCache noRefit;   // every build here is a full one
+	const HE::GiBvh bvh = HE::buildMeshGiBvh(m_contentManager, meshId, noRefit);
 	if (!bvh.valid()) return range;
 
+	range.uv.uvMin    = bvh.uvMin;
+	range.uv.uvExtent = bvh.uvExtent;
 	range.nodeOffset = static_cast<int32_t>(m_giSwNodesCpu.size());
 	range.triOffset  = static_cast<int32_t>(m_giSwTrisCpu.size());
 	range.valid      = true;
@@ -9220,7 +9406,10 @@ void MetalRenderer::EncodeGISwAccelBuild()
 	{
 		auto it = m_giSwBlasCache.find(id);
 		if (it == m_giSwBlasCache.end())
+		{
+			if (!m_contentManager || !m_contentManager->getStaticMesh(id)) return {};   // still streaming: ask again, "no geometry" would be cached for good
 			it = m_giSwBlasCache.emplace(id, BuildGISwBlas(id)).first;
+		}
 		return it->second;
 	};
 	const HE::GiCasterFilter casterFilter = HE::GiCasterFilter::For(m_renderWorld, m_giReflEnabled);   // GiCasterRange.h
@@ -9229,9 +9418,11 @@ void MetalRenderer::EncodeGISwAccelBuild()
 		// A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
 		if (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj)) continue;
 		// Default-cube fallback — must match the draw loops (see the HW path).
-		GISwBlasRange range = resolveSwRange(obj.meshAssetId);
-		if (!range.valid) range = resolveSwRange(HE::kDefaultCubeMeshId);
+		HE::UUID      effectiveId = obj.meshAssetId;
+		GISwBlasRange range       = resolveSwRange(effectiveId);
+		if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveSwRange(effectiveId); }
 		if (!range.valid) continue;
+		AddGiInstMat(obj, effectiveId, range.uv);
 		GISwInstanceCPU inst;
 		inst.invTransform = glm::inverse(obj.transform);
 		glm::vec3 albedo, emissive;
@@ -9378,6 +9569,9 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 	// A tile landscape with no mesh on it is still a scene: its height clipmap is the one instance.
 	if (m_renderWorld.objects.empty() && !m_renderWorld.tileLandscapeBounds.isValid()) return;
 
+	m_giInstMats.clear();
+	if (m_giReflEnabled) m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+
 	// Software path (no HW inline ray tracing, or HE_GI_FORCE_SW): CPU BVH into
 	// plain buffers, no command encoding needed — everything downstream is
 	// shared with the HW path except the ray-dispatch kernels.
@@ -9423,12 +9617,16 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			// without a resolvable mesh asset renders as the default cube, so it
 			// must occlude as one too — skipping it here made such objects
 			// (plain cube entities) receive lighting but cast NOTHING.
-			const GpuMesh* resolved = ResolveMesh(obj.meshAssetId);
-			if (!resolved) resolved = ResolveMesh(HE::kDefaultCubeMeshId);
+			HE::UUID effectiveId = obj.meshAssetId;
+			const GpuMesh* resolved = ResolveMesh(effectiveId);
+			if (!resolved) { effectiveId = HE::kDefaultCubeMeshId; resolved = ResolveMesh(effectiveId); }
 			if (!resolved) continue;
 			GpuMesh& mesh = const_cast<GpuMesh&>(*resolved); // m_meshCache entry; safe, owned by this class
 			if (!mesh.blas) mesh.blas = BuildBLAS(mesh);
 			if (!mesh.blas) continue;
+			HE::GiBlasRange meshUv;   // the kernel reads the vertices' own UVs: no packed range
+			meshUv.uvExtent = glm::vec2(1.0f);
+			AddGiInstMat(obj, effectiveId, meshUv);
 
 			id<MTLAccelerationStructure> blas = (__bridge id<MTLAccelerationStructure>)mesh.blas;
 			int idx = -1;
@@ -9510,6 +9708,9 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			instanceBaseColor.push_back(glm::vec4(flat, 0.0f));
 			instanceBaseColor.push_back(glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
 			instanceLandIndex.push_back(land);
+			GiInstMatGpu im;
+			if (m_giReflEnabled) im.run = m_giSurfaces.addGround(m_renderWorld.tileLandscapeMaterial) | (1 << 24);
+			m_giInstMats.push_back(im);
 		};
 		// The tile landscape's ground: its GI height clipmap (the 2 km around the camera, RenderExtractor's
 		// extractLandscapeGiHeightfield) as one more instance, so rays hit it: the ground shadows itself and what stands behind
@@ -19629,7 +19830,7 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 		const float giReflBlurFloor = tier.blurFloor;
 		m_giReflBlurFloor = giReflBlurFloor;
 		EnsureGIReflTarget(tw, th);
-		if (!m_giReflTex) return;
+		if (!m_giReflTex || m_giInstMats.empty() || !UpdateGiTiles()) return;
 
 		// The probe field feeds the hit shading only while the probes are
 		// actually being updated (GI on) — otherwise the atlas is stale or
@@ -19801,6 +20002,17 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 			[enc setTexture:(__bridge id<MTLTexture>)m_rvtDummyTable atIndex:13 + i];
 		[enc setTexture:(__bridge id<MTLTexture>)(m_rvtPoolAlbedoSrgb ? m_rvtPoolAlbedoSrgb : m_whiteArrayTexture) atIndex:17];
 		[enc setTexture:(__bridge id<MTLTexture>)(m_rvtCold[0] ? m_rvtCold[0] : m_whiteArrayTexture) atIndex:18];
+		// The hits' materials, which of them an instance has, and their textures (both kernels, same slots). The command
+		// buffer keeps the two per-frame buffers alive.
+		{
+			const std::vector<HE::GiMaterialGpu>& mats = m_giSurfaces.materials();
+			id<MTLDevice> dev = (__bridge id<MTLDevice>)m_device;
+			[enc setBuffer:[dev newBufferWithBytes:mats.data() length:mats.size() * sizeof(HE::GiMaterialGpu)
+			                               options:MTLResourceStorageModeShared] offset:0 atIndex:8];
+			[enc setBuffer:[dev newBufferWithBytes:m_giInstMats.data() length:m_giInstMats.size() * sizeof(GiInstMatGpu)
+			                               options:MTLResourceStorageModeShared] offset:0 atIndex:9];
+			[enc setTexture:(__bridge id<MTLTexture>)m_giTileTex atIndex:19];
+		}
 		const MTLSize tgSize  = MTLSizeMake(8, 8, 1);
 		const MTLSize tgCount = MTLSizeMake(static_cast<NSUInteger>((tw + 7) / 8),
 		                                    static_cast<NSUInteger>((th + 7) / 8), 1);
@@ -20494,6 +20706,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 						if (it->second) RetireTexture(it->second);
 						cache->erase(it);
 					}
+				m_giSurfaces.invalidateTexture(id);
 			}
 			m_pendingTexInvalidations.clear();
 		}

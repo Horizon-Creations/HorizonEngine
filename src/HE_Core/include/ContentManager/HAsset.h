@@ -155,6 +155,10 @@ inline constexpr uint32_t CHUNK_AUED = makeChunkId('A','U','E','D'); // audio ed
 // Material
 inline constexpr uint32_t CHUNK_MTRL = makeChunkId('M','T','R','L'); // shader path + tex refs
 inline constexpr uint32_t CHUNK_MTLU = makeChunkId('M','T','L','U'); // shader UUID + texture UUIDs (pack-time baked)
+// The textures a GI reflection hit reads (MaterialAsset::gi, HE::encodeMatGiSurface), folded from
+// the graph at pack time because a packed material may ship without it. OPTIONAL (a material whose
+// pins show no texture, every loose asset and every older pak lack it): no version bump.
+inline constexpr uint32_t CHUNK_MGIT = makeChunkId('M','G','I','T');
 
 // Script / Shader (source text as UTF-8)
 inline constexpr uint32_t CHUNK_SRC  = makeChunkId('S','R','C',' ');

@@ -25,7 +25,7 @@
 #include <Types/UUID.h>
 #include <HorizonRendering/GiBvh.h>          // GI: CPU BLAS (shared with GL/Vulkan/Metal-SW)
 #include <HorizonRendering/GiBlasStore.h>    // GI: per-mesh BLAS cache in the concatenated arrays
-#include <HorizonRendering/GiInstanceSurface.h> // GI reflections: a hit's albedo / emissive (all backends)
+#include <HorizonRendering/GiSurfaceTable.h> // GI reflections: a hit's materials and textures (all backends)
 #include <HorizonRendering/GiLandscape.h>       // GI reflections: painted / auto landscape at a hit (all backends)
 #include <HorizonRendering/GIProbeGrid.h>    // GI: probe-grid fit + refit policy (all backends)
 #include <HorizonRendering/GIJitter.h>       // GI: wrapped cone-jitter frame index (all backends)
@@ -3439,10 +3439,10 @@ struct D3D11RendererImpl
     {
         glm::mat4 invTransform;
         glm::vec4 baseColor;
-        // emissiveRG / emissiveB: the hit's emissive as packed halves (r,g and b,0) for the GI-reflection
-        // kernel — the former pad words, so the struct stays 96 bytes (same as D3D12). Only filled in
+        // materials: the object's run in the GI-reflection kernel's material table, first | count << 24
+        // (HE::GiSurfaceTable) — a former pad word, so the struct stays 96 bytes (same as D3D12). Only filled in
         // giReflInstancesCpu, the reflection-only copy; giInstancesCpu (shadow/probe) keeps obj.baseColor.
-        int32_t   nodeOffset = 0, triOffset = 0, emissiveRG = 0, emissiveB = 0;
+        int32_t   nodeOffset = 0, triOffset = 0, materials = 0, unused = 0;
     };
     // Painted / auto landscape for the reflection kernel — HE::GiLandscape (GiLandscape.h); the HLSL's GiLand,
     // 224 bytes (kGiReflCSHLSL, shared with D3D12). Same contract and cap (HE::kGiMaxLandscapes) as the GL and
@@ -3482,7 +3482,16 @@ struct D3D11RendererImpl
 
     HE::GiBlasStore                giBlas;   // per-mesh BLASes, concatenated (GiBlasStore.h)
     std::vector<GIInstanceGpu>     giInstancesCpu;
-    std::vector<GIInstanceGpu>     giReflInstancesCpu;   // same order; graph-material colour folded in (reflections only)
+    std::vector<GIInstanceGpu>     giReflInstancesCpu;   // same order; names the object's materials (reflections only)
+    // The reflection kernel's materials and textures (GiSurfaceTable.h): t20, and one array of tiles at t21.
+    HE::GiSurfaceTable               giSurfaces;
+    ComPtr<ID3D11Buffer>             giMatSB;
+    ComPtr<ID3D11ShaderResourceView> giMatSRV;
+    ComPtr<ID3D11Texture2D>          giTileTex;
+    ComPtr<ID3D11ShaderResourceView> giTileSRV;
+    uint32_t                         giTileLayers = 0;
+    int                              giGroundLand = -1, giGroundMaterial = 0;   // the tile landscape in the two tables, this frame
+    ComPtr<ID3D11SamplerState>       giLinearWrap;   // s2, the tiles repeat
     int  giInstanceCount = 0;
     // The landscape's height field for the shadow kernel (kGiHeightfieldHLSL): with it, the shadow kernel's
     // instance list leaves the terrain chunks out and the field answers for them. HE_GI_HEIGHTFIELD=0 = off.
@@ -3554,22 +3563,41 @@ struct D3D11RendererImpl
     HE::GiBvh BuildGIBvh(ContentManager* cm, const HE::UUID& meshId)
     {
         HE_PROFILE_SCOPE_N("D3D11::GiBuildBlas");
-        HE::GiBvh bvh;
-        if (!cm) return bvh;
-        const StaticMeshAsset* asset = cm->getStaticMesh(meshId);
-        if (!asset || asset->indices.empty()) return bvh;
-        meshStreamCounters().blasBuilds.fetch_add(1, std::memory_order_relaxed);
-        meshStreamCounters().blasTris.fetch_add(asset->indices.size() / 3, std::memory_order_relaxed);
+        return HE::buildMeshGiBvh(cm, meshId, giBvhCache);
+    }
 
-        // Same two layouts resolveMesh uploads: cooked = interleaved 8-float
-        // (position at offset 0), loose = tightly packed 3-float positions.
-        if (asset->cooked && !asset->interleaved.empty())
-            bvh = giBvhCache.build(meshId, asset->interleaved.data(), asset->vertexCount, 8,
-                                 asset->indices.data(), asset->indices.size());
-        else if (!asset->vertices.empty())
-            bvh = giBvhCache.build(meshId, asset->vertices.data(), asset->vertices.size() / 3, 3,
-                                 asset->indices.data(), asset->indices.size());
-        return bvh;
+    // Makes the tile array as large as the table wants it and writes the tiles that are new.
+    void updateGiTiles()
+    {
+        const uint32_t want = giSurfaces.tileCapacity();
+        if (want == 0) return;
+        if (!giTileSRV || giTileLayers != want)
+        {
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width = td.Height = HE::GiSurfaceTable::kTileSize;
+            td.MipLevels         = HE::GiSurfaceTable::kTileMips;
+            td.ArraySize         = want;
+            td.Format            = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            td.SampleDesc.Count  = 1;
+            td.Usage             = D3D11_USAGE_DEFAULT;
+            td.BindFlags         = D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Texture2D>          tex;
+            ComPtr<ID3D11ShaderResourceView> srv;
+            if (FAILED(device->CreateTexture2D(&td, nullptr, &tex)) || FAILED(device->CreateShaderResourceView(tex.Get(), nullptr, &srv)))
+                return;
+            giTileTex = tex; giTileSRV = srv; giTileLayers = want;
+            giSurfaces.markAllDirty();
+        }
+        for (const uint32_t layer : giSurfaces.takeDirtyTiles())
+        {
+            const uint8_t* src = giSurfaces.tilePixels(layer).data();
+            for (UINT m = 0; m < HE::GiSurfaceTable::kTileMips; ++m)
+            {
+                const UINT s = HE::GiSurfaceTable::kTileSize >> m;
+                context->UpdateSubresource(giTileTex.Get(), D3D11CalcSubresource(m, layer, HE::GiSurfaceTable::kTileMips), nullptr, src, s * 4, 0);
+                src += static_cast<size_t>(s) * s * 4;
+            }
+        }
     }
 
     // One of the store's two arrays into its structured buffer (`cap`
@@ -3658,6 +3686,8 @@ struct D3D11RendererImpl
         // switch is on (mirrors D3D12's updateGiAccel).
         if (!(giEnabled || giReflEnabled) || !giSupported) return;
 
+        if (giReflEnabled) giSurfaces.begin(cm);   // may load a texture: before anything points into the assets
+
         // Before any instance reads an offset: a compaction moves the ranges.
         if (giBlas.compactIfWasteful())
             HE_LOG_INFO(RHI, "D3D11Renderer: GI BLAS store compacted (%zu meshes, %zu triangles)",
@@ -3697,9 +3727,15 @@ struct D3D11RendererImpl
                 giLandWeightSRV[lands.size()] = wm;
                 lands.push_back(g);
             }
+        if (giReflEnabled)
+        {
+            giGroundLand     = rw.tileLandscapeIndex >= 0 ? landRemap[static_cast<size_t>(rw.tileLandscapeIndex)] : -1;
+            giGroundMaterial = giSurfaces.addGround(rw.tileLandscapeMaterial);
+        }
         auto resolveRange = [&](const HE::UUID& id) -> GIBlasRange
         {
             if (const GIBlasRange* r = giBlas.find(id)) return *r;
+            if (!cm || !cm->getStaticMesh(id)) return {};   // still streaming: ask again, "no geometry" would be cached for good
             return giBlas.add(id, BuildGIBvh(cm, id));
         };
         // HE_GI_LOG_INSTANCES=N: same one-shot instance-colour log as Vulkan's.
@@ -3723,8 +3759,9 @@ struct D3D11RendererImpl
             if (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj))) continue;
             // Default-cube fallback — entities without a resolvable mesh RENDER
             // as the default cube, so they must occlude as one too.
-            GIBlasRange range = resolveRange(obj.meshAssetId);
-            if (!range.valid) range = resolveRange(HE::kDefaultCubeMeshId);
+            HE::UUID    effectiveId = obj.meshAssetId;
+            GIBlasRange range       = resolveRange(effectiveId);
+            if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
             if (!range.valid) continue;
             GIInstanceGpu inst;
             inst.invTransform = glm::inverse(obj.transform);
@@ -3736,19 +3773,15 @@ struct D3D11RendererImpl
             if (!casterFilter.keeps(obj)) continue;
             if (giReflEnabled)
             {
-                // The shared per-instance surface (HE::giInstanceSurface): a graph material's folded
-                // BaseColor / Emissive (an auto landscape's ground colour) instead of the mesh's own colour,
-                // which is plain white for every material and made each of them reflect white. Reflection
+                // The object's materials with their textures (HE::GiSurfaceTable). Reflection
                 // buffer only: giInstancesCpu keeps obj.baseColor, so the GI-only image does not change
                 // when reflections are toggled (as on D3D12 and Vulkan).
-                const HE::GiInstanceSurface surf = HE::giInstanceSurface(obj, cm, &rw.landscapes);
                 GIInstanceGpu reflInst = inst;
                 // .a = the landscape table index + 1 (0 = none); the kernel never reads it as an alpha.
                 const int landSlot = (obj.landscapeIndex >= 0 && obj.landscapeIndex < static_cast<int32_t>(landRemap.size()))
                                          ? landRemap[static_cast<size_t>(obj.landscapeIndex)] : -1;
-                reflInst.baseColor  = glm::vec4(surf.albedo, static_cast<float>(landSlot + 1));
-                reflInst.emissiveRG = static_cast<int32_t>(glm::packHalf2x16(glm::vec2(surf.emissive.r, surf.emissive.g)));
-                reflInst.emissiveB  = static_cast<int32_t>(glm::packHalf2x16(glm::vec2(surf.emissive.b, 0.0f)));
+                reflInst.baseColor  = glm::vec4(HE::GiSurfaceTable::objectTint(obj), static_cast<float>(landSlot + 1));
+                reflInst.materials  = giSurfaces.addObject(obj, effectiveId, range, &rw.landscapes);
                 giReflInstancesCpu.push_back(reflInst);
             }
             if (logInst)
@@ -3814,6 +3847,9 @@ struct D3D11RendererImpl
             const GILandGpu dummy{};
             makeSB(lands.empty() ? &dummy : lands.data(), static_cast<UINT>(std::max<size_t>(lands.size(), 1)),
                    sizeof(GILandGpu), giLandSB, giLandSRV);
+            const std::vector<HE::GiMaterialGpu>& mats = giSurfaces.materials();
+            makeSB(mats.data(), static_cast<UINT>(mats.size()), sizeof(HE::GiMaterialGpu), giMatSB, giMatSRV);
+            updateGiTiles();
         }
         else { giLandSB.Reset(); giLandSRV.Reset(); }
         if (!giNodeSRV || !giTriSRV || !giInstanceSRV) giInstanceCount = 0;
@@ -3825,6 +3861,8 @@ struct D3D11RendererImpl
         giNodeSB.Reset(); giTriSB.Reset(); giInstanceSB.Reset(); giReflInstanceSB.Reset(); giLandSB.Reset();
         giNodeSRV.Reset(); giTriSRV.Reset(); giInstanceSRV.Reset(); giReflInstanceSRV.Reset(); giLandSRV.Reset();
         for (ID3D11ShaderResourceView*& v : giLandWeightSRV) v = nullptr;
+        giMatSB.Reset(); giMatSRV.Reset(); giTileTex.Reset(); giTileSRV.Reset(); giTileLayers = 0;
+        giSurfaces.clear();
         giNodeCap = giTriCap = 0;
         giBlas.clear();
         giInstancesCpu.clear();
@@ -3902,6 +3940,8 @@ struct D3D11RendererImpl
             sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
             sd.MaxLOD   = D3D11_FLOAT32_MAX;
             ok = SUCCEEDED(device->CreateSamplerState(&sd, &giLinearClamp));
+            sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+            ok = ok && SUCCEEDED(device->CreateSamplerState(&sd, &giLinearWrap));
         }
 
         if (!ok)
@@ -4438,6 +4478,7 @@ struct D3D11RendererImpl
     {
         glm::vec4 camPos, sunDir, sunColor, ambient, gridOrigin, gridCounts, reflParams, frame, rays;
         glm::vec4 lightPosRange[8], lightColorType[8], lightDirCos[8];
+        HE::GiReflGround ground;
     };
 
     // Builds the GI-reflection pipelines (compiled lazily on the first
@@ -4561,7 +4602,7 @@ struct D3D11RendererImpl
         if (!giReflCS || !giReflBlurPS || !giReflMixPS || !giReflCB || !giReflBlurCB || !giReflMixCB)
             return nullptr;
         ensureGiReflTargets();
-        if (!giReflRawTex || !giNodeSRV || !giTriSRV || !giInstanceSRV || giInstanceCount == 0)
+        if (!giReflRawTex || !giNodeSRV || !giTriSRV || !giReflInstanceSRV || !giMatSRV || !giTileSRV || giInstanceCount == 0)
             return nullptr;
 
         const HE::GIReflTier tier = HE::giReflTierFor(giReflQuality, giReflBlurEnabled);
@@ -4593,7 +4634,13 @@ struct D3D11RendererImpl
             // from the tier, exactly as the GL/D3D12 port does.
             cb.frame      = glm::vec4(giReflFrameSeed, static_cast<float>(giReflW),
                                       static_cast<float>(giReflH), tier.rays > 1 ? 1.0f : 0.0f);
-            cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, 0.0f, 0.0f);
+            // .w = radians per screen pixel (the scene's real height, not the half-size trace): the mip of a hit's textures.
+            const float radiansPerPixel = 2.0f / (std::max(std::abs(rw.camera.projection[1][1]), 1e-4f)
+                                                   * static_cast<float>(std::max(sceneH, 1u)));
+            cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, 0.0f, radiansPerPixel);
+            // The tile landscape's ground: no mesh, marched in its height clipmap (updateGiAccel uploaded it).
+            const GiHeightfield* hf = giHfActive && giHfSRV ? HE::reflectedGround(rw.heightfields) : nullptr;
+            if (hf) cb.ground = HE::giReflGround(*hf, giHfTopLevel, giHfMaxH, giGroundLand, giGroundMaterial);
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (SUCCEEDED(ctx->Map(giReflCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
             { std::memcpy(mapped.pData, &cb, sizeof(cb)); ctx->Unmap(giReflCB.Get(), 0); }
@@ -4610,7 +4657,7 @@ struct D3D11RendererImpl
             // t7 = the landscape table, t8..t11 its weightmaps (the white dummy behind them: every slot a valid SRV).
             ID3D11ShaderResourceView* srvs[12] = { giGBufPosSRV.Get(), giGBufNormSRV.Get(),
                                                    giNodeSRV.Get(), giTriSRV.Get(),
-                                                   giReflInstanceSRV ? giReflInstanceSRV.Get() : giInstanceSRV.Get(),
+                                                   giReflInstanceSRV.Get(),
                                                    atlasIrr, atlasVis,
                                                    giLandSRV.Get(),
                                                    giLandWeightSRV[0] ? giLandWeightSRV[0] : dummyTexture.Get(),
@@ -4622,13 +4669,16 @@ struct D3D11RendererImpl
             ctx->CSSetConstantBuffers(0, 2, cbs);
             ID3D11UnorderedAccessView* uavs[1] = { giReflRawUAV.Get() };
             ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-            ID3D11SamplerState* linSamp = giLinearClamp.Get();
-            ctx->CSSetSamplers(1, 1, &linSamp);
+            ID3D11ShaderResourceView* surfSrvs[3] = { giMatSRV.Get(), giTileSRV.Get(), hf ? giHfSRV.Get() : nullptr };   // t20 materials, t21 their tiles, t22 the ground's heights
+            ctx->CSSetShaderResources(20, 3, surfSrvs);
+            ID3D11SamplerState* samps[2] = { giLinearClamp.Get(), giLinearWrap.Get() };
+            ctx->CSSetSamplers(1, 2, samps);
             ctx->Dispatch(static_cast<UINT>((giReflW + 7) / 8), static_cast<UINT>((giReflH + 7) / 8), 1);
             ID3D11UnorderedAccessView* nullUavs[1] = {};
             ctx->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
             ID3D11ShaderResourceView* nullSrvs[12] = {};
             ctx->CSSetShaderResources(0, 12, nullSrvs);
+            ctx->CSSetShaderResources(20, 3, nullSrvs);
             ctx->CSSetShader(nullptr, nullptr, 0);
         }
 
@@ -6857,6 +6907,7 @@ struct D3D11RendererImpl
             graphTexCache.erase(key + "#arr"); // its texture-array upload
             uiTexCache.erase(key);
         }
+        for (const HE::UUID& id : pendingTexInval) giSurfaces.invalidateTexture(id);
         pendingTexInval.clear();
         meshStreamCounters().meshInvalidations.fetch_add(
             static_cast<uint32_t>(pendingMeshInval.size()), std::memory_order_relaxed);
@@ -8254,7 +8305,7 @@ void D3D11Renderer::Shutdown()
     m_impl->giTemporalPS.Reset(); m_impl->giAtrousPS.Reset();
     m_impl->giShadowCB.Reset(); m_impl->giCountCB.Reset(); m_impl->giTemporalCB.Reset();
     m_impl->giAtrousCB.Reset(); m_impl->giProbeCB.Reset();
-    m_impl->giLinearClamp.Reset();
+    m_impl->giLinearClamp.Reset(); m_impl->giLinearWrap.Reset();
     // Volumetric fog (Thema 225 step 8).
     m_impl->destroyFogVolumeTargets();
     m_impl->fogInjectCS.Reset(); m_impl->fogIntegrateCS.Reset(); m_impl->fogApplyPS.Reset();
@@ -10880,7 +10931,9 @@ IRenderer::Capabilities D3D11Renderer::GetCapabilities() const
     // rendering cost. Hidden here (not fixed: that is a D3D11 port change,
     // out of this step's scope) so no quality tier can be mistaken for a fix.
     // Re-enable once a future step removes the per-frame recreate.
-    c.supportsGIReflections = false;
+    // HE_D3D11_GI_REFL=1 turns it on for a witness run, so the kernel it shares with D3D12 can be looked at here too.
+    static const bool s_witness = [] { const char* v = std::getenv("HE_D3D11_GI_REFL"); return v && v[0] == '1'; }();
+    c.supportsGIReflections = s_witness && m_impl && m_impl->giSupported;
     // Forward SSR reads radiance out of the post chain's HDR scene target, so
     // it is there exactly when the chain is (docs/ssr-cross-backend-plan.md C6,
     // closed by the swapchain post chain): editor viewport and packaged game

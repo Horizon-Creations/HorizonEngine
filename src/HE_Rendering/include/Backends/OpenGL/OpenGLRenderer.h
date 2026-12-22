@@ -16,6 +16,7 @@
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/GiBvh.h>
 #include <HorizonRendering/GiBlasStore.h>
+#include <HorizonRendering/GiSurfaceTable.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
 #include <Types/UUID.h>
@@ -1384,17 +1385,24 @@ private:
 	using GIBlasRange = HE::GiBlasRange;
 	// Matches the std430 GiInst block the kernels declare (kGiTraversalGLSL):
 	// mat4 + two shading rows + BLAS offsets, 112 bytes, 16-byte aligned.
-	// The shading pair is HE::giInstanceSurface's output — the probe kernel uses
-	// only baseColor.rgb, the reflection kernel all four fields.
+	// baseColor is HE::giInstanceSurface's output, what the probe kernel bounces;
+	// the reflection kernel reads the object's tint and its materials instead.
 	struct GIInstanceGpu
 	{
 		glm::mat4 invTransform{1.0f};   // world → object (rays enter BLAS space)
 		glm::vec4 baseColor{1.0f};      // rgb = flat albedo (probe bounce tint), a = metallic
-		glm::vec4 emissive{0.0f};       // rgb = emissive (reflections only), a = roughness
+		glm::vec4 tint{1.0f};           // rgb = the object's own tint (reflections only)
 		// landIndex → m_giLandSSBO: a terrain chunk's hit is coloured from the
-		// PAINT at the hit point, not from this flat baseColor (GiLandscape.h).
-		int32_t   nodeOffset = 0, triOffset = 0, landIndex = -1, pad1 = 0;
+		// PAINT at the hit point, not from its material (GiLandscape.h).
+		// materials = its run in m_giMatSSBO, first | count << 24 (GiSurfaceTable.h).
+		int32_t   nodeOffset = 0, triOffset = 0, landIndex = -1, materials = 0;
 	};
+	// The materials a reflection hit shows (binding 4) and their textures, one array of tiles.
+	HE::GiSurfaceTable m_giSurfaces;
+	unsigned int       m_giMatSSBO = 0, m_giTileTex = 0;
+	uint32_t           m_giTileLayers = 0;
+	int                m_giGroundMaterial = 0;   // the tile landscape's entry, this frame
+	void UpdateGiTiles();
 	// GPU mirror of HE::GiLandscape — must match the kernel's GiLand (std430).
 	struct GILandGpu
 	{

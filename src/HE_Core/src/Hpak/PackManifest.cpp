@@ -17,7 +17,7 @@ namespace
 // notice a change in the CODE that produced the entry; this is how it is told.
 // "Incremental" off in the export dialog (or no --cache for the packer) is the
 // manual escape hatch.
-constexpr uint8_t kPackPipelineVersion = 5; // 3: hpak v3 hash (manifest hashes changed); 4: PSHD carries the G-buffer fragment; 5: the mesh texture bake joins the fingerprint
+constexpr uint8_t kPackPipelineVersion = 6; // 3: hpak v3 hash (manifest hashes changed); 4: PSHD carries the G-buffer fragment; 5: the mesh texture bake joins the fingerprint; 6: MGIT
 
 bool loadPakManifest(const std::filesystem::path& path,
                      uint64_t expectPakTocHash, uint64_t expectSettingsFp,

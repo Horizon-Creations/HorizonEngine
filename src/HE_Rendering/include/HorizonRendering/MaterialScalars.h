@@ -4,7 +4,10 @@
 #include <Types/UUID.h>
 #include <Math/Math.h>
 
+#include <vector>
+
 class ContentManager; // global namespace (HE_Core's ContentManager is not namespaced)
+struct MaterialAsset;
 
 // ─── Per-draw PBR material scalars ────────────────────────────────────────────
 // GL and Metal resolve baseColor/metallic/roughness/opacity per DrawCall from
@@ -29,6 +32,12 @@ namespace HE
 // defaults. A Translucent blend mode forces the sorted alpha-blend pass even at
 // opacity 1 (clamped to 0.998), exactly like GL/Metal: the material's own
 // output alpha then does the actual blending.
+// Metallic and roughness are what the material SHOWS: a graph material's come from its graph
+// (folded constants, a Float parameter's live value; `paramOverride` = the object's own values),
+// not from the asset's plain fields, which it never reads. The reflection pre-pass depends on it:
+// it called every graph mirror half rough. A texture on the pin stays the fold's default, 0.5.
+HE_RENDERING_API void resolveMetallicRoughness(const ::MaterialAsset& mat, const std::vector<float>& paramOverride,
+                                               float& outMetallic, float& outRoughness);
 HE_RENDERING_API bool resolveMaterialScalars(const ContentManager* cm, const HE::UUID& materialId,
                                              glm::vec3& outBaseColor, float& outMetallic,
                                              float& outRoughness, float& outOpacity);

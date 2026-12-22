@@ -34,6 +34,14 @@ HE_API bool decodeBlockLevelToRGBA8(::TextureFormat f, const uint8_t* src, size_
 // truncated payload or an ASTC texture in a build without astcenc.
 HE_API bool decodeBaseLevelToRGBA8(const TextureAsset& in, std::vector<uint8_t>& out);
 
+// Slice `slice` (clamped) of `in` scaled to a size x size RGBA8 tile with its full mip chain
+// (level 0 first, concatenated), for an array that holds many textures of different sizes and
+// formats side by side. The colour bytes are ALWAYS sRGB-encoded, whatever `in.srgb` says, so one
+// sRGB view reads every tile right; alpha stays linear. `size` is a power of two. Averages in
+// linear space from the smallest stored level that is not smaller than the tile. Reads what
+// decodeBaseLevelToRGBA8 reads; false (`out` empty) for anything else or a truncated payload.
+HE_API bool buildTextureTile(const TextureAsset& in, uint32_t slice, uint32_t size, std::vector<uint8_t>& out);
+
 // Decode every slice and level of `in` (2D or array, any decodable format) into an
 // RGBA8 asset with the same size, mips, layers and sRGB flag. id / name / path are
 // copied. False (and `out` untouched) when `in` can't be decoded or its payload is

@@ -280,6 +280,96 @@ bool decodeBaseLevelToRGBA8(const TextureAsset& in, std::vector<uint8_t>& out)
     return false;
 }
 
+bool buildTextureTile(const TextureAsset& in, uint32_t slice, uint32_t size, std::vector<uint8_t>& out)
+{
+    out.clear();
+    if (in.channels != 4 || in.width == 0 || in.height == 0 || size == 0) return false;
+    const uint32_t mips = std::max<uint32_t>(1, in.mipLevels);
+    slice = std::min(slice, std::max<uint32_t>(1, in.layers) - 1);
+    uint32_t level = 0, w = in.width, h = in.height;
+    while (level + 1 < mips && (w >> 1) >= size && (h >> 1) >= size) { ++level; w >>= 1; h >>= 1; }
+    const size_t off   = textureArrayOffset(in.width, in.height, mips, slice, level, in.format);
+    const size_t bytes = textureLevelBytes(in.format, w, h);
+    if (off + bytes > in.data.size()) return false;
+
+    // The level as RGBA8: in place, or decoded (one level only, a whole 2K chain takes far longer).
+    std::vector<uint8_t> scratch;
+    const uint8_t* px = in.data.data() + off;
+    if (in.format != ::TextureFormat::RGBA8)
+    {
+        TextureAsset one;
+        one.width = w; one.height = h; one.channels = 4; one.format = in.format;
+        one.data.assign(px, px + bytes);
+        if (!decodeBaseLevelToRGBA8(one, scratch)) return false;
+        px = scratch.data();
+    }
+
+    struct Tables
+    {
+        float   toLinear[256];
+        uint8_t toSrgb[4097];
+        Tables()
+        {
+            for (int i = 0; i < 256; ++i)
+            {
+                const float c = static_cast<float>(i) / 255.0f;
+                toLinear[i] = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+            }
+            for (int i = 0; i <= 4096; ++i)
+            {
+                const float c = static_cast<float>(i) / 4096.0f;
+                const float s = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+                toSrgb[i] = static_cast<uint8_t>(s * 255.0f + 0.5f);
+            }
+        }
+    };
+    static const Tables tab;
+
+    std::vector<float> lin(static_cast<size_t>(size) * size * 4);
+    for (uint32_t y = 0; y < size; ++y)
+    {
+        const uint32_t y0 = static_cast<uint32_t>(static_cast<uint64_t>(y) * h / size);
+        const uint32_t y1 = std::max(y0 + 1, static_cast<uint32_t>(static_cast<uint64_t>(y + 1) * h / size));
+        for (uint32_t x = 0; x < size; ++x)
+        {
+            const uint32_t x0 = static_cast<uint32_t>(static_cast<uint64_t>(x) * w / size);
+            const uint32_t x1 = std::max(x0 + 1, static_cast<uint32_t>(static_cast<uint64_t>(x + 1) * w / size));
+            float sum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            for (uint32_t sy = y0; sy < y1; ++sy)
+                for (uint32_t sx = x0; sx < x1; ++sx)
+                {
+                    const uint8_t* p = px + (static_cast<size_t>(sy) * w + sx) * 4;
+                    for (int k = 0; k < 3; ++k) sum[k] += in.srgb ? tab.toLinear[p[k]] : static_cast<float>(p[k]) / 255.0f;
+                    sum[3] += static_cast<float>(p[3]) / 255.0f;
+                }
+            const float inv = 1.0f / static_cast<float>((y1 - y0) * (x1 - x0));
+            float* d = lin.data() + (static_cast<size_t>(y) * size + x) * 4;
+            for (int k = 0; k < 4; ++k) d[k] = sum[k] * inv;
+        }
+    }
+    for (uint32_t s = size;; s >>= 1)
+    {
+        const size_t n = static_cast<size_t>(s) * s;
+        for (size_t i = 0; i < n; ++i)
+        {
+            for (int k = 0; k < 3; ++k)
+                out.push_back(tab.toSrgb[static_cast<int>(std::min(lin[i * 4 + k], 1.0f) * 4096.0f + 0.5f)]);
+            out.push_back(static_cast<uint8_t>(std::min(lin[i * 4 + 3], 1.0f) * 255.0f + 0.5f));
+        }
+        if (s == 1) break;
+        const uint32_t half = s >> 1;   // in place: a texel is written after every one it needs was read
+        for (uint32_t y = 0; y < half; ++y)
+            for (uint32_t x = 0; x < half; ++x)
+                for (int k = 0; k < 4; ++k)
+                {
+                    const size_t a = (static_cast<size_t>(y) * 2 * s + x * 2) * 4 + static_cast<size_t>(k);
+                    lin[(static_cast<size_t>(y) * half + x) * 4 + static_cast<size_t>(k)] =
+                        0.25f * (lin[a] + lin[a + 4] + lin[a + static_cast<size_t>(s) * 4] + lin[a + static_cast<size_t>(s) * 4 + 4]);
+                }
+    }
+    return true;
+}
+
 bool decodeTextureToRGBA8(const TextureAsset& in, TextureAsset& out)
 {
     if (!textureFormatCpuDecodable(in.format) || in.channels != 4 || in.width == 0 || in.height == 0)
