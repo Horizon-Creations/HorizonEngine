@@ -3456,7 +3456,7 @@ struct D3D11RendererImpl
         // materials: the object's run in the GI-reflection kernel's material table, first | count << 24
         // (HE::GiSurfaceTable) — a former pad word, so the struct stays 96 bytes (same as D3D12). baseColor: the mean
         // colour a probe ray bounces in giInstancesCpu, the object's tint (and landscape) in giReflInstancesCpu.
-        int32_t   nodeOffset = 0, triOffset = 0, materials = 0, mirrorOnly = 0;
+        int32_t   nodeOffset = 0, triOffset = 0, materials = 0, seen = 0;   // seen = HE::GiSeen
     };
     // Painted / auto landscape for the reflection kernel — HE::GiLandscape (GiLandscape.h); the HLSL's GiLand,
     // 224 bytes (kGiReflCSHLSL, shared with D3D12). Same contract and cap (HE::kGiMaxLandscapes) as the GL and
@@ -3499,7 +3499,7 @@ struct D3D11RendererImpl
     std::vector<HE::AABB>          giBoxesCpu, giShadowBoxesCpu;   // the world boxes of the two lists
     std::vector<HE::AABB>          giReflBoxesCpu;   // of the mirror-only ones; before a tree is built, of all in the reflections' list
     HE::GiInstanceTree             giInstanceTree, giShadowTree, giReflTree;
-    HE::GiMirrorObjects            giMirror;         // plants and figures, in the reflections' list only
+    HE::GiMirrorObjects            giMirror;         // plants (reflections only) and figures
     int                            giReflInstanceCount = 0;
     std::vector<GIInstanceGpu>     giReflInstancesCpu;   // same order; names the object's materials (reflections only)
     // The reflection kernel's materials and textures (GiSurfaceTable.h): t20, and one array of tiles at t21.
@@ -3733,7 +3733,7 @@ struct D3D11RendererImpl
         if (!(giEnabled || giReflEnabled) || !giSupported) return;
 
         giSurfaces.begin(cm);   // may load a texture: before anything points into the assets
-        if (giReflEnabled) giMirror.collect(rw, cm);
+        giMirror.collect(rw, cm, giEnabled, giReflEnabled);
 
         // Before any instance reads an offset: a compaction moves the ranges.
         if (giBlas.compactIfWasteful())
@@ -3802,16 +3802,19 @@ struct D3D11RendererImpl
         giBoxesCpu.clear();
         giShadowBoxesCpu.clear();
         giReflBoxesCpu.clear();
-        // `mirrorOnly`: an object of HE::GiMirrorObjects, for the reflection kernel's list alone.
-        auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
+        // `mirrorOnly`: an object of HE::GiMirrorObjects for the reflection kernel's list alone. Its casting figures are
+        // in every list, the kernels tell them by `seen`.
+        auto addInstance = [&](const RenderObject& obj, HE::GiSeen seen)
         {
+            const bool mirrorOnly = seen > 0;
+            if (mirrorOnly && !giReflEnabled) return;
             // A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
             if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj)))) return;
             // Default-cube fallback — entities without a resolvable mesh RENDER
             // as the default cube, so they must occlude as one too.
             HE::UUID    effectiveId = obj.meshAssetId;
             GIBlasRange range       = resolveRange(effectiveId);
-            if (!range.valid && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
+            if (!range.valid && seen == HE::kGiSeenAll) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
             if (!range.valid) return;
             GIInstanceGpu inst;
             inst.invTransform = glm::inverse(obj.transform);
@@ -3820,7 +3823,7 @@ struct D3D11RendererImpl
             inst.nodeOffset  = range.nodeOffset;
             inst.triOffset    = range.triOffset;
             const HE::AABB box = HE::giInstanceBox(giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
-            inst.mirrorOnly = !mirrorOnly ? 0 : obj.isCluster() ? 2 : 1;   // 2 = foliage
+            inst.seen = seen;
             if (mirrorOnly) giReflBoxesCpu.push_back(box);
             else
             {
@@ -3846,8 +3849,9 @@ struct D3D11RendererImpl
                             static_cast<unsigned long long>(obj.materialAssetId.lo),
                             inst.baseColor.r, inst.baseColor.g, inst.baseColor.b);
         };
-        for (const RenderObject& obj : rw.objects) addInstance(obj, false);
-        if (giReflEnabled) for (const RenderObject& obj : giMirror.objects()) addInstance(obj, true);
+        for (const RenderObject& obj : rw.objects) addInstance(obj, HE::kGiSeenAll);
+        for (const RenderObject& obj : giMirror.figures().objects) addInstance(obj, HE::giSeenOf(obj));
+        for (const RenderObject& obj : giMirror.plants()) addInstance(obj, HE::giSeenOf(obj));
         giInstanceCount     = static_cast<int>(giInstancesCpu.size());
         giReflInstanceCount = static_cast<int>(giReflInstancesCpu.size());
         meshStreamCounters().giInstances.store(static_cast<uint32_t>(giInstanceCount), std::memory_order_relaxed);
@@ -9323,7 +9327,12 @@ void D3D11Renderer::DrawScene(int width, int height)
             ComPtr<ID3D11DepthStencilView> savedDSV;
             ctx->OMGetRenderTargets(1, savedRTV.GetAddressOf(), savedDSV.GetAddressOf());
 
-            giShadowSRV = p.runGiShadow(ctx, opaqueDCs_, viewProjClean,
+            // The figures stand in the prepass too (GiMirrorObjects.h).
+            CommandBuffer figures;
+            p.giMirror.recordFigures(figures);
+            std::vector<const DrawCall*> giPrepassDCs = opaqueDCs_;
+            for (const DrawCall& dc : figures.drawCalls()) giPrepassDCs.push_back(&dc);
+            giShadowSRV = p.runGiShadow(ctx, giPrepassDCs, viewProjClean,
                 std::max(1, width / 2), std::max(1, height / 2), p.m_renderWorld,
                 [&](HE::UUID id) -> const GpuMesh* { return p.resolveMesh(id, m_contentManager); },
                 p.cube, p.inputLayout.Get(), p.depthState.Get(), p.rasterState.Get(),

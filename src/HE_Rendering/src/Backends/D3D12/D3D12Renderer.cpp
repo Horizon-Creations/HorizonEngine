@@ -9233,12 +9233,12 @@ float2 main(In i) : SV_Target
         glm::mat4 invTransform;
         glm::vec4 baseColor;
         // materials = the object's run in the GI-reflection kernel's material table,
-        // first | count << 24 (HE::GiSurfaceTable). It and `mirrorOnly` are the former
+        // first | count << 24 (HE::GiSurfaceTable). It and `seen` are the former
         // pad words, so the struct stays 96 bytes and the shadow/probe kernels and
         // the DXR blobs (which declare the same GiInst) keep reading it unchanged.
         // baseColor: the mean colour a probe ray bounces in giInstancesCpu, the
         // object's tint (and landscape) in giReflInstancesCpu.
-        int32_t   nodeOffset = 0, triOffset = 0, materials = 0, mirrorOnly = 0;
+        int32_t   nodeOffset = 0, triOffset = 0, materials = 0, seen = 0;   // seen = HE::GiSeen
     };
     static_assert(sizeof(GIInstanceGpu) == 96, "HLSL GiInst is 96 bytes (invTransform + baseColor + offsets)");
     // Painted / auto landscape for the reflection kernel — HE::GiLandscape (GiLandscape.h); the HLSL's GiLand,
@@ -9402,7 +9402,7 @@ float2 main(In i) : SV_Target
     std::vector<HE::AABB>          giBoxesCpu;       // their world boxes
     std::vector<HE::AABB>          giReflBoxesCpu;   // of the mirror-only ones; before a tree is built, of all in the reflections' list
     HE::GiInstanceTree             giInstanceTree, giReflTree;
-    HE::GiMirrorObjects            giMirror;         // plants and figures, in the reflections' list only
+    HE::GiMirrorObjects            giMirror;         // plants (reflections only) and figures
     int  giInstanceCount = 0, giReflInstanceCount = 0;
     bool giReflTreeOk = false;                       // the reflections' list has a tree behind it (the software kernel needs it)
     ComPtr<ID3D12Resource> giNodeSB, giTriSB;
@@ -9475,9 +9475,16 @@ float2 main(In i) : SV_Target
     // One-shot BLAS builds need their own allocator/list — the frame list is
     // mid-recording when a new mesh first shows up (Vulkan uses a one-time
     // command buffer + QueueWaitIdle for the same reason; builds are rare).
+    std::vector<ComPtr<ID3D12Resource>> giBuildInputs;        // of the builds recorded but not submitted yet
+    UINT64                              giBuildBytes = 0;
+    bool                                giBuildOpen  = false; // giBuildCmdList is recording
     ComPtr<ID3D12CommandAllocator>      giBuildAllocator;
     ComPtr<ID3D12GraphicsCommandList4>  giBuildCmdList;
-    struct GiHwBlas { ComPtr<ID3D12Resource> as; bool valid = false; };
+    // A BLAS shares its buffer with its neighbours (`as` keeps it alive): a figure alone has hundreds of small ones, and
+    // a committed resource for each of them, its input and its scratch cost more time than the builds.
+    struct GiHwBlas { ComPtr<ID3D12Resource> as; D3D12_GPU_VIRTUAL_ADDRESS address = 0; bool valid = false; };
+    struct GiChunk { ComPtr<ID3D12Resource> res; UINT64 size = 0, used = 0; void* mapped = nullptr; };
+    GiChunk giBlasChunk, giBuildGeo, giBuildScratch;   // the last two live until the builds are flushed
     std::unordered_map<HE::UUID, GiHwBlas> giHwBlasCache;
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> giHwInstancesCpu;
     bool giHwInstOk = false;       // this frame slot's TLAS instance upload succeeded
@@ -9703,7 +9710,7 @@ float2 main(In i) : SV_Target
         if (!(giEnabled || giReflEnabled) || !giSupported) return;
 
         giSurfaces.begin(cm);   // may load a texture: before anything points into the assets
-        if (giReflEnabled) giMirror.collect(rw, cm);
+        giMirror.collect(rw, cm, giEnabled, giReflEnabled);
 
         // Before any instance reads an offset: a compaction moves the ranges.
         if (giBlas.compactIfWasteful())
@@ -9768,16 +9775,19 @@ float2 main(In i) : SV_Target
 #endif
         const HE::GiCasterFilter casterFilter = HE::GiCasterFilter::For(rw, giReflEnabled);   // GiCasterRange.h
         giReflBoxesCpu.clear();
-        // `mirrorOnly`: an object of HE::GiMirrorObjects, for the reflection kernel's list alone.
-        auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
+        // `mirrorOnly`: an object of HE::GiMirrorObjects for the reflection kernel's list alone. Its casting figures are
+        // in both lists, the kernels tell them by `seen` and by the instance mask.
+        auto addInstance = [&](const RenderObject& obj, HE::GiSeen seen)
         {
+            const bool mirrorOnly = seen > 0;
+            if (mirrorOnly && !giReflEnabled) return;
             // A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
             if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj))) return;
             // Default-cube fallback — entities without a resolvable mesh RENDER
             // as the default cube, so they must occlude as one too.
             HE::UUID    effectiveId = obj.meshAssetId;
             GIBlasRange range       = resolveRange(effectiveId);
-            if (!range.valid && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
+            if (!range.valid && seen == HE::kGiSeenAll) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
             if (!range.valid) return;
             GIInstanceGpu inst;
             inst.invTransform = glm::inverse(obj.transform);
@@ -9785,7 +9795,7 @@ float2 main(In i) : SV_Target
             inst.baseColor    = glm::vec4(giSurfaces.meanAlbedo(obj, inst.materials), 1.0f);   // what a probe ray bounces
             inst.nodeOffset   = range.nodeOffset;
             inst.triOffset    = range.triOffset;
-            inst.mirrorOnly   = !mirrorOnly ? 0 : obj.isCluster() ? 2 : 1;   // 2 = foliage
+            inst.seen         = seen;
             const HE::AABB box = HE::giInstanceBox(giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
             if (mirrorOnly) giReflBoxesCpu.push_back(box);
             else { giInstancesCpu.push_back(inst); giBoxesCpu.push_back(box); }
@@ -9808,7 +9818,7 @@ float2 main(In i) : SV_Target
                 const GiHwBlas& hb = resolveHwBlas(effectiveId, range);
                 if (!hb.valid)
                 {
-                    if (mirrorOnly) return;
+                    if (seen != HE::kGiSeenAll) return;
                     hwAll = false; // incomplete TLAS would misalign InstanceID ↔ giInsts
                     giHwInstancesCpu.clear();
                 }
@@ -9821,7 +9831,7 @@ float2 main(In i) : SV_Target
                         for (int c = 0; c < 4; ++c)
                             di.Transform[r][c] = m[c][r];
                     di.InstanceID   = static_cast<UINT>((mirrorOnly ? giReflInstancesCpu : giInstancesCpu).size() - 1);
-                    di.InstanceMask = mirrorOnly ? HE::kGiMaskMirror : HE::kGiMaskScene;
+                    di.InstanceMask = HE::giInstanceMask(seen);
                     di.InstanceContributionToHitGroupIndex = 0;
                     // Opaque, unless a material has holes: then the kernels are
                     // asked for each of its triangles. No facing cull (the SW
@@ -9829,14 +9839,18 @@ float2 main(In i) : SV_Target
                     di.Flags = (inst.materials < 0 ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE
                                                    : D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE) |
                                D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
-                    di.AccelerationStructure = hb.as->GetGPUVirtualAddress();
+                    di.AccelerationStructure = hb.address;
                     giHwInstancesCpu.push_back(di);
                 }
             }
 #endif
         };
-        for (const RenderObject& obj : rw.objects) addInstance(obj, false);
-        if (giReflEnabled) for (const RenderObject& obj : giMirror.objects()) addInstance(obj, true);
+        for (const RenderObject& obj : rw.objects) addInstance(obj, HE::kGiSeenAll);
+        for (const RenderObject& obj : giMirror.figures().objects) addInstance(obj, HE::giSeenOf(obj));
+        for (const RenderObject& obj : giMirror.plants()) addInstance(obj, HE::giSeenOf(obj));
+#if HE_D3D12_DXR
+        flushGiHwBuilds();
+#endif
         giInstanceCount     = static_cast<int>(giInstancesCpu.size());
         giReflInstanceCount = static_cast<int>(giReflInstancesCpu.size());
         meshStreamCounters().giInstances.store(static_cast<uint32_t>(giInstanceCount), std::memory_order_relaxed);
@@ -11758,12 +11772,31 @@ float2 main(In i) : SV_Target
         else HE_LOG_INFO(RHI, "%s", "D3D12Renderer: HE_GI_REFL_HW=0 - GI reflections stay on the software kernel");
     }
 
+    // `bytes` of the chunk, in a new buffer from create(bytes, &mapped) when it is full. The full one lives on in
+    // giBuildInputs until the flush, and in the BLASes that lie in it. 256 = the alignment of a BLAS and of its scratch.
+    template <class Create>
+    bool giChunkTake(GiChunk& c, UINT64 bytes, UINT64& offset, Create&& create)
+    {
+        offset = (c.used + 255) & ~UINT64(255);
+        if (!c.res || offset + bytes > c.size)
+        {
+            if (c.res) giBuildInputs.push_back(std::move(c.res));
+            c      = {};
+            c.size = std::max<UINT64>(bytes, UINT64(4) << 20);
+            c.res  = create(c.size, &c.mapped);
+            offset = 0;
+            if (!c.res) { c = {}; return false; }
+        }
+        c.used = offset + bytes;
+        return true;
+    }
+
     // One-shot BLAS build for a mesh, cached by asset id (parallel to the SW
     // giBlas store). Geometry source is the same data BuildGIBvh consumes:
     // cooked interleaved 8-float (position at offset 0 → 32-B stride feeds
     // VertexBuffer.StrideInBytes directly, no repack) or loose tight 3-float
-    // positions. Builds on the dedicated one-shot list + full GPU sync — rare
-    // (once per distinct mesh), mirroring Vulkan's QueueWaitIdle approach.
+    // positions. Builds on the dedicated one-shot list + one full GPU sync for all
+    // of a frame's (flushGiHwBuilds) — rare, once per distinct mesh.
     GiHwBlas buildGiHwBlas(ContentManager* cm, const HE::UUID& /*meshId*/, const GIBlasRange& range)
     {
         HE_PROFILE_SCOPE_N("D3D12::GiBuildHwBlas");
@@ -11782,19 +11815,19 @@ float2 main(In i) : SV_Target
 
         // Build-input buffer: the vertices only, upload heap (GENERIC_READ covers NON_PIXEL_SHADER_RESOURCE, valid AS input).
         const UINT64 vBytes = vstride * vcount;
-        void* mapped = nullptr;
-        ComPtr<ID3D12Resource> geo = createUploadBuffer(vBytes, &mapped);
-        if (!geo || !mapped)
+        UINT64 geoAt = 0;
+        if (!giChunkTake(giBuildGeo, vBytes, geoAt, [&](UINT64 bytes, void** mapped) { return createUploadBuffer(bytes, mapped); })
+            || !giBuildGeo.mapped)
         {
             HE_LOG_WARN(RHI, "%s", "D3D12Renderer: DXR BLAS input buffer failed");
             return out;
         }
-        std::memcpy(mapped, vdata, static_cast<size_t>(vBytes));
+        std::memcpy(static_cast<uint8_t*>(giBuildGeo.mapped) + geoAt, vdata, static_cast<size_t>(vBytes));
 
         D3D12_RAYTRACING_GEOMETRY_DESC gd{};
         gd.Type  = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
         gd.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE; // SW kernels have no any-hit shading
-        gd.Triangles.VertexBuffer.StartAddress  = geo->GetGPUVirtualAddress();
+        gd.Triangles.VertexBuffer.StartAddress  = giBuildGeo.res->GetGPUVirtualAddress() + geoAt;
         gd.Triangles.VertexBuffer.StrideInBytes = vstride;
         gd.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
         gd.Triangles.VertexCount  = vcount;
@@ -11812,46 +11845,66 @@ float2 main(In i) : SV_Target
         giDevice5->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &pre);
         if (pre.ResultDataMaxSizeInBytes == 0) return out;
 
-        out.as = createGiHwBuffer(pre.ResultDataMaxSizeInBytes,
-                                  D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-        ComPtr<ID3D12Resource> scratch =
-            createGiHwBuffer(pre.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        if (!out.as || !scratch)
+        UINT64 asAt = 0, scratchAt = 0;
+        if (!giChunkTake(giBlasChunk, pre.ResultDataMaxSizeInBytes, asAt, [&](UINT64 bytes, void**)
+                         { return createGiHwBuffer(bytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE); })
+            || !giChunkTake(giBuildScratch, pre.ScratchDataSizeInBytes, scratchAt, [&](UINT64 bytes, void**)
+                            { return createGiHwBuffer(bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); }))
         {
             HE_LOG_WARN(RHI, "%s",
                         "D3D12Renderer: DXR BLAS buffer creation failed — SW GI kernels for affected frames");
-            out.as.Reset();
             return out;
         }
+        out.as      = giBlasChunk.res;
+        out.address = giBlasChunk.res->GetGPUVirtualAddress() + asAt;
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bd{};
         bd.Inputs = inputs;
-        bd.DestAccelerationStructureData    = out.as->GetGPUVirtualAddress();
-        bd.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress();
+        bd.DestAccelerationStructureData    = out.address;
+        bd.ScratchAccelerationStructureData = giBuildScratch.res->GetGPUVirtualAddress() + scratchAt;
 
-        // Record + submit on the dedicated one-shot list. Executing a second
-        // list while the frame list is still RECORDING is fine (it isn't
-        // submitted yet) — and this build lands on the queue BEFORE the frame,
-        // so the frame's TLAS build sees a completed BLAS.
-        waitForAllFrames(); // the build allocator must not be in flight
-        if (FAILED(giBuildAllocator->Reset()) ||
-            FAILED(giBuildCmdList->Reset(giBuildAllocator.Get(), nullptr)))
+        // Record on the dedicated one-shot list, submitted by flushGiHwBuilds()
+        // once this frame's instances are gathered: a figure brings hundreds of
+        // pieces, and a GPU sync for each of them froze the frame for seconds.
+        if (!giBuildOpen)
         {
-            out.as.Reset();
-            return out;
+            waitForAllFrames(); // the build allocator must not be in flight
+            if (FAILED(giBuildAllocator->Reset()) ||
+                FAILED(giBuildCmdList->Reset(giBuildAllocator.Get(), nullptr)))
+            {
+                out.as.Reset();
+                return out;
+            }
+            giBuildOpen = true;
         }
+        // No barrier between the builds: each has its own part of the buffers.
         giBuildCmdList->BuildRaytracingAccelerationStructure(&bd, 0, nullptr);
+        giBuildBytes += vBytes + pre.ScratchDataSizeInBytes;
+        if (giBuildBytes > (UINT64(256) << 20)) flushGiHwBuilds();   // a big scene's inputs do not pile up
+
+        out.valid = true;
+        return out;
+    }
+
+    // Submits the BLAS builds recorded so far. Executing a second list while the
+    // frame list is still RECORDING is fine (it isn't submitted yet) — and these
+    // builds land on the queue BEFORE the frame, so the frame's TLAS build sees
+    // completed BLASes.
+    void flushGiHwBuilds()
+    {
+        if (!giBuildOpen) return;
+        HE_PROFILE_SCOPE_N("D3D12::GiFlushHwBuilds");
         D3D12_RESOURCE_BARRIER uav{};
-        uav.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        uav.UAV.pResource = out.as.Get();
+        uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;   // all of them, before the TLAS reads them
         giBuildCmdList->ResourceBarrier(1, &uav);
         giBuildCmdList->Close();
         ID3D12CommandList* lists[] = { giBuildCmdList.Get() };
         cmdQueue->ExecuteCommandLists(1, lists);
-        waitForAllFrames(); // scratch + geo (locals) may be released after this
-
-        out.valid = true;
-        return out;
+        waitForAllFrames(); // the inputs may be released after this
+        giBuildInputs.clear();
+        giBuildGeo = giBuildScratch = GiChunk{};
+        giBuildBytes = 0;
+        giBuildOpen  = false;
     }
 
     // Records this frame's TLAS build on the frame command list (ring slot per
@@ -14251,6 +14304,7 @@ void D3D12Renderer::Shutdown()
 #if HE_D3D12_DXR
     // DXR resources (per-mesh BLAS cache, per-frame TLAS ring, HW PSOs).
     m_impl->giHwBlasCache.clear();
+    m_impl->giBlasChunk = {};
     m_impl->giHwInstancesCpu.clear();
     m_impl->giHwInstOk = false;
     for (UINT i = 0; i < k_frameCount; ++i)
@@ -15255,6 +15309,10 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             giPrepassDCs.reserve(opaqueDCs.size() + transparentDCs.size());
             giPrepassDCs.insert(giPrepassDCs.end(), opaqueDCs.begin(), opaqueDCs.end());
             giPrepassDCs.insert(giPrepassDCs.end(), transparentDCs.begin(), transparentDCs.end());
+            // The figures stand in the prepass too (GiMirrorObjects.h).
+            CommandBuffer figures;
+            p.giMirror.recordFigures(figures);
+            for (const DrawCall& dc : figures.drawCalls()) giPrepassDCs.push_back(&dc);
             const bool maskOk = p.runGiShadow(cl, p.frameIndex, giPrepassDCs, viewProjClean,
                                               std::max(1, width / 2), std::max(1, height / 2),
                                               p.m_renderWorld, m_contentManager,

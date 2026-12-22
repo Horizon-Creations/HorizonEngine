@@ -28,6 +28,7 @@ layout(set = 0, binding = GI_BIND_HF) uniform sampler2D uHf;
 // The ray being traced, for the hole test (giHoleAt), and what a pixel covers along it: x per metre, y at its start.
 vec3 gRayO = vec3(0.0), gRayD = vec3(0.0);
 vec2 gPixel = vec2(0.0);
+bool gFigures = true;   // do rays meet the casting figures (HE::GiSeen)? The probes' do not
 
 // Where on its mesh a hit lies: the material (index into giMats), the triangle's packed UV at the hit and the
 // UV area one square metre covers (for the mip). HE::packGiTriangleAttributes wrote the .w lanes; an instance's
@@ -80,7 +81,7 @@ bool giHoleAt(int inst, int tri, float t)
 
 #ifdef GI_HW_RT
 #ifndef GI_CLOSEST_MASK
-#define GI_CLOSEST_MASK 0x01   // what a closest-hit ray sees; 0x02 = in mirrors only (HE::GiMirrorObjects), gi_refl.comp asks for both
+#define GI_CLOSEST_MASK 0x01   // what a closest-hit ray sees (HE::giInstanceMask), gi_refl.comp asks for all
 #endif
 layout(set = 0, binding = GI_BIND_TLAS) uniform accelerationStructureEXT uTlas; // this frame's TLAS (instance custom index = giInsts index)
 
@@ -117,7 +118,7 @@ bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
 {
     gRayO = o; gRayD = d;
     rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, uTlas, gl_RayFlagsTerminateOnFirstHitEXT, 0x01, o, tMin, d, tMax);
+    rayQueryInitializeEXT(rq, uTlas, gl_RayFlagsTerminateOnFirstHitEXT, gFigures ? 0x05 : 0x01, o, tMin, d, tMax);
     GI_PROCEED(rq)
     return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
@@ -229,7 +230,7 @@ bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
             continue;
         }
         i = ~i;
-        if (giInsts[i].offsets.w != 0) continue;   // seen in mirrors only, shades nothing (HE::GiMirrorObjects)
+        if (giInsts[i].offsets.w > 0 || (giInsts[i].offsets.w < 0 && !gFigures)) continue;   // HE::GiSeen: in mirrors only, or a figure
         vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
         vec3 dL = mat3(giInsts[i].invTransform) * d;
         float t; int tri;
@@ -261,6 +262,7 @@ int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut,
             continue;
         }
         i = ~i;
+        if (giInsts[i].offsets.w < 0 && !gFigures) continue;
         vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
         vec3 dL = mat3(giInsts[i].invTransform) * d;
         float t; int tri;

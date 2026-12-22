@@ -1521,7 +1521,7 @@ private:
 	struct GiInstMatGpu { int32_t run = 1 << 24; float tint[3] = { 1.0f, 1.0f, 1.0f }; };
 	HE::GiSurfaceTable        m_giSurfaces;
 	HE::GiInstanceTree        m_giInstanceTree;   // behind m_giSwInstanceBuf's instances
-	HE::GiMirrorObjects       m_giMirror;         // plants and figures: only reflection rays see them (hardware path only)
+	HE::GiMirrorObjects       m_giMirror;         // plants (reflections, hardware path only) and figures (the software path has the casting ones)
 	std::vector<GiInstMatGpu> m_giInstMats;
 	void*                     m_giTileTex    = nullptr; // id<MTLTexture> (retained)
 	uint32_t                  m_giTileLayers = 0;
@@ -1538,7 +1538,7 @@ private:
 		glm::vec4 emissive{0.0f}; // rgb — reflected emissive surfaces keep their glow
 		// landIndex → m_giLandBuf: a terrain chunk's hit is coloured from the
 		// PAINT at the hit point, not from this flat baseColor (GiLandscape.h).
-		int32_t   nodeOffset = 0, triOffset = 0, landIndex = -1, pad1 = 0;
+		int32_t   nodeOffset = 0, triOffset = 0, landIndex = -1, seen = 0;   // seen = HE::GiSeen
 	};
 	// GPU mirror of HE::GiLandscape — must match kGIReflMSL/kGISWMSL's GILand.
 	struct GILandGpu

@@ -2,6 +2,7 @@
 
 #include <ContentManager/Assets.h>
 #include <ContentManager/ContentManager.h>
+#include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/GiMirrorObjects.h>
 #include <HorizonRendering/RenderWorld.h>
 
@@ -70,18 +71,22 @@ TEST_CASE("Mirror-only plants: unshadowed ones and foliage clusters, not particl
 
 	ContentManager cm;
 	HE::GiMirrorObjects mirror;
-	mirror.collect(rw, &cm);
-	REQUIRE(mirror.objects().size() == 3);
+	mirror.collect(rw, &cm, false, true);
+	REQUIRE(mirror.plants().size() == 3);
 	std::vector<float> x;
-	for (const RenderObject& o : mirror.objects()) { x.push_back(o.transform[3].x); CHECK(o.isCluster() == (x.back() > 5.0f)); }
+	for (const RenderObject& o : mirror.plants()) { x.push_back(o.transform[3].x); CHECK(o.isCluster() == (x.back() > 5.0f)); }
 	std::sort(x.begin(), x.end());
 	CHECK(x == std::vector<float>{ 2.0f, 10.0f, 20.0f });
 
 	// The camera moves on: chosen anew at once.
 	rw.camera.position = glm::vec3(495.0f, 0.0f, 0.0f);
-	mirror.collect(rw, &cm);
-	REQUIRE(mirror.objects().size() == 1);
-	CHECK(mirror.objects()[0].transform[3].x == 500.0f);
+	mirror.collect(rw, &cm, false, true);
+	REQUIRE(mirror.plants().size() == 1);
+	CHECK(mirror.plants()[0].transform[3].x == 500.0f);
+
+	// Without reflections nobody asks for plants.
+	mirror.collect(rw, &cm, true, false);
+	CHECK(mirror.plants().empty());
 }
 
 TEST_CASE("Mirror-only plants are capped, the nearest stay")
@@ -100,12 +105,12 @@ TEST_CASE("Mirror-only plants are capped, the nearest stay")
 	rw.objects.push_back(cluster);
 	ContentManager cm;
 	HE::GiMirrorObjects mirror;
-	mirror.collect(rw, &cm);
-	REQUIRE(mirror.objects().size() == HE::GiMirrorObjects::kMaxPlants);
-	for (const RenderObject& o : mirror.objects()) CHECK(o.transform[3].x < 25.0f);
+	mirror.collect(rw, &cm, false, true);
+	REQUIRE(mirror.plants().size() == HE::GiMirrorObjects::kMaxPlants);
+	for (const RenderObject& o : mirror.plants()) CHECK(o.transform[3].x < 25.0f);
 }
 
-TEST_CASE("A figure is cut into one rigid piece per bone, placed by its bone")
+TEST_CASE("A figure is cut into rigid pieces of equal weights, placed by their bones")
 {
 	ContentManager cm;
 	const HE::UUID mesh = cm.registerSkeletalMesh(twoBones());
@@ -118,9 +123,9 @@ TEST_CASE("A figure is cut into one rigid piece per bone, placed by its bone")
 	rw.skinnedObjects.push_back(s);
 
 	HE::GiMirrorObjects mirror;
-	mirror.collect(rw, &cm);
-	REQUIRE(mirror.objects().size() == 2);
-	const RenderObject a = mirror.objects()[0], b = mirror.objects()[1];
+	mirror.collect(rw, &cm, false, true);
+	REQUIRE(mirror.figures().objects.size() == 2);
+	const RenderObject a = mirror.figures().objects[0], b = mirror.figures().objects[1];
 	CHECK(a.transform[3].y == 0.0f);
 	CHECK(b.transform[3].y == 7.0f);
 	CHECK(b.transform[3].x == 5.0f);
@@ -134,12 +139,66 @@ TEST_CASE("A figure is cut into one rigid piece per bone, placed by its bone")
 	CHECK(pb->indices.size() == 9);
 
 	// The pieces are made once.
-	mirror.collect(rw, &cm);
-	REQUIRE(mirror.objects().size() == 2);
-	CHECK(mirror.objects()[0].meshAssetId == a.meshAssetId);
+	mirror.collect(rw, &cm, false, true);
+	REQUIRE(mirror.figures().objects.size() == 2);
+	CHECK(mirror.figures().objects[0].meshAssetId == a.meshAssetId);
 
-	// Too few matrices (an animation that is not there yet) = that piece is left out.
+	// With GI a piece near the camera blends its bones in quarters (0.8 / 0.2 = three and one), as the skinned surface
+	// bends; farther away the strongest counts. In the order of bones and weights: (0: 1, 1: 3) before (0: 3, 1: 1).
+	mirror.collect(rw, &cm, true, false);
+	REQUIRE(mirror.figures().objects.size() == 2);
+	CHECK(mirror.figures().objects[0].transform[3].y == doctest::Approx(5.25f));
+	CHECK(mirror.figures().objects[1].transform[3].y == doctest::Approx(1.75f));
+	rw.camera.position = glm::vec3(50.0f, 0.0f, 0.0f);
+	mirror.collect(rw, &cm, true, false);
+	REQUIRE(mirror.figures().objects.size() == 2);
+	CHECK(mirror.figures().objects[1].transform[3].y == 7.0f);
+	rw.camera.position = glm::vec3(0.0f);
+
+	// Too few matrices (no animator) = that bone rests, as in the skinned draws.
 	rw.skinnedObjects[0].boneMatrices.resize(1);
-	mirror.collect(rw, &cm);
-	CHECK(mirror.objects().size() == 1);
+	mirror.collect(rw, &cm, false, true);
+	REQUIRE(mirror.figures().objects.size() == 2);
+	CHECK(mirror.figures().objects[1].transform == s.transform);
+}
+
+TEST_CASE("A casting figure stops shadow rays with GI on, and every figure stands in the pre-pass")
+{
+	ContentManager cm;
+	SkinnedRenderObject s;
+	s.meshAssetId  = cm.registerSkeletalMesh(twoBones());
+	s.boneMatrices = { glm::mat4(1.0f), glm::mat4(1.0f) };
+	RenderWorld rw;
+	rw.camera.position = glm::vec3(0.0f);
+	for (int i = 0; i < 3; ++i)
+	{
+		s.transform   = glm::translate(glm::mat4(1.0f), { static_cast<float>(i), 0, 0 });
+		s.castsShadow = i != 0;
+		rw.skinnedObjects.push_back(s);
+	}
+	HE::GiMirrorObjects mirror;
+	mirror.collect(rw, &cm, true, true);
+	REQUIRE(mirror.figures().objects.size() == 6);
+	// The casting ones first: a backend numbers its shadow and its reflection list alike up to there.
+	for (size_t i = 0; i < 6; ++i)
+		CHECK(HE::giSeenOf(mirror.figures().objects[i]) == (i < 4 ? HE::kGiSeenFigure : HE::kGiSeenMirror));
+	CommandBuffer cmds;
+	mirror.recordFigures(cmds);
+	REQUIRE(cmds.drawCalls().size() == 2);   // one draw per piece, the three figures as its instances
+	CHECK(cmds.drawCalls()[0].instanceTotal() == 3);
+
+	// Reflections alone: seen in mirrors only, no pre-pass.
+	mirror.collect(rw, &cm, false, true);
+	REQUIRE(mirror.figures().objects.size() == 6);
+	for (const RenderObject& o : mirror.figures().objects) CHECK(HE::giSeenOf(o) == HE::kGiSeenMirror);
+	CommandBuffer none;
+	mirror.recordFigures(none);
+	CHECK(none.drawCalls().empty());
+
+	// The masks the hardware kernels ask with: 0x01 the probes, 0x05 a shadow ray.
+	CHECK(HE::giInstanceMask(HE::kGiSeenAll) == 0x01u);
+	CHECK((HE::giInstanceMask(HE::kGiSeenFigure) & 0x01u) == 0u);
+	CHECK((HE::giInstanceMask(HE::kGiSeenFigure) & 0x05u) != 0u);
+	CHECK((HE::giInstanceMask(HE::kGiSeenMirror) & 0x05u) == 0u);
+	CHECK((HE::giInstanceMask(HE::kGiSeenMirrorFoliage) & 0x05u) == 0u);
 }

@@ -946,6 +946,7 @@ SamplerState            uWrapSamp : register(s2); // trilinear + wrap
 // The ray being traced, for the hole test (giHoleAt), and what a pixel covers along it: x per metre, y at its start.
 static float3 gRayO, gRayD;
 static float2 gPixel = float2(0.0, 0.0);
+static bool gFigures = true;   // do rays meet the casting figures (HE::GiSeen)? The probes' do not
 
 // Where on its mesh a hit lies: the material (index into giMats), the triangle's packed UV at the hit and the
 // UV area one square metre covers (for the mip). HE::packGiTriangleAttributes wrote the .w lanes; an instance's
@@ -1104,7 +1105,7 @@ bool giSceneAnyHit(float3 o, float3 d, float tMin, float tMax)
             continue;
         }
         i = ~i;
-        if (giInsts[i].offsets.w != 0) continue;   // seen in mirrors only, shades nothing (HE::GiMirrorObjects)
+        if (giInsts[i].offsets.w > 0 || (giInsts[i].offsets.w < 0 && !gFigures)) continue;   // HE::GiSeen: in mirrors only, or a figure
         float3 oL = mul(giInsts[i].invTransform, float4(o, 1.0)).xyz;
         float3 dL = mul((float3x3)giInsts[i].invTransform, d);
         float t; int tri;
@@ -1136,6 +1137,7 @@ int giSceneClosestHitTri(float3 o, float3 d, float tMin, float tMax, out float t
             continue;
         }
         i = ~i;
+        if (giInsts[i].offsets.w < 0 && !gFigures) continue;
         float3 oL = mul(giInsts[i].invTransform, float4(o, 1.0)).xyz;
         float3 dL = mul((float3x3)giInsts[i].invTransform, d);
         float t; int tri;
@@ -1607,6 +1609,7 @@ float3 giSampleFieldIrradiance(float3 pos, float3 n)
 [numthreads(8, 8, 1)]
 void GiProbeCS(uint3 gtid : SV_GroupThreadID, uint3 groupId : SV_GroupID)
 {
+    gFigures = false;
     int2 texel    = int2(gtid.xy);
     int  batchIdx = int(groupId.x);
     int gx = int(uGridCounts.x), gy = int(uGridCounts.y), gz = int(uGridCounts.z);

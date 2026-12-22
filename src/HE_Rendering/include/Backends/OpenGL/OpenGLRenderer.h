@@ -1399,7 +1399,7 @@ private:
 	{
 		glm::mat4 invTransform{1.0f};   // world → object (rays enter BLAS space)
 		glm::vec4 baseColor{1.0f};      // rgb = the mean colour a probe ray bounces
-		glm::vec4 tint{1.0f};           // rgb = the object's own tint (reflections only), a = 0: for mirrors alone (GiMirrorObjects.h), -1: and foliage
+		glm::vec4 tint{1.0f};           // rgb = the object's own tint (reflections only), a = 0: for mirrors alone (GiMirrorObjects.h), -1: and foliage, 2: a casting figure
 		// landIndex → m_giLandSSBO: a terrain chunk's hit is coloured from the
 		// PAINT at the hit point, not from its material (GiLandscape.h).
 		// materials = its run in m_giMatSSBO, first | count << 24 (GiSurfaceTable.h).
@@ -1548,7 +1548,7 @@ private:
 	std::vector<GIInstanceGpu>     m_giInstancesCpu;  // rebuilt per frame
 	std::vector<HE::AABB>          m_giBoxesCpu, m_giShadowBoxesCpu;   // the world boxes of the two lists
 	HE::GiInstanceTree             m_giInstanceTree, m_giShadowTree, m_giReflTree;
-	HE::GiMirrorObjects            m_giMirror;                 // plants and figures, in the reflections' own list only
+	HE::GiMirrorObjects            m_giMirror;                 // plants (reflections only) and figures
 	std::vector<GIInstanceGpu>     m_giReflInstancesCpu;       // the scene's instances and those; empty = the scene's list serves
 	std::vector<HE::AABB>          m_giReflBoxesCpu;
 	unsigned int                   m_giReflInstanceSSBO = 0;

@@ -16130,7 +16130,7 @@ void VulkanRenderer::updateGiAccel()
     if (!(m_giEnabled || m_giReflEnabled)) return;
 
     m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
-    if (m_giReflEnabled) m_giMirror.collect(m_renderWorld, m_contentManager);
+    m_giMirror.collect(m_renderWorld, m_contentManager, m_giEnabled, m_giReflEnabled);
 
     // Before any instance reads an offset: a compaction moves the ranges.
     if (m_giBlas.compactIfWasteful())
@@ -16220,9 +16220,12 @@ void VulkanRenderer::updateGiAccel()
     std::vector<GIInstanceGpu> shadowInstances;   // the software shadow kernel's list (shadowFilter)
     std::vector<HE::AABB>      boxes, shadowBoxes;   // the world boxes of the two lists
     std::vector<HE::AABB>      reflBoxes;            // of the mirror-only objects
-    // `mirrorOnly`: an object of HE::GiMirrorObjects, for the reflection kernel's list alone.
-    auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
+    // `mirrorOnly`: an object of HE::GiMirrorObjects for the reflection kernel's list alone. Its casting figures are in
+    // every list, the kernels tell them by `seen` and by the instance mask.
+    auto addInstance = [&](const RenderObject& obj, HE::GiSeen seen)
     {
+        const bool mirrorOnly = seen > 0;
+        if (mirrorOnly && !m_giReflEnabled) return;
         // A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
         if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj)))) return;
         // Default-cube fallback — an entity without a resolvable mesh asset
@@ -16230,7 +16233,7 @@ void VulkanRenderer::updateGiAccel()
         // as one too, or plain cube entities cast no GI shadow at all.
         HE::UUID    effectiveId = obj.meshAssetId;
         GIBlasRange range       = resolveRange(effectiveId);
-        if (!range.valid && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
+        if (!range.valid && seen == HE::kGiSeenAll) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
         if (!range.valid) return;
         GIInstanceGpu inst;
         inst.invTransform = glm::inverse(obj.transform);
@@ -16239,7 +16242,7 @@ void VulkanRenderer::updateGiAccel()
         inst.nodeOffset  = range.nodeOffset;
         inst.triOffset    = range.triOffset;
         const HE::AABB box = HE::giInstanceBox(m_giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
-        inst.mirrorOnly = !mirrorOnly ? 0 : obj.isCluster() ? 2 : 1;   // 2 = foliage
+        inst.seen = seen;
         if (mirrorOnly) reflBoxes.push_back(box);
         else
         {
@@ -16273,7 +16276,7 @@ void VulkanRenderer::updateGiAccel()
             const GiHwBlas& hb = resolveHwBlas(effectiveId, range);
             if (!hb.valid)
             {
-                if (mirrorOnly) return;
+                if (seen != HE::kGiSeenAll) return;
                 hwAll = false; // incomplete TLAS would misalign InstanceId ↔ giInsts
                 m_giHwInstancesCpu.clear();
             }
@@ -16286,7 +16289,7 @@ void VulkanRenderer::updateGiAccel()
                     for (int c = 0; c < 4; ++c)
                         vi.transform.matrix[r][c] = m[c][r];
                 vi.instanceCustomIndex = static_cast<uint32_t>((mirrorOnly ? reflInstances : instances).size() - 1);
-                vi.mask                = mirrorOnly ? HE::kGiMaskMirror : HE::kGiMaskScene;
+                vi.mask                = HE::giInstanceMask(seen);
                 vi.instanceShaderBindingTableRecordOffset = 0;
                 // Opaque, unless a material has holes: then the kernels are asked
                 // for each of its triangles. No facing cull (SW Möller-Trumbore is
@@ -16299,8 +16302,9 @@ void VulkanRenderer::updateGiAccel()
             }
         }
     };
-    for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, false);
-    if (m_giReflEnabled) for (const RenderObject& obj : m_giMirror.objects()) addInstance(obj, true);
+    for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, HE::kGiSeenAll);
+    for (const RenderObject& obj : m_giMirror.figures().objects) addInstance(obj, HE::giSeenOf(obj));
+    for (const RenderObject& obj : m_giMirror.plants()) addInstance(obj, HE::giSeenOf(obj));
     m_giReflInstanceCount = static_cast<int>(reflInstances.size());
     if (instances.empty()) return;
     // The software kernels' tree over the instances, behind them in each list.
@@ -17871,39 +17875,44 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     // mask — AoContributors); a run of more than one is ONE instanced draw with
     // the push-constant path's {mvp, model} per instance.
     m_preBatches.useSpans = RenderSorter::instanceSpansEnabled();   // read in place, see InstanceRun
-    RenderSorter::batchDepthRuns(m_renderWorld, m_sortedIndices,
-                                 RenderSorter::DepthFilter::AoContributors, kNoOwnerEntity, m_preBatches);
-    for (const RenderSorter::DepthBatch& b : m_preBatches.batches)
+    const auto drawRuns = [&](const RenderWorld& world, const std::vector<uint32_t>& order)
     {
-        const GpuMesh* mesh = resolveMesh(b.meshAssetId);
-        const GpuMesh& gm   = mesh ? *mesh : m_cube;
-        if (!gm.indexCount) continue;
-        VkDeviceSize offset = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
-        vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
-        const InstanceRun run = m_preBatches.run(b);
-        if (drawDepthInstanced(cmd, m_giGBufInstancedPipe, m_giGBufPipe, gm.indexCount, run,
-                [&](const glm::mat4& model, glm::mat4* pair) {
-                    pair[0] = vp * model;
-                    pair[1] = model;
-                }))
+        RenderSorter::batchDepthRuns(world, order,
+                                     RenderSorter::DepthFilter::AoContributors, kNoOwnerEntity, m_preBatches);
+        for (const RenderSorter::DepthBatch& b : m_preBatches.batches)
         {
-            static bool loggedOnce = false;
-            if (!loggedOnce)
+            const GpuMesh* mesh = resolveMesh(b.meshAssetId);
+            const GpuMesh& gm   = mesh ? *mesh : m_cube;
+            if (!gm.indexCount) continue;
+            VkDeviceSize offset = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
+            vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            const InstanceRun run = m_preBatches.run(b);
+            if (drawDepthInstanced(cmd, m_giGBufInstancedPipe, m_giGBufPipe, gm.indexCount, run,
+                    [&](const glm::mat4& model, glm::mat4* pair) {
+                        pair[0] = vp * model;
+                        pair[1] = model;
+                    }))
             {
-                loggedOnce = true;
-                HE_LOG_INFO(RHI, "VulkanRenderer: GI pre-pass instanced (first batch: %u instances)", b.count);
+                static bool loggedOnce = false;
+                if (!loggedOnce)
+                {
+                    loggedOnce = true;
+                    HE_LOG_INFO(RHI, "VulkanRenderer: GI pre-pass instanced (first batch: %u instances)", b.count);
+                }
+                continue;
             }
-            continue;
+            run.forEach([&](const glm::mat4& model)
+            {
+                // gi_gbuf.vert: uMVP (clip-fixed) + uModel — same 128-byte shape.
+                PushConstants pc{ vp * model, model };
+                vkCmdPushConstants(cmd, m_giGBufPL, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+                vkCmdDrawIndexed(cmd, gm.indexCount, 1, 0, 0, 0);
+            });
         }
-        run.forEach([&](const glm::mat4& model)
-        {
-            // gi_gbuf.vert: uMVP (clip-fixed) + uModel — same 128-byte shape.
-            PushConstants pc{ vp * model, model };
-            vkCmdPushConstants(cmd, m_giGBufPL, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
-            vkCmdDrawIndexed(cmd, gm.indexCount, 1, 0, 0, 0);
-        });
-    }
+    };
+    drawRuns(m_renderWorld, m_sortedIndices);
+    drawRuns(m_giMirror.figures(), m_giMirror.figureOrder());   // the figures stand in the pre-pass too (GiMirrorObjects.h)
     if (giGround)
         m_landscape->drawDepth(cmd, m_giGBufRP, VkExtent2D{ gw, gh }, m_currentFrame, giGroundFrame, vp, nullptr, /*giGBuf=*/true);
     vkCmdEndRenderPass(cmd); // colors → SHADER_READ_ONLY (dep covers COMPUTE too)

@@ -2717,7 +2717,7 @@ kernel void giShadowRay(uint2 gid [[thread_position_in_grid]],
 			params.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			params.accept_any_intersection(true);
 			intersection_query<triangle_data, instancing> q;
-			q.reset(r, accel, 0x01, params);
+			q.reset(r, accel, 0x05, params);   // the casters and the figures (HE::giInstanceMask)
 			GI_PROCEED(q, 0.0, 0.0)
 			sunVis += (q.get_committed_intersection_type() == intersection_type::none) ? 1.0 : 0.0;
 		}
@@ -2750,7 +2750,7 @@ kernel void giShadowRay(uint2 gid [[thread_position_in_grid]],
 		lparams.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 		lparams.accept_any_intersection(true);
 		intersection_query<triangle_data, instancing> lq;
-		lq.reset(lr, accel, 0x01, lparams);
+		lq.reset(lr, accel, 0x05, lparams);
 		GI_PROCEED(lq, 0.0, 0.0)
 		if (lq.get_committed_intersection_type() != intersection_type::none)
 			localVis[i] = 0.0;
@@ -3480,7 +3480,7 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 				sp2.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 				sp2.accept_any_intersection(true);
 				intersection_query<triangle_data, instancing> sq;
-				sq.reset(sr, accel, 0x01, sp2);
+				sq.reset(sr, accel, 0x05, sp2);
 				GI_PROCEED(sq, camDist * P.rvt.x, P.rvt.x)
 				if (sq.get_committed_intersection_type() != intersection_type::none)
 					ndl = 0.0;
@@ -3603,7 +3603,7 @@ using namespace metal;
 
 struct GiNode { float4 d0; float4 d1; }; // d0.xyz bmin, d0.w leftFirst (int bits), d1.xyz bmax, d1.w triCount (int bits)
 struct GiTri  { float4 v0; float4 v1; float4 v2; };
-struct GiInst { float4x4 invTransform; float4 baseColor; float4 emissive; int4 offsets; }; // offsets.x nodeOffset, .y triOffset, .z landscape index (-1 = none) — must match GISwInstanceCPU
+struct GiInst { float4x4 invTransform; float4 baseColor; float4 emissive; int4 offsets; }; // offsets.x nodeOffset, .y triOffset, .z landscape index (-1 = none), .w HE::GiSeen — must match GISwInstanceCPU
 
 // Painted landscape — same contract as the HW kernel's GILand (GiLandscape.h);
 // each MSL string is its own compilation unit, so the pair is duplicated here
@@ -3799,6 +3799,7 @@ struct GiScene {
 	const device GiInstMat* instMats;
 	const device GiMat*     mats;
 	texture2d_array<float>  tiles;
+	bool                    figures;    // do rays meet the casting figures (HE::GiSeen)? The probes' do not
 };
 
 // `triOut` = the triangle in tris. `wo`/`wd` = the ray in world space, `pixel` = metres a pixel covers per metre of ray
@@ -3892,6 +3893,7 @@ static bool giSceneAnyHit(GiScene S, float2 pixel, float3 o, float3 d, float tMi
 			continue;
 		}
 		i = ~i;
+		if (insts[i].offsets.w < 0 && !S.figures) continue;
 		const float3 oL = (insts[i].invTransform * float4(o, 1.0)).xyz;
 		const float3 dL = (insts[i].invTransform * float4(d, 0.0)).xyz;
 		float t;
@@ -3924,6 +3926,7 @@ static int giSceneClosestHitTri(GiScene S, float2 pixel, float3 o, float3 d, flo
 			continue;
 		}
 		i = ~i;
+		if (insts[i].offsets.w < 0 && !S.figures) continue;
 		const float3 oL = (insts[i].invTransform * float4(o, 1.0)).xyz;
 		const float3 dL = (insts[i].invTransform * float4(d, 0.0)).xyz;
 		float t;
@@ -3993,7 +3996,7 @@ kernel void giShadowRaySw(uint2 gid [[thread_position_in_grid]],
 	{ outShadow.write(float4(1.0), gid); outLocal.write(float4(1.0), gid); return; }
 	float3 N = normalize(gNorm.read(gid).xyz);
 	float3 L = P.sunDirRadius.xyz;
-	const GiScene S = { nodes, tris, insts, int(P.frame.w), instanceMats, giMats, giTiles };
+	const GiScene S = { nodes, tris, insts, int(P.frame.w), instanceMats, giMats, giTiles, true };
 
 	float sunVis = 0.0;
 	if (dot(N, L) > 0.0)
@@ -4126,7 +4129,7 @@ kernel void giProbeUpdateSw(uint2 texel   [[thread_position_in_threadgroup]],
 
 	float dist;
 	int   tri;
-	const GiScene S = { nodes, tris, insts, int(P.sunColor.w), instanceMats, giMats, giTiles };
+	const GiScene S = { nodes, tris, insts, int(P.sunColor.w), instanceMats, giMats, giTiles, false };
 	const int hitInst = giSceneClosestHitTri(S, float2(0.0), probePos, dir, 0.01, max(P.rayParams.x, 1.0), dist, tri);
 
 	float3 radiance;
@@ -4309,7 +4312,7 @@ kernel void giReflRaySw(uint2 gid [[thread_position_in_grid]],
 
 	// Bounce loop — mirrors the HW kernel (see its comment); geometric triangle
 	// normals instead of interpolated vertex normals.
-	const GiScene S = { nodes, tris, insts, int(P.extra.z), instanceMats, giMats, giTiles };
+	const GiScene S = { nodes, tris, insts, int(P.extra.z), instanceMats, giMats, giTiles, true };
 	float4 sampleOut = float4(0.0);
 	for (int sIdx = 0; sIdx < rays; ++sIdx)
 	{
@@ -9607,15 +9610,15 @@ void MetalRenderer::EncodeGISwAccelBuild()
 		return it->second;
 	};
 	const HE::GiCasterFilter casterFilter = HE::GiCasterFilter::For(m_renderWorld, m_giReflEnabled);   // GiCasterRange.h
-	for (RenderObject& obj : m_renderWorld.objects)
+	const auto addInstance = [&](const RenderObject& obj, HE::GiSeen seen)
 	{
 		// A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
-		if (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj)) continue;
+		if (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj)) return;
 		// Default-cube fallback — must match the draw loops (see the HW path).
 		HE::UUID      effectiveId = obj.meshAssetId;
 		GISwBlasRange range       = resolveSwRange(effectiveId);
-		if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveSwRange(effectiveId); }
-		if (!range.valid) continue;
+		if (!range.valid && seen == HE::kGiSeenAll) { effectiveId = HE::kDefaultCubeMeshId; range = resolveSwRange(effectiveId); }
+		if (!range.valid) return;
 		AddGiInstMat(obj, effectiveId, range.uv);
 		GISwInstanceCPU inst;
 		inst.invTransform = glm::inverse(obj.transform);
@@ -9628,9 +9631,12 @@ void MetalRenderer::EncodeGISwAccelBuild()
 		inst.nodeOffset   = range.nodeOffset;
 		inst.triOffset    = range.triOffset;
 		inst.landIndex    = obj.landscapeIndex;             // paint sampling at the hit
+		inst.seen         = seen;
 		instances.push_back(inst);
 		boxes.push_back(HE::giInstanceBox(m_giSwNodesCpu[static_cast<size_t>(range.nodeOffset)], obj.transform));
-	}
+	};
+	for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, HE::kGiSeenAll);
+	for (const RenderObject& obj : m_giMirror.figures().objects) addInstance(obj, HE::giSeenOf(obj));   // the casting ones
 	m_giSwInstanceCount = static_cast<int>(instances.size());
 	meshStreamCounters().giInstances.store(static_cast<uint32_t>(m_giSwInstanceCount), std::memory_order_relaxed);
 	if (m_giSwInstanceCount == 0) return;
@@ -9768,7 +9774,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 
 	m_giInstMats.clear();
 	m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
-	if (m_giReflEnabled && m_giHwRt) m_giMirror.collect(m_renderWorld, m_contentManager);
+	m_giMirror.collect(m_renderWorld, m_contentManager, m_giEnabled, m_giReflEnabled && m_giHwRt);
 
 	// Software path (no HW inline ray tracing, or HE_GI_FORCE_SW): CPU BVH into
 	// plain buffers, no command encoding needed — everything downstream is
@@ -9788,6 +9794,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		// excluded — matching the existing "skinned meshes are shaded but never
 		// cast shadows" behaviour).
 		std::vector<id<MTLAccelerationStructure>> uniqueBlas;
+		std::unordered_map<void*, uint32_t>       blasIndex;   // GpuMesh::blas -> its place there: a figure alone has hundreds
 		// Per-unique-BLAS vertex/index buffers, same order as uniqueBlas — the
 		// reflection kernel's true-hit-normal fetch (P4) reads them through a
 		// tier-2 argument buffer of raw GPU addresses.
@@ -9807,18 +9814,19 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		instanceLandIndex.reserve(m_renderWorld.objects.size());
 
 		const HE::GiCasterFilter casterFilter = HE::GiCasterFilter::For(m_renderWorld, m_giReflEnabled);   // GiCasterRange.h
-		// `mirrorOnly`: an object of HE::GiMirrorObjects, behind all others and with the mask only a reflection ray asks for.
-		auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
+		std::vector<HE::GiSeen> instanceSeen;   // parallel to the others: which rays meet it, as its mask
+		auto addInstance = [&](const RenderObject& obj, HE::GiSeen seen)
 		{
+			if (seen > 0 && !m_giReflEnabled) return;
 			// A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
-			if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj))) return;
+			if (seen <= 0 && (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj))) return;
 			// Same fallback the shadow-caster/G-buffer DRAW loops use: an entity
 			// without a resolvable mesh asset renders as the default cube, so it
 			// must occlude as one too — skipping it here made such objects
 			// (plain cube entities) receive lighting but cast NOTHING.
 			HE::UUID effectiveId = obj.meshAssetId;
 			const GpuMesh* resolved = ResolveMesh(effectiveId);
-			if (!resolved && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; resolved = ResolveMesh(effectiveId); }
+			if (!resolved && seen == HE::kGiSeenAll) { effectiveId = HE::kDefaultCubeMeshId; resolved = ResolveMesh(effectiveId); }
 			if (!resolved) return;
 			GpuMesh& mesh = const_cast<GpuMesh&>(*resolved); // m_meshCache entry; safe, owned by this class
 			if (!mesh.blas) mesh.blas = BuildBLAS(mesh);
@@ -9828,18 +9836,16 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			AddGiInstMat(obj, effectiveId, meshUv);
 
 			id<MTLAccelerationStructure> blas = (__bridge id<MTLAccelerationStructure>)mesh.blas;
-			int idx = -1;
-			for (size_t u = 0; u < uniqueBlas.size(); ++u)
-				if (uniqueBlas[u] == blas) { idx = (int)u; break; }
-			if (idx < 0)
+			const auto [known, fresh] = blasIndex.try_emplace(mesh.blas, static_cast<uint32_t>(uniqueBlas.size()));
+			if (fresh)
 			{
-				idx = (int)uniqueBlas.size();
 				uniqueBlas.push_back(blas);
 				uniqueMeshBufs.emplace_back((__bridge id<MTLBuffer>)mesh.vertexBuf,
 				                            (__bridge id<MTLBuffer>)mesh.indexBuf);
 			}
 
-			instanceBlasIndex.push_back((uint32_t)idx);
+			instanceBlasIndex.push_back(known->second);
+			instanceSeen.push_back(seen);
 			instanceTransform.push_back(obj.transform);
 			// TWO float4 per instance — the kernels index instanceColors
 			// [instId * 2 (+ 1)]: (albedo.rgb, metallic) + (emissive.rgb,
@@ -9852,7 +9858,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			instanceBaseColor.push_back(glm::vec4(emissive, roughness));
 			instanceLandIndex.push_back(obj.landscapeIndex); // paint sampling at the hit
 		};
-		for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, false);
+		for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, HE::kGiSeenAll);
 		// The ground as a mesh with its BLAS: at most 513 x 513 vertices of `hf`, without the quads inside `hole` (first and
 		// one past the last quad in x and z; empty = none).
 		const auto groundMesh = [&](GpuMesh& mesh, const GiHeightfield& hf, const glm::vec4& holeLocal) {
@@ -9897,6 +9903,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		};
 		const auto groundInstance = [&](const GpuMesh& mesh, const GiHeightfield& hf) {
 			instanceBlasIndex.push_back(static_cast<uint32_t>(uniqueBlas.size()));
+			instanceSeen.push_back(HE::kGiSeenAll);
 			uniqueBlas.push_back((__bridge id<MTLAccelerationStructure>)mesh.blas);
 			uniqueMeshBufs.emplace_back((__bridge id<MTLBuffer>)mesh.vertexBuf, (__bridge id<MTLBuffer>)mesh.indexBuf);
 			instanceTransform.push_back(glm::inverse(hf.worldToLocal));
@@ -9955,8 +9962,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			break;
 		}
 		if (uniqueBlas.empty()) return;
-		const NSUInteger sceneCount = (NSUInteger)instanceBlasIndex.size();
-		if (m_giReflEnabled) for (const RenderObject& obj : m_giMirror.objects()) addInstance(obj, true);
+		for (const RenderObject& obj : m_giMirror.figures().objects) addInstance(obj, HE::giSeenOf(obj));
+		for (const RenderObject& obj : m_giMirror.plants()) addInstance(obj, HE::giSeenOf(obj));
 
 		const NSUInteger count = (NSUInteger)instanceBlasIndex.size();
 		id<MTLBuffer> instanceBuf = [device
@@ -9986,7 +9993,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			                                                       ? MTLAccelerationStructureInstanceOptionNonOpaque
 			                                                       : MTLAccelerationStructureInstanceOptionOpaque)
 			                                                | (i == farInstance ? 0 : MTLAccelerationStructureInstanceOptionDisableTriangleCulling);
-			instances[i].mask                               = i < sceneCount ? HE::kGiMaskScene : HE::kGiMaskMirror;
+			instances[i].mask                               = HE::giInstanceMask(instanceSeen[i]);
 			instances[i].intersectionFunctionTableOffset    = 0;
 			const glm::mat4& t = instanceTransform[i];
 			// MTLPackedFloat4x3: 3 rows x 4 columns (Metal's instance-transform
@@ -10300,72 +10307,77 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 		// pipeline. DepthFilter::All: this pass has always drawn every visible
 		// object, billboards included. HE_MTL_INSTANCING=0 is the A/B switch.
 		m_prepassBatches.useSpans = false;   // the GI pre-pass reads the copied list (SSAO below reads spans)
-		RenderSorter::batchDepthRuns(m_renderWorld, m_sortedIndices,
-		                             RenderSorter::DepthFilter::All,
-		                             kNoOwnerEntity, m_prepassBatches);
 		const bool canInstance = m_giGBufInstancedPipeline && metalInstancingEnabled();
 		void* boundPipeline = m_giGBufPipeline;
 		std::vector<glm::mat4> xf;
-		for (const RenderSorter::DepthBatch& b : m_prepassBatches.batches)
+		const auto drawRuns = [&](const RenderWorld& world, const std::vector<uint32_t>& order)
 		{
-			const GpuMesh* drawMesh = ResolveMesh(b.meshAssetId);
-			if (!drawMesh) drawMesh = ResolveMesh(HE::kDefaultCubeMeshId);
-			if (!drawMesh) continue;
-			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
-			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
-			NSUInteger    ic   = (NSUInteger)drawMesh->indexCount;
-			const glm::mat4* models = m_prepassBatches.transforms.data() + b.first;
-			[genc setVertexBuffer:vbuf offset:0 atIndex:0];
-
-			if (b.count > 1 && canInstance && b.count <= k_maxInstances)
+			RenderSorter::batchDepthRuns(world, order,
+			                             RenderSorter::DepthFilter::All,
+			                             kNoOwnerEntity, m_prepassBatches);
+			for (const RenderSorter::DepthBatch& b : m_prepassBatches.batches)
 			{
-				if (boundPipeline != m_giGBufInstancedPipeline)
+				const GpuMesh* drawMesh = ResolveMesh(b.meshAssetId);
+				if (!drawMesh) drawMesh = ResolveMesh(HE::kDefaultCubeMeshId);
+				if (!drawMesh) continue;
+				id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
+				id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
+				NSUInteger    ic   = (NSUInteger)drawMesh->indexCount;
+				const glm::mat4* models = m_prepassBatches.transforms.data() + b.first;
+				[genc setVertexBuffer:vbuf offset:0 atIndex:0];
+
+				if (b.count > 1 && canInstance && b.count <= k_maxInstances)
 				{
-					[genc setRenderPipelineState:
-						(__bridge id<MTLRenderPipelineState>)m_giGBufInstancedPipeline];
-					boundPipeline = m_giGBufInstancedPipeline;
+					if (boundPipeline != m_giGBufInstancedPipeline)
+					{
+						[genc setRenderPipelineState:
+							(__bridge id<MTLRenderPipelineState>)m_giGBufInstancedPipeline];
+						boundPipeline = m_giGBufInstancedPipeline;
+					}
+					xf.clear();
+					xf.reserve(b.count * 2);
+					for (uint32_t k = 0; k < b.count; ++k)
+					{
+						xf.push_back(viewProjRaster * models[k]); // mvp (with the clip fix)
+						xf.push_back(models[k]);                  // model
+					}
+					static bool loggedOnce = false; // once per session, like the shadow pass
+					if (!loggedOnce)
+					{
+						loggedOnce = true;
+						HE_LOG_INFO(RHI, "MetalRenderer: GI pre-pass instanced (first run: %u objects)",
+						            static_cast<unsigned>(b.count));
+					}
+					// A slice of the frame's upload ring (UploadTransient).
+					void*  instBuf = nullptr;
+					size_t instOff = 0;
+					if (!UploadTransientBytes(xf.data(), xf.size() * sizeof(glm::mat4), instBuf, instOff))
+						continue;
+					[genc setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
+					[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
+					                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0
+					              instanceCount:(NSUInteger)b.count];
+					continue;
 				}
-				xf.clear();
-				xf.reserve(b.count * 2);
+
+				if (boundPipeline != m_giGBufPipeline)
+				{
+					[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufPipeline];
+					boundPipeline = m_giGBufPipeline;
+				}
 				for (uint32_t k = 0; k < b.count; ++k)
 				{
-					xf.push_back(viewProjRaster * models[k]); // mvp (with the clip fix)
-					xf.push_back(models[k]);                  // model
+					GIPosUniformsCPU u;
+					u.mvp   = viewProjRaster * models[k];
+					u.model = models[k];
+					[genc setVertexBytes:&u length:sizeof(u) atIndex:1];
+					[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
+					                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0];
 				}
-				static bool loggedOnce = false; // once per session, like the shadow pass
-				if (!loggedOnce)
-				{
-					loggedOnce = true;
-					HE_LOG_INFO(RHI, "MetalRenderer: GI pre-pass instanced (first run: %u objects)",
-					            static_cast<unsigned>(b.count));
-				}
-				// A slice of the frame's upload ring (UploadTransient).
-				void*  instBuf = nullptr;
-				size_t instOff = 0;
-				if (!UploadTransientBytes(xf.data(), xf.size() * sizeof(glm::mat4), instBuf, instOff))
-					continue;
-				[genc setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
-				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0
-				              instanceCount:(NSUInteger)b.count];
-				continue;
 			}
-
-			if (boundPipeline != m_giGBufPipeline)
-			{
-				[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufPipeline];
-				boundPipeline = m_giGBufPipeline;
-			}
-			for (uint32_t k = 0; k < b.count; ++k)
-			{
-				GIPosUniformsCPU u;
-				u.mvp   = viewProjRaster * models[k];
-				u.model = models[k];
-				[genc setVertexBytes:&u length:sizeof(u) atIndex:1];
-				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0];
-			}
-		}
+		};
+		drawRuns(m_renderWorld, m_sortedIndices);
+		drawRuns(m_giMirror.figures(), m_giMirror.figureOrder());   // the figures stand in the pre-pass too (GiMirrorObjects.h)
 		// The tile landscape's ground is geometry like the meshes: without it here its pixels would have no shadow value at all.
 		EncodeLandscapePass((__bridge void*)genc, viewProjRaster, /*GI pre-pass*/ 1);
 		[genc endEncoding];

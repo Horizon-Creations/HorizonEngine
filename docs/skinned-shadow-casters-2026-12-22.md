@@ -64,15 +64,10 @@ frame being drawn, on every backend. `SkeletalMeshComponent::castsShadow` switch
   pose, and culling with it would drop shadows. The scene pass does not cull them either. Marked `shortcut:` in the code.
   The cascade fit is unchanged, so static scenes stay identical: its scene box still comes from `objects` only, and a
   character far outside it towards the sun can be clipped out of a cascade.
-- **Pending:** **with ray-traced GI on, characters still cast no SUN shadow**: the ray mask replaces the cascades, and its BVH
-  holds static meshes only (captured on all four backends: static copy and cube cast, characters do not). GI is off by
-  default. Point / spot shadows keep their raster map beside the mask on GL, D3D and Vulkan (`min`); Metal leaves out the maps of
-  the lights the mask covers, so there characters lose those too (both read from the code). Fixing it means either skinned
-  BLAS updates or a raster map of the skinned casters combined into the mask, or the rigid per-bone pieces the reflections
-  already use (`GiMirrorObjects`). **Masked materials on characters** cast solid: the skinned twin of
-  `resolveMaskedDepthShaders` is missing.
+- **Pending:** with ray-traced GI on characters cast too now, see `docs/skinned-gi-shadows-2026-12-22.md`. **Masked materials on
+  characters** cast solid in the raster maps: the skinned twin of `resolveMaskedDepthShaders` is missing.
 - **Traps:** test_foliage_cluster scans the renderer sources: a line with `!obj.castsShadow` must also test `isCluster()`. The
   skinned loops call their variable `skinned`. `scene_screenshot` ignores the GI setting (use `HE_DUMP_GI=1`). `scene_create`
   refuses while the open scene is dirty and the old scene stays open; destroy the entities instead
   (F:\hwshadowx\cap.py does). he_tests with -j 24 runs this machine out of memory next to another build; -j 12 works.
-- **Next steps:** 1. push, let macOS CI compile Metal.  2. look at a character on a Mac.  3. the GI mask.
+- **Next steps:** 1. push, let macOS CI compile Metal.  2. look at a character on a Mac.

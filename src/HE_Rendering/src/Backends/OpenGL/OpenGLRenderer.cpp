@@ -1908,6 +1908,7 @@ uniform sampler2DArray uGiTiles; // 256 x 256 sRGB with 9 mips, trilinear + repe
 // The ray being traced, for the hole test (giHoleAt), and what a pixel covers along it: x per metre, y at its start.
 vec3 gRayO = vec3(0.0), gRayD = vec3(0.0);
 vec2 gPixel = vec2(0.0);
+bool gFigures = true;   // do rays meet the casting figures (tint.w = 2, HE::GiSeen)? The probes' do not
 
 // Where on its mesh a hit lies: the material (index into giMats), the triangle's packed UV at the hit and the
 // UV area one square metre covers (for the mip). HE::packGiTriangleAttributes wrote the .w lanes. Mirrors the
@@ -2065,7 +2066,7 @@ bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
 			continue;
 		}
 		i = ~i;
-		if (giInsts[i].tint.w <= 0.0) continue;   // seen in mirrors only, shades nothing (HE::GiMirrorObjects)
+		if (giInsts[i].tint.w <= 0.0 || (giInsts[i].tint.w > 1.5 && !gFigures)) continue;   // seen in mirrors only, or a figure
 		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
 		vec3 dL = mat3(giInsts[i].invTransform) * d;
 		float t; int tri;
@@ -2097,6 +2098,7 @@ int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut,
 			continue;
 		}
 		i = ~i;
+		if (giInsts[i].tint.w > 1.5 && !gFigures) continue;
 		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
 		vec3 dL = mat3(giInsts[i].invTransform) * d;
 		float t; int tri;
@@ -2573,6 +2575,7 @@ vec3 giSampleFieldIrradiance(vec3 pos, vec3 n)
 layout(local_size_x = 8, local_size_y = 8) in;
 void main()
 {
+	gFigures = false;
 	ivec2 texel   = ivec2(gl_LocalInvocationID.xy);
 	int   batchIdx = int(gl_WorkGroupID.x);
 	int gx = int(uGridCounts.x), gy = int(uGridCounts.y), gz = int(uGridCounts.z);
@@ -6929,7 +6932,7 @@ void OpenGLRenderer::UpdateGIAccel()
 	if (!(m_giEnabled || m_giReflEnabled) || !m_giSupported) return;
 
 	m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
-	if (m_giReflEnabled) m_giMirror.collect(m_renderWorld, m_contentManager);
+	m_giMirror.collect(m_renderWorld, m_contentManager, m_giEnabled, m_giReflEnabled);
 
 	// Before any instance reads an offset: a compaction moves the ranges.
 	if (m_giBlas.compactIfWasteful())
@@ -6958,9 +6961,12 @@ void OpenGLRenderer::UpdateGIAccel()
 	m_giShadowBoxesCpu.clear();
 	m_giReflInstancesCpu.clear();
 	m_giReflBoxesCpu.clear();
-	// `mirrorOnly`: an object of HE::GiMirrorObjects, for the reflection kernel's list alone.
-	auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
+	// `mirrorOnly`: an object of HE::GiMirrorObjects for the reflection kernel's list alone. Its casting figures are in
+	// every list, the kernels tell them by tint.w.
+	auto addInstance = [&](const RenderObject& obj, HE::GiSeen seen)
 	{
+		const bool mirrorOnly = seen > 0;
+		if (mirrorOnly && !m_giReflEnabled) return;
 		// A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
 		if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj)))) return;
 		// Default-cube fallback — an entity without a resolvable mesh asset
@@ -6968,13 +6974,13 @@ void OpenGLRenderer::UpdateGIAccel()
 		// as one too, or plain cube entities cast no GI shadow at all.
 		HE::UUID    effectiveId = obj.meshAssetId;
 		GIBlasRange range       = resolveRange(effectiveId);
-		if (!range.valid && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
+		if (!range.valid && seen == HE::kGiSeenAll) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
 		if (!range.valid) return;
 		// A probe ray bounces the object's mean colour, a mirror reads the
 		// materials themselves with the tint (HE::GiSurfaceTable).
 		GIInstanceGpu inst;
 		inst.invTransform = glm::inverse(obj.transform);
-		inst.tint         = glm::vec4(HE::GiSurfaceTable::objectTint(obj), !mirrorOnly ? 1.0f : obj.isCluster() ? -1.0f : 0.0f);
+		inst.tint         = glm::vec4(HE::GiSurfaceTable::objectTint(obj), 1.0f - static_cast<float>(seen));   // 2 figure, 1 scene, 0 mirror, -1 foliage
 		inst.materials    = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
 		inst.baseColor    = glm::vec4(m_giSurfaces.meanAlbedo(obj, inst.materials), 0.0f);
 		inst.nodeOffset   = range.nodeOffset;
@@ -6985,8 +6991,9 @@ void OpenGLRenderer::UpdateGIAccel()
 		if (shadowFilter.keeps(obj)) { m_giShadowInstancesCpu.push_back(inst); m_giShadowBoxesCpu.push_back(box); }
 		if (casterFilter.keeps(obj)) { m_giInstancesCpu.push_back(inst);       m_giBoxesCpu.push_back(box); }
 	};
-	for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, false);
-	if (m_giReflEnabled) for (const RenderObject& obj : m_giMirror.objects()) addInstance(obj, true);
+	for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, HE::kGiSeenAll);
+	for (const RenderObject& obj : m_giMirror.figures().objects) addInstance(obj, HE::giSeenOf(obj));
+	for (const RenderObject& obj : m_giMirror.plants()) addInstance(obj, HE::giSeenOf(obj));
 	if (!m_giReflInstancesCpu.empty())   // the scene's first, then those: one list, one tree over both
 	{
 		m_giReflInstancesCpu.insert(m_giReflInstancesCpu.begin(), m_giInstancesCpu.begin(), m_giInstancesCpu.end());
@@ -7566,10 +7573,13 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 	const GLint uInstRoughMetal = m_giGBufInstancedProgram
 		? glGetUniformLocation(m_giGBufInstancedProgram, "uRoughMetal") : -1;
 	const bool  canInstance = m_giGBufInstancedProgram && m_instanceVBO;
+	CommandBuffer figures;   // they stand in the pre-pass too (GiMirrorObjects.h)
+	m_giMirror.recordFigures(figures);
 	{
 		unsigned int boundProgram = m_giGBufProgram;
 		HE::UUID lastId{}; const GpuMesh* cMesh = nullptr; bool valid = false;
-		for (const DrawCall& dc : cmds.drawCalls())
+		for (const CommandBuffer* list : { &cmds, static_cast<const CommandBuffer*>(&figures) })
+		for (const DrawCall& dc : list->drawCalls())
 		{
 			if (!dc.contributesAO) continue; // precip/particles don't shade the mask
 			if (!valid || dc.meshAssetId != lastId)

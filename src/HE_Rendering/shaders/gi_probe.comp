@@ -128,6 +128,7 @@ vec3 giSampleFieldIrradiance(vec3 pos, vec3 n)
 
 void main()
 {
+    gFigures = false;
     ivec2 texel    = ivec2(gl_LocalInvocationID.xy);
     int   batchIdx = int(gl_WorkGroupID.x);
     int gx = int(uGridCounts.x), gy = int(uGridCounts.y), gz = int(uGridCounts.z);
