@@ -7867,7 +7867,7 @@ unsigned int OpenGLRenderer::RenderGIReflections(int width, int height,
 	glUniform4f(loc("uGridOrigin"), m_giGridOrigin.x, m_giGridOrigin.y, m_giGridOrigin.z, m_giProbeSpacing);
 	glUniform4f(loc("uGridCounts"), static_cast<float>(m_giGridCounts.x), static_cast<float>(m_giGridCounts.y),
 	            static_cast<float>(m_giGridCounts.z), static_cast<float>(m_giProbesPerRow));
-	glUniform4f(loc("uReflParams"), m_giReflMaxDistance, m_giReflMaxRoughness,
+	glUniform4f(loc("uReflParams"), HE::giReflRange(m_giReflMaxDistance, false), m_giReflMaxRoughness,
 	            m_giIndirectIntensity, probesValid ? 1.0f : 0.0f);
 	// uFrame.w gates the glossy cone. Deriving it from the TIER (quality >= 2)
 	// meant Medium uploaded uRays = 2 and then traced 1, because the gate closed

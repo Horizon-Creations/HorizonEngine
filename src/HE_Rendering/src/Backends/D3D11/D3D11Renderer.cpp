@@ -3494,6 +3494,7 @@ struct D3D11RendererImpl
     ComPtr<ID3D11ShaderResourceView> giTileSRV;
     uint32_t                         giTileLayers = 0;
     int                              giGroundLand = -1, giGroundMaterial = 0;   // the tile landscape in the two tables, this frame
+    glm::vec3                        giGroundAlbedo{ 0.0f };                    // and its mean colour, for the probes
     ComPtr<ID3D11SamplerState>       giLinearWrap;   // s2, the tiles repeat
     int  giInstanceCount = 0;
     // The landscape's height field for the shadow kernel (kGiHeightfieldHLSL): with it, the shadow kernel's
@@ -3672,12 +3673,38 @@ struct D3D11RendererImpl
         if (!giHfCB)
         {
             D3D11_BUFFER_DESC bd{};
-            bd.ByteWidth = 96; bd.Usage = D3D11_USAGE_DYNAMIC;
+            bd.ByteWidth = sizeof(HE::GiReflGround); bd.Usage = D3D11_USAGE_DYNAMIC;
             bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
             if (FAILED(device->CreateBuffer(&bd, nullptr, &giHfCB))) { giHfTex.Reset(); giHfSRV.Reset(); return false; }
         }
         HE_LOG_INFO(RHI, "D3D11Renderer: GI height field %dx%d, %zu mips, max height %.2f", res, res, lv.size(), maxH);
         return true;
+    }
+
+    // What every GI trace reads besides its own slots: the materials (t20) with their tiles (t21) for the holes in Masked
+    // ones, the samplers, and the height field `hf` (t22 with its block b2; null = none). `ground` = the kernel's uGround
+    // (GiHeightfield.h). unbindGiScene() afterwards.
+    void bindGiScene(ID3D11DeviceContext* ctx, const GiHeightfield* hf, const glm::vec4& ground)
+    {
+        if (!giHfActive || !giHfSRV || !giHfCB) hf = nullptr;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (hf && SUCCEEDED(ctx->Map(giHfCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        {
+            const HE::GiReflGround g = HE::giReflGround(*hf, giHfTopLevel, giHfMaxH, ground);
+            std::memcpy(mapped.pData, &g, sizeof(g));
+            ctx->Unmap(giHfCB.Get(), 0);
+        }
+        ID3D11Buffer* cb = hf ? giHfCB.Get() : nullptr;   // unbound reads zeros: off
+        ctx->CSSetConstantBuffers(2, 1, &cb);
+        ID3D11ShaderResourceView* srvs[3] = { giMatSRV.Get(), giTileSRV.Get(), hf ? giHfSRV.Get() : nullptr };
+        ctx->CSSetShaderResources(20, 3, srvs);
+        ID3D11SamplerState* samps[2] = { giLinearClamp.Get(), giLinearWrap.Get() };
+        ctx->CSSetSamplers(1, 2, samps);
+    }
+    void unbindGiScene(ID3D11DeviceContext* ctx)
+    {
+        ID3D11ShaderResourceView* none[3] = {};
+        ctx->CSSetShaderResources(20, 3, none);
     }
 
     void updateGiAccel(ContentManager* cm, const RenderWorld& rw)
@@ -3730,11 +3757,10 @@ struct D3D11RendererImpl
                 giLandWeightSRV[lands.size()] = wm;
                 lands.push_back(g);
             }
-        if (giReflEnabled)
-        {
-            giGroundLand     = rw.tileLandscapeIndex >= 0 ? landRemap[static_cast<size_t>(rw.tileLandscapeIndex)] : -1;
-            giGroundMaterial = giSurfaces.addGround(rw.tileLandscapeMaterial);
-        }
+        const bool tileLand = rw.tileLandscapeIndex >= 0 && static_cast<size_t>(rw.tileLandscapeIndex) < rw.landscapes.size();
+        giGroundLand     = tileLand ? landRemap[static_cast<size_t>(rw.tileLandscapeIndex)] : -1;
+        giGroundMaterial = giSurfaces.addGround(rw.tileLandscapeMaterial);
+        giGroundAlbedo   = giSurfaces.groundAlbedo(giGroundMaterial, tileLand ? &rw.landscapes[static_cast<size_t>(rw.tileLandscapeIndex)] : nullptr);
         auto resolveRange = [&](const HE::UUID& id) -> GIBlasRange
         {
             if (const GIBlasRange* r = giBlas.find(id)) return *r;
@@ -3858,12 +3884,12 @@ struct D3D11RendererImpl
             const GILandGpu dummy{};
             makeSB(lands.empty() ? &dummy : lands.data(), static_cast<UINT>(std::max<size_t>(lands.size(), 1)),
                    sizeof(GILandGpu), giLandSB, giLandSRV);
-            const std::vector<HE::GiMaterialGpu>& mats = giSurfaces.materials();
-            makeSB(mats.data(), static_cast<UINT>(mats.size()), sizeof(HE::GiMaterialGpu), giMatSB, giMatSRV);
-            updateGiTiles();
         }
         else { giLandSB.Reset(); giLandSRV.Reset(); }
-        if (!giNodeSRV || !giTriSRV || !giInstanceSRV) giInstanceCount = 0;
+        const std::vector<HE::GiMaterialGpu>& mats = giSurfaces.materials();
+        makeSB(mats.data(), static_cast<UINT>(mats.size()), sizeof(HE::GiMaterialGpu), giMatSB, giMatSRV);
+        updateGiTiles();
+        if (!giNodeSRV || !giTriSRV || !giInstanceSRV || !giMatSRV) giInstanceCount = 0;
     }
 
     void destroyGiAccel()
@@ -3932,7 +3958,7 @@ struct D3D11RendererImpl
             device->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &giGBufVSInstanced);
         if (ok && (ok = compile(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiShadowCSHLSL, "GiShadowCS", "cs_5_0", b)))
             ok = SUCCEEDED(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &giShadowCS));
-        if (ok && (ok = compile(std::string(kGiTraversalHLSL) + kGiProbeCSHLSL, "GiProbeCS", "cs_5_0", b)))
+        if (ok && (ok = compile(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiProbeCSHLSL, "GiProbeCS", "cs_5_0", b)))
             ok = SUCCEEDED(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &giProbeCS));
         if (ok && (ok = compile(kGiTemporalHLSL, "main", "ps_5_0", b)))
             ok = SUCCEEDED(device->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &giTemporalPS));
@@ -4322,37 +4348,26 @@ struct D3D11RendererImpl
             // The height field does not need a list of its own: the tile landscape's clipmap has no chunk meshes to leave out,
             // so its two lists are the same one and `sep` is false (with `sep` in this condition the clipmap never occluded).
             const bool sep = giShadowInstanceSRV != nullptr;
-            const bool hf  = giHfActive && giHfSRV && giHfCB && !rw.heightfields.empty();
             glm::ivec4 cnt(sep ? giShadowInstanceCount : giInstanceCount, 0, 0, 0);
             if (SUCCEEDED(ctx->Map(giCountCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
             { std::memcpy(mapped.pData, &cnt, sizeof(cnt)); ctx->Unmap(giCountCB.Get(), 0); }
-            if (hf)
-            {
-                struct { glm::mat4 worldToLocal; glm::vec4 p, p2; } hcb{};
-                const GiHeightfield& h0 = rw.heightfields[0];
-                hcb.worldToLocal = h0.worldToLocal;
-                hcb.p  = glm::vec4(1.0f / std::max(h0.size.x, 1e-4f), 1.0f / std::max(h0.size.y, 1e-4f),
-                                   float(h0.res - 1), 1.0f);
-                hcb.p2 = glm::vec4(float(giHfTopLevel), giHfMaxH, 0.0f, 512.0f);
-                if (SUCCEEDED(ctx->Map(giHfCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-                { std::memcpy(mapped.pData, &hcb, sizeof(hcb)); ctx->Unmap(giHfCB.Get(), 0); }
-            }
 
             ctx->CSSetShader(giShadowCS.Get(), nullptr, 0);
-            ID3D11ShaderResourceView* srvs[6] = { giGBufPosSRV.Get(), giGBufNormSRV.Get(),
+            ID3D11ShaderResourceView* srvs[5] = { giGBufPosSRV.Get(), giGBufNormSRV.Get(),
                                                   giNodeSRV.Get(), giTriSRV.Get(),
-                                                  sep ? giShadowInstanceSRV.Get() : giInstanceSRV.Get(),
-                                                  hf ? giHfSRV.Get() : nullptr };
-            ctx->CSSetShaderResources(0, 6, srvs);
-            ID3D11Buffer* cbs[3] = { giShadowCB.Get(), giCountCB.Get(), hf ? giHfCB.Get() : nullptr };
-            ctx->CSSetConstantBuffers(0, 3, cbs);
+                                                  sep ? giShadowInstanceSRV.Get() : giInstanceSRV.Get() };
+            ctx->CSSetShaderResources(0, 5, srvs);
+            ID3D11Buffer* cbs[2] = { giShadowCB.Get(), giCountCB.Get() };
+            ctx->CSSetConstantBuffers(0, 2, cbs);
+            bindGiScene(ctx, rw.heightfields.empty() ? nullptr : &rw.heightfields[0], glm::vec4(0.0f));
             ID3D11UnorderedAccessView* uavs[2] = { giRawUAV.Get(), giLocalMaskUAV.Get() };
             ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
             ctx->Dispatch((UINT)((giShadowW + 7) / 8), (UINT)((giShadowH + 7) / 8), 1);
             ID3D11UnorderedAccessView* nullUavs[2] = {};
             ctx->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
-            ID3D11ShaderResourceView* nullSrvs[6] = {};
-            ctx->CSSetShaderResources(0, 6, nullSrvs);
+            ID3D11ShaderResourceView* nullSrvs[5] = {};
+            ctx->CSSetShaderResources(0, 5, nullSrvs);
+            unbindGiScene(ctx);
             ctx->CSSetShader(nullptr, nullptr, 0);
         }
 
@@ -4472,6 +4487,7 @@ struct D3D11RendererImpl
         ctx->CSSetShaderResources(0, 7, srvs);
         ID3D11Buffer* cbs[2] = { giProbeCB.Get(), giCountCB.Get() };
         ctx->CSSetConstantBuffers(0, 2, cbs);
+        bindGiScene(ctx, HE::reflectedGround(rw.heightfields), glm::vec4(giGroundAlbedo, 0.0f));
         ID3D11UnorderedAccessView* uavs[2] = { giIrrUAV.Get(), giVisUAV.Get() };
         ctx->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
         ctx->Dispatch((UINT)budget, 1, 1);
@@ -4479,6 +4495,7 @@ struct D3D11RendererImpl
         ctx->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
         ID3D11ShaderResourceView* nullSrvs[7] = {};
         ctx->CSSetShaderResources(0, 7, nullSrvs);
+        unbindGiScene(ctx);
         ctx->CSSetShader(nullptr, nullptr, 0);
 
         giProbeCursor = (giProbeCursor + budget) % giProbeCount;
@@ -4489,7 +4506,6 @@ struct D3D11RendererImpl
     {
         glm::vec4 camPos, sunDir, sunColor, ambient, gridOrigin, gridCounts, reflParams, frame, rays;
         glm::vec4 lightPosRange[8], lightColorType[8], lightDirCos[8];
-        HE::GiReflGround ground;
     };
 
     // Builds the GI-reflection pipelines (compiled lazily on the first
@@ -4531,7 +4547,7 @@ struct D3D11RendererImpl
 
         bool ok = true;
         ComPtr<ID3DBlob> b;
-        if (ok && (ok = compile(std::string(kGiTraversalHLSL) + kGiReflCSHLSL, "GiReflCS", "cs_5_0", b)))
+        if (ok && (ok = compile(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiReflCSHLSL, "GiReflCS", "cs_5_0", b)))
             ok = SUCCEEDED(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &giReflCS));
         if (ok && (ok = compile(kGiReflBlurHLSL, "main", "ps_5_0", b)))
             ok = SUCCEEDED(device->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &giReflBlurPS));
@@ -4695,7 +4711,7 @@ struct D3D11RendererImpl
             cb.ambient    = glm::vec4(rw.ambient, 0.0f);
             cb.gridOrigin = glm::vec4(giGridOrigin, giProbeSpacing);
             cb.gridCounts = glm::vec4(glm::vec3(giGridCounts), static_cast<float>(giProbesPerRow));
-            cb.reflParams = glm::vec4(giReflMaxDistance, giReflMaxRoughness, giIndirectIntensity,
+            cb.reflParams = glm::vec4(HE::giReflRange(giReflMaxDistance, false), giReflMaxRoughness, giIndirectIntensity,
                                       atlasesValid ? 1.0f : 0.0f);
             // frame.w gates the glossy cone: derived from the ray count, not
             // from the tier, exactly as the GL/D3D12 port does.
@@ -4705,9 +4721,6 @@ struct D3D11RendererImpl
             const float radiansPerPixel = 2.0f / (std::max(std::abs(rw.camera.projection[1][1]), 1e-4f)
                                                    * static_cast<float>(std::max(sceneH, 1u)));
             cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, skyBaked ? 1.0f : 0.0f, radiansPerPixel);
-            // The tile landscape's ground: no mesh, marched in its height clipmap (updateGiAccel uploaded it).
-            const GiHeightfield* hf = giHfActive && giHfSRV ? HE::reflectedGround(rw.heightfields) : nullptr;
-            if (hf) cb.ground = HE::giReflGround(*hf, giHfTopLevel, giHfMaxH, giGroundLand, giGroundMaterial);
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (SUCCEEDED(ctx->Map(giReflCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
             { std::memcpy(mapped.pData, &cb, sizeof(cb)); ctx->Unmap(giReflCB.Get(), 0); }
@@ -4737,16 +4750,13 @@ struct D3D11RendererImpl
             ctx->CSSetConstantBuffers(0, 2, cbs);
             ID3D11UnorderedAccessView* uavs[1] = { giReflRawUAV.Get() };
             ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-            ID3D11ShaderResourceView* surfSrvs[3] = { giMatSRV.Get(), giTileSRV.Get(), hf ? giHfSRV.Get() : nullptr };   // t20 materials, t21 their tiles, t22 the ground's heights
-            ctx->CSSetShaderResources(20, 3, surfSrvs);
-            ID3D11SamplerState* samps[2] = { giLinearClamp.Get(), giLinearWrap.Get() };
-            ctx->CSSetSamplers(1, 2, samps);
+            bindGiScene(ctx, HE::reflectedGround(rw.heightfields), glm::vec4(float(giGroundLand + 1), float(giGroundMaterial), 0.0f, 0.0f));
             ctx->Dispatch(static_cast<UINT>((giReflW + 7) / 8), static_cast<UINT>((giReflH + 7) / 8), 1);
             ID3D11UnorderedAccessView* nullUavs[1] = {};
             ctx->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
             ID3D11ShaderResourceView* nullSrvs[13] = {};
             ctx->CSSetShaderResources(0, 13, nullSrvs);
-            ctx->CSSetShaderResources(20, 3, nullSrvs);
+            unbindGiScene(ctx);
             ctx->CSSetShader(nullptr, nullptr, 0);
         }
 
@@ -7213,8 +7223,8 @@ struct D3D11RendererImpl
 #if defined(_DEBUG)
             giFlags |= D3DCOMPILE_DEBUG;
 #endif
-            submit(std::string(kGiTraversalHLSL) + kGiShadowCSHLSL, "gi", "GiShadowCS", "cs_5_0", giFlags);
-            submit(std::string(kGiTraversalHLSL) + kGiProbeCSHLSL,  "gi", "GiProbeCS",  "cs_5_0", giFlags);
+            submit(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiShadowCSHLSL, "gi", "GiShadowCS", "cs_5_0", giFlags);
+            submit(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiProbeCSHLSL,  "gi", "GiProbeCS",  "cs_5_0", giFlags);
             submit(kGiGBufHLSL, "gi", "GiGBufVS", "vs_5_0", giFlags);
             submit(kGiGBufHLSL, "gi", "GiGBufPS", "ps_5_0", giFlags);
             submit(kGiGBufHLSL, "gi", "GiGBufVSInstanced", "vs_5_0", giFlags);
@@ -7224,7 +7234,7 @@ struct D3D11RendererImpl
             // first reflection frame, but the FXC compile itself is warmed
             // here like every other GI kernel — same source/entry/profile/
             // flags as the real compile() calls, so the cache key matches.
-            submit(std::string(kGiTraversalHLSL) + kGiReflCSHLSL, "gi_refl", "GiReflCS", "cs_5_0", giFlags);
+            submit(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiReflCSHLSL, "gi_refl", "GiReflCS", "cs_5_0", giFlags);
             submit(kGiReflBlurHLSL, "gi_refl", "main", "ps_5_0", giFlags);
             submit(kGiReflMixHLSL,  "gi_refl", "main", "ps_5_0", giFlags);
         }

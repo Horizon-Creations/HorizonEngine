@@ -3798,14 +3798,14 @@ float2 main(In i) : SV_Target
             submit(sceneSource, "scene", e, "vs_5_0", flags);
         // createGiPipelines
         submit(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiShadowCSHLSL, "gi", "GiShadowCS", "cs_5_0", flags);
-        submit(std::string(kGiTraversalHLSL) + kGiProbeCSHLSL,  "gi", "GiProbeCS",  "cs_5_0", flags);
+        submit(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiProbeCSHLSL,  "gi", "GiProbeCS",  "cs_5_0", flags);
         submit(kGiGBufHLSL, "gi", "GiGBufVS", "vs_5_0", flags);
         submit(kGiGBufHLSL, "gi", "GiGBufPS", "ps_5_0", flags);
         submit(kGiGBufHLSL, "gi", "GiGBufVSInstanced", "vs_5_0", flags);
         submit(kGiTemporalHLSL, "gi", "main", "ps_5_0", flags);
         submit(kGiAtrousHLSL,   "gi", "main", "ps_5_0", flags);
         // createGiReflPipelines (compiled lazily on the first reflection frame)
-        submit(std::string(kGiTraversalHLSL) + kGiReflCSHLSL, "gi", "GiReflCS", "cs_5_0", flags);
+        submit(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiReflCSHLSL, "gi", "GiReflCS", "cs_5_0", flags);
         submit(kGiReflBlurHLSL, "gi", "main", "ps_5_0", flags);
         submit(kGiReflMixHLSL,  "gi", "main", "ps_5_0", flags);
         // createSkinnedPipeline, createSSAOPipeline, createDebugLinePipeline, createUIPipeline
@@ -9305,9 +9305,9 @@ float2 main(In i) : SV_Target
     // Per-frame CBs (persistently mapped upload buffers, one slot per frame in flight).
     ComPtr<ID3D12Resource> giShadowCB[k_frameCount];   uint8_t* giShadowCBPtr[k_frameCount]{};
     ComPtr<ID3D12Resource> giCountCB[k_frameCount];    uint8_t* giCountCBPtr[k_frameCount]{};
-    // The tile landscape's GI height clipmap for the two shadow kernels (Thema 326; kGiHeightfieldHLSL and
-    // gi_shadow_hw.hlsl: b2 + t5). An R32F texture with a max pyramid in its mips; a replaced one waits out the frames
-    // in flight in giHfRetired. The block (b2) is bound on every dispatch, with w = 0 while there is no clipmap.
+    // The tile landscape's GI height clipmap (Thema 326; kGiHeightfieldHLSL: b2 + t22). An R32F texture with a max pyramid
+    // in its mips; a replaced one waits out the frames in flight in giHfRetired. The block (b2, one k_cbSlot per kernel:
+    // shadow, probes, reflections) is bound on every dispatch, with w = 0 while there is no clipmap.
     ComPtr<ID3D12Resource> giHfCB[k_frameCount];       uint8_t* giHfCBPtr[k_frameCount]{};
     ComPtr<ID3D12Resource> giHfTex, giHfUpload;
     uint64_t giHfVersion = 0, giHfKey = 0;
@@ -9372,7 +9372,6 @@ float2 main(In i) : SV_Target
         sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         sv.Texture2D.MipLevels = mips;
-        device->CreateShaderResourceView(giHfTex.Get(), &sv, giSrvCpu(k_giHfTable + 2));
         device->CreateShaderResourceView(giHfTex.Get(), &sv, giSrvCpu(k_giReflHf));
         HE_LOG_INFO(RHI, "D3D12Renderer: GI height field %ux%u, %u mips, max height %.2f", hf.res, hf.res, mips, giHfMaxH);
         return true;
@@ -9510,18 +9509,16 @@ float2 main(In i) : SV_Target
     //  [38..40] mix with blur:                    raw,  blur, gbufNorm
     //  [41..44] landscape weightmaps, the trace's table 2 (t8..t11; null views for an auto entry / none)
     //  [45] the GI-reflection sky cube (TextureCube, t12): the real sky a missed ray reads (renderSkyReflCube)
-    //  [46..49] the shadow kernel's table while the tile landscape's height clipmap is in: gbufPos (t0), gbufNorm (t1),
-    //           the clipmap (t5), a null view (t6)
+    //  [46..49] free
     //  [50..53] the trace's landscapes drawn from the RVT: their page tables (t14..t17; null views where a slot's
     //           landscape is not one). [54] the RVT pool's hot albedo (Texture2DArray, sRGB view, t18), [55] cold
     //           (BC7, t19) — one for every landscape, not per-slot. Same root parameter as [41..45] (a second range,
     //           registers are not contiguous with t8..t12 since t13 is the HW kernel's TLAS).
     //  [56] the tiles of the materials a hit shows (Texture2DArray, sRGB, t21), [57] the tile landscape's height clipmap
-    //       again (t22): a third range of the same root parameter.
+    //       (t22): a third range of the same root parameter, read by the shadow and probe kernels too.
     static constexpr UINT k_giSrvSlots   = 58;
     static constexpr UINT k_giReflTiles  = 56;
     static constexpr UINT k_giReflHf     = 57;
-    static constexpr UINT k_giHfTable    = 46;
     static constexpr UINT k_giReflLand   = 41;
     static constexpr UINT k_giReflSky    = 45;
     static constexpr UINT k_giReflRvtTables = 50; // t14..t17, 4 slots
@@ -9573,6 +9570,7 @@ float2 main(In i) : SV_Target
     ComPtr<ID3D12Resource> giTileTex;
     UINT                   giTileLayers = 0;
     int                    giGroundLand = -1, giGroundMaterial = 0;   // the tile landscape in the two tables, this frame
+    glm::vec3              giGroundAlbedo{ 0.0f };                    // and its mean colour, for the probes
 
     // Makes the tile array as large as the table wants it and writes the tiles that are new. Leaves it readable by
     // the trace. false = no array (nothing to bind).
@@ -9636,6 +9634,23 @@ float2 main(In i) : SV_Target
         barrier12(cl, giTileTex.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         m_retiredTextures.emplace_back(std::move(upload), static_cast<int>(k_frameCount) + 2);
         return true;
+    }
+
+    // What every GI trace reads besides its own table: the materials (t20) with their tiles (t21) for the holes in Masked
+    // ones, and the tile landscape's ground (t22 with its block b2, no mesh, so in no BLAS). `slot` = the kernel's part of
+    // giHfCB (0 shadow, 1 probes, 2 reflections), `ground` = its uGround (GiHeightfield.h). The compute root signature
+    // and giSrvHeap are bound. HE_GI_HEIGHTFIELD=0: no ground.
+    void bindGiScene(ID3D12GraphicsCommandList* cl, UINT fi, const RenderWorld& rw, UINT slot, const glm::vec4& ground)
+    {
+        updateGiTiles(cl);
+        static const bool s_hfOn = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD"); return !(v && v[0] == '0'); }();
+        HE::GiReflGround g;   // off. Never a TerrainComponent's field: its chunks are in the BVH and the TLAS
+        if (const GiHeightfield* hf = s_hfOn ? HE::reflectedGround(rw.heightfields) : nullptr; hf && ensureGiHeightfield(cl, *hf))
+            g = HE::giReflGround(*hf, giHfTopLevel, giHfMaxH, ground);
+        if (giHfCBPtr[fi]) std::memcpy(giHfCBPtr[fi] + static_cast<size_t>(slot) * k_cbSlot, &g, sizeof(g));
+        cl->SetComputeRootConstantBufferView(10, giHfCB[fi]->GetGPUVirtualAddress() + static_cast<UINT64>(slot) * k_cbSlot);
+        cl->SetComputeRootDescriptorTable(8, giSrvGpu(k_giReflLand));
+        cl->SetComputeRootShaderResourceView(11, giMatSB[fi]->GetGPUVirtualAddress());
     }
 
     // Writes the store's nodes or triangles into `sb` (a persistently mapped
@@ -9710,11 +9725,10 @@ float2 main(In i) : SV_Target
                 giLandsCpu.push_back(g);
                 giLandWeightIds.push_back(autoLand ? HE::UUID{} : ls.weightmapId);
             }
-        if (giReflEnabled)
-        {
-            giGroundLand     = rw.tileLandscapeIndex >= 0 ? landRemap[static_cast<size_t>(rw.tileLandscapeIndex)] : -1;
-            giGroundMaterial = giSurfaces.addGround(rw.tileLandscapeMaterial);
-        }
+        const bool tileLand = rw.tileLandscapeIndex >= 0 && static_cast<size_t>(rw.tileLandscapeIndex) < rw.landscapes.size();
+        giGroundLand     = tileLand ? landRemap[static_cast<size_t>(rw.tileLandscapeIndex)] : -1;
+        giGroundMaterial = giSurfaces.addGround(rw.tileLandscapeMaterial);
+        giGroundAlbedo   = giSurfaces.groundAlbedo(giGroundMaterial, tileLand ? &rw.landscapes[static_cast<size_t>(rw.tileLandscapeIndex)] : nullptr);
         auto resolveRange = [&](const HE::UUID& id) -> GIBlasRange
         {
             if (const GIBlasRange* r = giBlas.find(id)) return *r;
@@ -9789,9 +9803,11 @@ float2 main(In i) : SV_Target
                     di.InstanceID   = static_cast<UINT>(giInstancesCpu.size() - 1);
                     di.InstanceMask = 0xFF;
                     di.InstanceContributionToHitGroupIndex = 0;
-                    // Opaque (SW kernels have no any-hit shading) + no facing
-                    // cull (the SW Moeller-Trumbore is two-sided).
-                    di.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE |
+                    // Opaque, unless a material has holes: then the kernels are
+                    // asked for each of its triangles. No facing cull (the SW
+                    // Moeller-Trumbore is two-sided).
+                    di.Flags = (inst.materials < 0 ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE
+                                                   : D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE) |
                                D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
                     di.AccelerationStructure = hb.as->GetGPUVirtualAddress();
                     giHwInstancesCpu.push_back(di);
@@ -9858,7 +9874,6 @@ float2 main(In i) : SV_Target
                 std::memcpy(giReflInstancePtr[fi], giReflInstancesCpu.data(),
                             static_cast<size_t>(reflNeed) * sizeof(GIInstanceGpu));
         }
-        if (giReflEnabled)
         {
             // The materials those instances name, same growth convention.
             const std::vector<HE::GiMaterialGpu>& mats = giSurfaces.materials();
@@ -9874,6 +9889,10 @@ float2 main(In i) : SV_Target
                 giMatCapacity[fi] = giMatSB[fi] ? cap : 0;
             }
             if (giMatPtr[fi]) std::memcpy(giMatPtr[fi], mats.data(), mats.size() * sizeof(HE::GiMaterialGpu));
+            else giInstanceCount = 0;
+        }
+        if (giReflEnabled)
+        {
             // The landscape table's ring slot, same growth convention. Never empty: a root SRV needs an address, and
             // the kernel gates every read on the table's size and the instance's index.
             const UINT landNeed = static_cast<UINT>(std::max<size_t>(giLandsCpu.size(), 1));
@@ -10062,7 +10081,7 @@ float2 main(In i) : SV_Target
             params[11].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_SRV;
             params[11].Descriptor       = { 20, 0 };
             params[11].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-            // [10] CBV b2 = the height clipmap's block of the two shadow kernels (GiHfCB). The other kernels never name it.
+            // [10] CBV b2 = the height clipmap's block (GiHfCB).
             params[10].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_CBV;
             params[10].Descriptor       = { 2, 0 };
             params[10].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -10089,22 +10108,19 @@ float2 main(In i) : SV_Target
             params[6].DescriptorTable.NumDescriptorRanges = 1;
             params[6].DescriptorTable.pDescriptorRanges   = &uavRange;
             params[6].ShaderVisibility                    = D3D12_SHADER_VISIBILITY_ALL;
-            // [7] root SRV t7 = the DXR TLAS for the HW RayQuery kernel
-            // variants (bound as a raw GPU VA via SetComputeRootShaderResource-
-            // View — acceleration structures need no descriptor). The SW
-            // kernels never reference t7, so leaving it unset is legal, and a
-            // superset root signature keeps ONE binding path for both variants.
+            // [7] root SRV t7 = the reflection trace's landscape table.
             params[7].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_SRV;
             params[7].Descriptor       = { 7, 0 }; // t7
             params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-            // The reflection trace (SW kernel only, which never names the TLAS) binds its landscape TABLE to this
-            // same root SRV: a root SRV is just a buffer address, whether it names a structured buffer or a TLAS.
             params[8].ParameterType                       = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
             params[8].DescriptorTable.NumDescriptorRanges = 3;
             params[8].DescriptorTable.pDescriptorRanges   = landRanges;
             params[8].ShaderVisibility                    = D3D12_SHADER_VISIBILITY_ALL;
-            // [9] root SRV t13 = the TLAS of the HW reflection kernel (gi_refl_hw.hlsl). The shadow/probe HW kernels name it t7;
-            // the reflection trace needs t7 for its landscape table, so its TLAS lives here.
+            // [9] root SRV t13 = the DXR TLAS for the HW RayQuery kernel
+            // variants (bound as a raw GPU VA via SetComputeRootShaderResource-
+            // View — acceleration structures need no descriptor). The SW
+            // kernels never reference it, so leaving it unset is legal, and a
+            // superset root signature keeps ONE binding path for both variants.
             params[9].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_SRV;
             params[9].Descriptor       = { 13, 0 };
             params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -10170,7 +10186,7 @@ float2 main(In i) : SV_Target
         ok = ok && compile(kGiGBufHLSL, "GiGBufVS", "vs_5_0", gbufVS)
                 && compile(kGiGBufHLSL, "GiGBufPS", "ps_5_0", gbufPS)
                 && compile(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiShadowCSHLSL, "GiShadowCS", "cs_5_0", shadowCS)
-                && compile(std::string(kGiTraversalHLSL) + kGiProbeCSHLSL, "GiProbeCS", "cs_5_0", probeCS)
+                && compile(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiProbeCSHLSL, "GiProbeCS", "cs_5_0", probeCS)
                 && compile(kFSTriangleVS, "main", "vs_5_0", fsVS)
                 && compile(kGiTemporalHLSL, "main", "ps_5_0", temporalPS)
                 && compile(kGiAtrousHLSL, "main", "ps_5_0", atrousPS);
@@ -10254,8 +10270,8 @@ float2 main(In i) : SV_Target
         {
             giShadowCB[f]   = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giShadowCBPtr[f]));
             giCountCB[f]    = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giCountCBPtr[f]));
-            giHfCB[f]       = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giHfCBPtr[f]));
-            if (giHfCBPtr[f]) std::memset(giHfCBPtr[f], 0, k_cbSlot);   // w = 0: no height clipmap
+            giHfCB[f]       = createUploadBuffer(k_cbSlot * 3, reinterpret_cast<void**>(&giHfCBPtr[f]));
+            if (giHfCBPtr[f]) std::memset(giHfCBPtr[f], 0, k_cbSlot * 3);   // w = 0: no height clipmap
             giTemporalCB[f] = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giTemporalCBPtr[f]));
             giAtrousCB[f]   = createUploadBuffer(HE::kGIShadowAtrousIterations * k_cbSlot,
                                                  reinterpret_cast<void**>(&giAtrousCBPtr[f]));
@@ -10752,7 +10768,7 @@ float2 main(In i) : SV_Target
             return true;
         };
         ComPtr<ID3DBlob> cs, fsVS, blurPS, mixPS;
-        if (!(compile(std::string(kGiTraversalHLSL) + kGiReflCSHLSL, "GiReflCS", "cs_5_0", cs)
+        if (!(compile(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiReflCSHLSL, "GiReflCS", "cs_5_0", cs)
            && compile(kFSTriangleVS, "main", "vs_5_0", fsVS)
            && compile(kGiReflBlurHLSL, "main", "ps_5_0", blurPS)
            && compile(kGiReflMixHLSL,  "main", "ps_5_0", mixPS)))
@@ -10809,7 +10825,6 @@ float2 main(In i) : SV_Target
     {
         glm::vec4 camPos, sunDir, sunColor, ambient, gridOrigin, gridCounts, reflParams, frame, rays;
         glm::vec4 lightPosRange[8], lightColorType[8], lightDirCos[8];
-        HE::GiReflGround ground;
     };
 
     // Result chain at the prepass' size. Rebuilt whenever ensureGiShadowTargets
@@ -11062,12 +11077,8 @@ float2 main(In i) : SV_Target
             cb.ambient    = glm::vec4(rw.ambient, 0.0f);
             cb.gridOrigin = glm::vec4(giGridOrigin, giProbeSpacing);
             cb.gridCounts = glm::vec4(glm::vec3(giGridCounts), static_cast<float>(giProbesPerRow));
-            // The ray query pays next to nothing for a long ray (Vulkan: GIRefl 0.02 ms at 200, 1500 and 4000 m), and the 200 m the
-            // software kernels need to stay cheap cut a hill 300 m away in half in a lake's mirror and left the far shore and
-            // the horizon out of every water reflection: what lies past the limit falls back to the sky, which has no terrain.
-            constexpr float kHwReflMinDistance = 4000.0f;
-            cb.reflParams = glm::vec4(hwRefl ? std::max(giReflMaxDistance, kHwReflMinDistance) : giReflMaxDistance,
-                                      giReflMaxRoughness, giIndirectIntensity, irr ? 1.0f : 0.0f);
+            cb.reflParams = glm::vec4(HE::giReflRange(giReflMaxDistance, hwRefl), giReflMaxRoughness,
+ giIndirectIntensity, irr ? 1.0f : 0.0f);
             // frame.w gates the glossy cone: derived from the ray count, not from the
             // tier, exactly as the GL port does (a ladder that read 1/1/4 otherwise).
             cb.frame      = glm::vec4(giReflFrameSeed, static_cast<float>(giShadowW),
@@ -11078,10 +11089,6 @@ float2 main(In i) : SV_Target
             const float radiansPerPixel = 2.0f / (std::max(std::abs(rw.camera.projection[1][1]), 1e-4f)
                                                    * static_cast<float>(std::max(outputHeight, 1)));
             cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, skyReflValid ? 1.0f : 0.0f, radiansPerPixel);
-            // The tile landscape's ground: no mesh, marched in its height clipmap (HE_GI_HEIGHTFIELD=0 as for the shadows).
-            static const bool s_hfOn = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD"); return !(v && v[0] == '0'); }();
-            if (const GiHeightfield* hf = s_hfOn ? HE::reflectedGround(rw.heightfields) : nullptr; hf && ensureGiHeightfield(cl, *hf))
-                cb.ground = HE::giReflGround(*hf, giHfTopLevel, giHfMaxH, giGroundLand, giGroundMaterial);
             if (giReflCBPtr[fi]) std::memcpy(giReflCBPtr[fi], &cb, sizeof(cb));
             // The count CB is also written by the shadow/probe dispatches (same
             // value); a reflection-only frame has neither, so it is written here too.
@@ -11113,7 +11120,7 @@ float2 main(In i) : SV_Target
             ID3D12Resource* landTex[4] = {};
             if (giLandSB[fi])
                 cl->SetComputeRootShaderResourceView(7, giLandSB[fi]->GetGPUVirtualAddress());
-            cl->SetComputeRootShaderResourceView(11, giMatSB[fi]->GetGPUVirtualAddress());
+            bindGiScene(cl, fi, rw, 2, glm::vec4(float(giGroundLand + 1), float(giGroundMaterial), 0.0f, 0.0f));
             for (UINT k = 0; k < 4; ++k)
             {
                 if (k < giLandWeightIds.size() && !(giLandWeightIds[k] == HE::UUID{}))
@@ -11149,7 +11156,6 @@ float2 main(In i) : SV_Target
                 for (ID3D12Resource* r : rvtBarriered)
                     if (r) barrier12(cl, r, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kBoth);
             }
-            cl->SetComputeRootDescriptorTable(8, giSrvGpu(k_giReflLand));
             cl->Dispatch(static_cast<UINT>((giShadowW + 7) / 8), static_cast<UINT>((giShadowH + 7) / 8), 1);
             for (UINT k = 0; k < 4; ++k)
                 if (landBarriered[k]) barrier12(cl, landBarriered[k], kBoth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -11364,27 +11370,6 @@ float2 main(In i) : SV_Target
             if (giShadowCBPtr[fi]) std::memcpy(giShadowCBPtr[fi], &scb, sizeof(scb));
             glm::ivec4 cnt(giInstanceCount, 0, 0, 0);
             if (giCountCBPtr[fi]) std::memcpy(giCountCBPtr[fi], &cnt, sizeof(cnt));
-            // The tile landscape's height clipmap (never a TerrainComponent's field: its chunks are in the BVH and the TLAS
-            // here). On: the kernels' own table with the clipmap at t5; off: the usual one and w = 0 in the block.
-            static const bool s_hfOn = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD"); return !(v && v[0] == '0'); }();
-            const GiHeightfield* tileHf = (s_hfOn && rw.heightfields.size() == 1 && rw.heightfields[0].key == kLandscapeGiHeightfieldKey)
-                                              ? &rw.heightfields[0] : nullptr;
-            const bool hfOn = tileHf && ensureGiHeightfield(cl, *tileHf);
-            {
-                struct { glm::mat4 worldToLocal; glm::vec4 p, p2; } hcb{};
-                if (hfOn)
-                {
-                    hcb.worldToLocal = tileHf->worldToLocal;
-                    hcb.p  = glm::vec4(1.0f / std::max(tileHf->size.x, 1e-4f), 1.0f / std::max(tileHf->size.y, 1e-4f),
-                                       float(tileHf->res - 1), 1.0f);
-                    hcb.p2 = glm::vec4(float(giHfTopLevel), giHfMaxH, 0.0f, 512.0f);
-                    srvIntoHeapSlot(giGBufPosTex.Get(),  kGiGBufPosFormat,               giSrvCpu(k_giHfTable + 0));
-                    srvIntoHeapSlot(giGBufNormTex.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, giSrvCpu(k_giHfTable + 1));
-                    srvIntoHeapSlot(nullptr,             DXGI_FORMAT_R16G16_FLOAT,       giSrvCpu(k_giHfTable + 3));
-                }
-                if (giHfCBPtr[fi]) std::memcpy(giHfCBPtr[fi], &hcb, sizeof(hcb));
-            }
-
             if (giRawState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
             {
                 barrier12(cl, giRawTex.Get(), giRawState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -11406,15 +11391,15 @@ float2 main(In i) : SV_Target
             cl->SetPipelineState(shadowPso);
             cl->SetComputeRootConstantBufferView(0, giShadowCB[fi]->GetGPUVirtualAddress());
             cl->SetComputeRootConstantBufferView(1, giCountCB[fi]->GetGPUVirtualAddress());
-            cl->SetComputeRootDescriptorTable(2, giSrvGpu(hfOn ? k_giHfTable : 0u));
+            cl->SetComputeRootDescriptorTable(2, giSrvGpu(0));
             cl->SetComputeRootShaderResourceView(3, giNodeSB->GetGPUVirtualAddress());
             cl->SetComputeRootShaderResourceView(4, giTriSB->GetGPUVirtualAddress());
             cl->SetComputeRootShaderResourceView(5, giInstanceSB[fi]->GetGPUVirtualAddress());
             cl->SetComputeRootDescriptorTable(6, giSrvGpu(4)); // u0 = raw
-            cl->SetComputeRootConstantBufferView(10, giHfCB[fi]->GetGPUVirtualAddress()); // b2 = GiHfCB (w = 0: off)
+            bindGiScene(cl, fi, rw, 0, glm::vec4(0.0f));
 #if HE_D3D12_DXR
-            if (giUseHwThisFrame) // t7 = the TLAS, bound as a raw GPU VA
-                cl->SetComputeRootShaderResourceView(7, giTlasBuf[fi]->GetGPUVirtualAddress());
+            if (giUseHwThisFrame) // t13 = the TLAS, bound as a raw GPU VA
+                cl->SetComputeRootShaderResourceView(9, giTlasBuf[fi]->GetGPUVirtualAddress());
 #endif
             cl->Dispatch(static_cast<UINT>((giShadowW + 7) / 8),
                          static_cast<UINT>((giShadowH + 7) / 8), 1);
@@ -11573,9 +11558,10 @@ float2 main(In i) : SV_Target
         cl->SetComputeRootShaderResourceView(4, giTriSB->GetGPUVirtualAddress());
         cl->SetComputeRootShaderResourceView(5, giInstanceSB[fi]->GetGPUVirtualAddress());
         cl->SetComputeRootDescriptorTable(6, giSrvGpu(6)); // u0 = irr, u1 = vis
+        bindGiScene(cl, fi, rw, 1, glm::vec4(giGroundAlbedo, 0.0f));
 #if HE_D3D12_DXR
-        if (giUseHwThisFrame) // t7 = the TLAS, bound as a raw GPU VA
-            cl->SetComputeRootShaderResourceView(7, giTlasBuf[fi]->GetGPUVirtualAddress());
+        if (giUseHwThisFrame) // t13 = the TLAS, bound as a raw GPU VA
+            cl->SetComputeRootShaderResourceView(9, giTlasBuf[fi]->GetGPUVirtualAddress());
 #endif
         cl->Dispatch(static_cast<UINT>(budget), 1, 1);
 

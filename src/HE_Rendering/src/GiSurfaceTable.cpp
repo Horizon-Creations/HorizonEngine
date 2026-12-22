@@ -206,6 +206,14 @@ glm::vec3 GiSurfaceTable::meanAlbedo(const RenderObject& obj, int32_t run) const
 	return (it != m_runMean.end() ? it->second : obj.baseColor) * objectTint(obj);
 }
 
+glm::vec3 GiSurfaceTable::groundAlbedo(int32_t material, const GiLandscape* autoLand) const
+{
+	const glm::vec3 c = autoLand && autoLand->layerCount == kGiLandAuto
+	                      ? giAutoLandscapeAlbedo(*autoLand, glm::vec3(0.0f, -1.0e9f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f))   // flat, no snow
+	                      : meanOf(m_gpu[static_cast<size_t>(material)]);
+	return glm::clamp(c, glm::vec3(0.0f), glm::vec3(1.0f));
+}
+
 GiSurfaceTable::Material GiSurfaceTable::resolve(const UUID& materialId, const RenderObject& obj)
 {
 	Material out;

@@ -75,6 +75,8 @@ public:
 	// The tile landscape's ground, which is no object: its material's MEAN colour (it has no mesh UV to read a
 	// picture with), a plain grey-green without one. An index into materials().
 	int32_t addGround(const UUID& materialId);
+	// That ground in one colour, for the probes. `autoLand` = its landscape entry when it has an auto landscape material.
+	glm::vec3 groundAlbedo(int32_t material, const GiLandscape* autoLand) const;
 	// The factor on top of the material's colour that is the OBJECT's: its tint, and the object's own colour
 	// when it has no material at all.
 	static glm::vec3 objectTint(const RenderObject& obj) { return glm::vec3(obj.instanceTint); }

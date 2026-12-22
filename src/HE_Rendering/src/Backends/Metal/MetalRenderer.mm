@@ -19917,7 +19917,7 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 			m_renderWorld.camera.projection * m_renderWorld.camera.view;
 		rp.invViewProj  = glm::inverse(viewProj);
 		rp.prevViewProj = m_giReflPrevViewProj;
-		rp.camPos       = glm::vec4(m_renderWorld.camera.position, m_giReflMaxDistance);
+		rp.camPos       = glm::vec4(m_renderWorld.camera.position, HE::giReflRange(m_giReflMaxDistance, m_giHwRt));
 		rp.texSize      = glm::vec4(static_cast<float>(tw), static_cast<float>(th),
 		                            m_giReflMaxRoughness, fieldValid ? 1.0f : 0.0f);
 		// Same dominant-directional pick as the GI shadow/probe passes — the
