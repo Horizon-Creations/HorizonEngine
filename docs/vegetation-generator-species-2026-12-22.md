@@ -12,11 +12,11 @@ data, so a save never leaves a file that does not load.
 ## Handoff
 
 - **Topic / step:** 363 vegetation generator, step 2 (species description)
-- **Branch:** `claude/vegetation-generator-season-material-defaults`
+- **Branch / commit:** `claude/vegetation-generator-season-material-defaults` @ `4f7e7bbac` (pushed: yes)
 - **Done:** species struct, four presets (`vegetationPresets()`), JSON file save/load. No mesh, material or editor.
 - **Files touched:** `src/HE_Tools/src/VegetationGen/VegetationSpecies.{h,cpp}`, `src/HE_Tools/CMakeLists.txt` (part of `HorizonImporters`), `tests/test_vegetation_species.cpp`, `tests/CMakeLists.txt`
-- **Verified:** `he_tests` on macOS, Release (`test_vegetation_species.cpp`, then the full suite through ctest).
-- **Not verified:** Windows/Linux builds, Debug, CI. The preset values have never been turned into a mesh.
+- **Verified:** macOS, Release: `test_vegetation_species.cpp` 5 cases / 57 assertions; full `ctest -j6` 419/419.
+- **Not verified:** Windows/Linux builds and Debug locally (CI was started after the push). The preset values have never been turned into a mesh. No formatter config in the repo, so none was run.
 - **Decisions taken:** `lodCount` counts LOD 0 too (1..8 = 1 + `FoliageLayer::kMaxLods`). `trunkHeight` 0 means no woody stem. `leafCards` doubles as blade/frond count for grass and fern.
 - **Traps:** a new field goes into the struct and into `speciesFields`/`branchFields`, and gets a non-default value in the test; otherwise it is silently not saved.
 - **Next steps:** 1. Mesh generation from a species (integer RNG only, for determinism across compilers; see `docs/research/physik-vegetation-navigation.md` §2). 2. Tune the preset values once they can be seen.
