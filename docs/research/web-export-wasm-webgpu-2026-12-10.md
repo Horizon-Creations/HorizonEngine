@@ -206,17 +206,21 @@ WebGL2-Fallback.
   Fällen aus 51 HE_Core-Testdateien sind 596 grün, die 13 anderen brauchen einen echten Thread, eine ladbare
   Bibliothek oder einen noch wartenden Job (die übrigen Fälle aus `test_jobsystem` mit eigenen Workern liefen dort nicht mit).
   Dazu fünf Web-Fälle (Pool, Process/DynLib, IntegrityProbe, Log-Banner, Jolt-Kugel auf Boden + entt); das Testprojekt
-  liegt nicht im Repo. Desktop (Windows, Release): `ctest` 420 von 420 grün, mit drei neuen Fällen für `ThreadPool(0)`.
-- **Not verified:** im Browser (nur node), `Application`/`Window` zur Laufzeit, Größe der fertigen wasm, Linux und macOS lokal.
+  liegt nicht im Repo. Desktop (Windows, Release): `ctest` 419 von 420 grün, `sdk_example_project` danach in der
+  MSVC-Umgebung auch (ohne `vcvars64` findet sein Compiler-Test `rc`/`mt` nicht); drei neue Fälle für `ThreadPool(0)`.
+- **Not verified:** im Browser (nur node), `Application`/`Window` zur Laufzeit, Größe der fertigen wasm, Debug-Build, Linux und
+  macOS (CI).
 - **Traps:**
   - Unter Windows ruft `emsdk_env.sh` `python3` auf und scheitert am Store-Platzhalter: `EMSDK_PYTHON`, `EM_CONFIG` und
     `PATH` von Hand setzen. `emcmake cmake -G Ninja` konfiguriert dort sonst ohne Änderung.
   - `std::mutex` sperrt im Web nie: ein doppeltes Lock fällt dort nicht auf, auf dem Desktop mit `ThreadPool(0)` schon.
   - `std::thread` und `std::async(launch::async)` werfen im Web `system_error`; ein `cv.wait` auf einen anderen Thread kehrt nie zurück.
-  - Ein Job, der sich selbst immer wieder nachplant, verschachtelt im synchronen Pool den Stack. In der Laufzeit gibt es keinen.
+  - Ein Job, der sich selbst immer wieder nachplant, verschachtelt im synchronen Pool den Stack. Die
+    Job-Körper in HE_Core und HE_Scene tun das nicht (gelesen; was sie aufrufen, nicht verfolgt).
 - **Pending für Schritt 4 und 5 (werfen im Web):** `GameApplication.cpp:472` (Audio-Init), `SkyNoise3D.cpp:43`,
   `AntiCheatTelemetry.cpp:184`, `EngineApi.cpp:3680`, `LandscapePackBuild.cpp:82/618`; `PhysicsWorld.cpp:519` nimmt
-  `JPH::JobSystemThreadPool`. Die Aufrufer des Pools in HE_Scene halten beim Einreihen keine Sperre (durchgesehen).
+  `JPH::JobSystemThreadPool`. Die Pool-Aufrufer in HE_Scene passen zum synchronen Pool: keiner hält beim Einreihen in seiner
+  Funktion eine Sperre, Ergebnisse holen sie erst im nächsten `update()` ab (gelesen, unter wasm noch nicht gelaufen).
   `platformName()` in `HardwareInfo.cpp` meldet im Web „unknown", die Profiler-Aufnahme (`Application.cpp:1320`) „Linux".
 - **Link-Flags für HorizonGame:** `-sALLOW_MEMORY_GROWTH` und ein größerer `-sSTACK_SIZE` (Vorgabe 64 KB; der Test lief mit
   8 MB, wie der Desktop). `-fwasm-exceptions` kommt schon aus der Root-`CMakeLists.txt`.
