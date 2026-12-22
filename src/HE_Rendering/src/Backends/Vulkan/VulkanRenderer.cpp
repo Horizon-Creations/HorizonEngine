@@ -11346,7 +11346,7 @@ void VulkanRenderer::updateShadowCache(VkCommandBuffer cmd, bool ground)
     fold(m_fol.active); fold(reinterpret_cast<uintptr_t>(m_world)); fold(m_shadowLayoutValid && m_shadowStaticValid);
     if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
     m_shadowCache.begin(m_renderWorld.shadow, static_cast<int>(m_shadowSize), epoch, m_renderWorld.worldOrigin);
-    m_shadowCache.trackObjects(m_renderWorld);
+    m_shadowCache.trackObjects(m_renderWorld, m_contentManager);
     const glm::vec3 cam = m_renderWorld.camera.position;
     const bool moved = m_shadowCache.cameraMoved(cam, m_shadowCacheCam);   // a floating-origin shift is no move
     m_shadowCacheCam = cam;
@@ -12175,6 +12175,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                 continue;
             }
             for (; v < static_cast<size_t>(nCsmViews) && kinds[v].layer == c && kinds[v].pass == 1; ++v) renderView(v, m_shadowStaticFB[c]);
+            if (v < static_cast<size_t>(nCsmViews) && kinds[v].layer == c && kinds[v].pass == 0) renderView(v++, m_shadowFB[c]);   // drawn direct
             const size_t firstFinal = v;
             for (; v < static_cast<size_t>(nCsmViews) && kinds[v].layer == c && kinds[v].pass == 2; ++v)   // the static casters, as kept
             {

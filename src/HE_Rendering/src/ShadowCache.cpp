@@ -1,4 +1,5 @@
 #include "HorizonRendering/ShadowCache.h"
+#include <ContentManager/ContentManager.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -49,6 +50,9 @@ bool overlaps(const ShadowPageCache::Rect& a, const ShadowPageCache::Rect& b)
     return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 }
 
+// A caster whose triangles are not known: it alone puts the scene over finish()'s cost gate (the sums are 64-bit).
+constexpr uint32_t kUnknownTris = ~0u;
+
 // All of a caster but where it is (pos, box), which a floating-origin shift moves.
 uint64_t casterHash(const RenderObject& o)
 {
@@ -72,6 +76,7 @@ void ShadowPageCache::begin(const ShadowData& shadow, int res, uint64_t epoch, c
     const int n = std::clamp(shadow.enabled ? shadow.cascadeCount : 0, 0, ShadowData::kMaxCascades);
     const bool fresh = !m_valid || n != m_count || res != m_res || epoch != m_epoch;
     m_count = n; m_res = res; m_epoch = epoch; m_valid = n > 0;
+    m_gate = false;
     for (int c = 0; c < n; ++c)
     {
         Cascade& o = m_out[c];
@@ -150,8 +155,23 @@ void ShadowPageCache::mark(const AABB& box, bool staticToo)
     }
 }
 
-void ShadowPageCache::trackObjects(const RenderWorld& world)
+uint32_t ShadowPageCache::trianglesOf(const RenderObject& o)
 {
+    if (!m_content || o.isCluster()) return kUnknownTris;
+    TriCount& e = m_triCounts[std::hash<HE::UUID>{}(o.meshAssetId) & 63u];
+    if (!e.tris || e.id != o.meshAssetId)
+    {
+        const StaticMeshAsset* m = m_content->getStaticMesh(o.meshAssetId);
+        e = { o.meshAssetId, m && !m->indices.empty() ? static_cast<uint32_t>(m->indices.size() / 3) : kUnknownTris };
+    }
+    return e.tris;
+}
+
+void ShadowPageCache::trackObjects(const RenderWorld& world, const ContentManager* content)
+{
+    m_content = content;
+    m_gate = content != nullptr;
+    std::fill(std::begin(m_triCounts), std::end(m_triCounts), TriCount{});
     // A map of 100k casters rebuilt every frame (a node each) cost 20+ ms on D3D12 (scene d, step 20), comparing all of
     // them in flat lists still 3-5 ms (step 28). The extractor says which slots of the static prefix it rebuilt
     // (dirtyObjects): only those are looked at, as long as no walk was missed, nothing was shifted and the casters stay
@@ -165,25 +185,33 @@ void ShadowPageCache::trackObjects(const RenderWorld& world)
     m_recheck = world.objectsAllDirty;
 
     uint32_t lastEntity = ~0u, ordinal = 0;
+    uint64_t tris = 0;   // of the casters taken
     auto take = [&](const RenderObject& o)   // o's place in m_objectsNow, -1 when it casts nothing
     {
         ordinal = o.entityId == lastEntity ? ordinal + 1 : 0;
         lastEntity = o.entityId;
         if (!o.castsShadow) return -1;
-        m_objectsNow.push_back(Tracked{ (uint64_t(o.entityId) << 32) | ordinal, casterHash(o), glm::vec3(o.transform[3]), o.worldBounds });
+        const uint32_t t = trianglesOf(o);
+        tris += t;
+        m_objectsNow.push_back(Tracked{ (uint64_t(o.entityId) << 32) | ordinal, casterHash(o), glm::vec3(o.transform[3]), o.worldBounds, t });
         return static_cast<int>(m_objectsNow.size()) - 1;
     };
     if (!partial || !trackDirty(world))
     {
         m_objectsNow.clear();
         m_slot.resize(n);
+        tris = 0;
         for (size_t i = 0; i < n; ++i) m_slot[i] = take(objects[i]);
+        m_prefixTris = tris;
         compareList(m_prefix);
     }
     m_objectsNow.clear();
     lastEntity = ~0u;
+    tris = 0;
     for (size_t i = n; i < objects.size(); ++i) take(objects[i]);
+    m_tailTris = tris;
     compareList(m_tail);
+    m_content = nullptr;
 }
 
 bool ShadowPageCache::trackDirty(const RenderWorld& world)
@@ -196,8 +224,12 @@ bool ShadowPageCache::trackDirty(const RenderWorld& world)
         if (i < 0) continue;
         Tracked& was = m_prefix[static_cast<size_t>(i)];
         if (static_cast<uint32_t>(was.key >> 32) != o.entityId) return false;   // another entity moved into the slot
-        const Tracked now{ was.key, casterHash(o), glm::vec3(o.transform[3]), o.worldBounds };
-        if (was.hash != now.hash || !samePlace(was, now)) { markWas(was.box); mark(now.box); was = now; }
+        Tracked now{ was.key, casterHash(o), glm::vec3(o.transform[3]), o.worldBounds, was.tris };
+        if (was.hash == now.hash && samePlace(was, now)) continue;
+        now.tris = trianglesOf(o);   // another mesh or level; a mesh that became resident changes the bounds
+        m_prefixTris += now.tris;
+        m_prefixTris -= was.tris;
+        markWas(was.box); mark(now.box); was = now;
     }
     return true;
 }
@@ -279,6 +311,7 @@ void ShadowPageCache::trackFoliage(const std::vector<FoliageGpuLayer>& layers, b
         for (const FoliageGpuJob& j : L.jobs)
         {
             if (!j.castsShadow) continue;
+            m_gate = false;   // GPU foliage counts as expensive
             uint64_t h = lh;
             h = mixv(h, j.count); h = mixv(h, j.level); h = mixv(h, j.levelMask); h = mixv(h, j.keep);
             const uint64_t key = mixv(mixv(1469598103934665603ull, li), j.first);
@@ -312,13 +345,29 @@ void ShadowPageCache::finish()
         if (full) { list.clear(); covered = area; }
         return static_cast<uint32_t>(covered / (int64_t(kPage) * kPage));
     };
+    // The cost gate. A moved cascade costs copies of nearly the whole static and final map (through the scratch layer),
+    // drawing the casters costs their triangles. With few of them a moved cascade is drawn straight into the final map,
+    // as without the cache; its static map is rebuilt when something needs it again. RTX 4070, 2048² (step 28): 0.8M
+    // caster triangles lose 0.2-0.4 ms to the copies, 2.7M break even, 8M win 1.5 ms. GPU foliage counts as expensive.
+    // shortcut: all casters of the world are counted, not those in the cascade: a big world with few casters nearby
+    // keeps paying the copies; count per cascade if such a scene shows up.
+    const bool cheap = m_gate && m_prefixTris + m_tailTris < static_cast<uint64_t>(area / 2);
     for (int c = 0; c < m_count; ++c)
     {
         Cascade& o = m_out[c];
+        const bool moved = o.shiftX != 0 || o.shiftY != 0;   // never on a cascade that is full already (begin)
+        o.direct = cheap && moved;
+        if (o.direct || (m_staleStatic[c] && (moved || o.full || !o.rects.empty())))
+        {
+            o.full = o.fullStatic = true;
+            o.shiftX = o.shiftY = 0;
+        }
+        if (o.fullStatic) m_staleStatic[c] = o.direct;
         o.staticPages = settle(o.staticRects, o.fullStatic);
         if (o.fullStatic) o.full = true;
         o.pages  = settle(o.rects, o.full);
         o.render = o.full || !o.rects.empty();
+        if (o.direct) o.staticPages = 0;
     }
 }
 

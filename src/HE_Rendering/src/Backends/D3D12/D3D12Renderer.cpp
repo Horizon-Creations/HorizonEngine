@@ -17391,7 +17391,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 fold(reinterpret_cast<uintptr_t>(m_world)); fold(p.m_fol.active);
                 if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
                 p.shadowCache.begin(csm, p.shadowSize, epoch, p.m_renderWorld.worldOrigin);
-                p.shadowCache.trackObjects(p.m_renderWorld);
+                p.shadowCache.trackObjects(p.m_renderWorld, m_contentManager);
                 const glm::vec3 cam = p.m_renderWorld.camera.position;
                 const bool moved = p.shadowCache.cameraMoved(cam, p.shadowCacheCam);   // a floating-origin shift is no move
                 p.shadowCacheCam = cam;

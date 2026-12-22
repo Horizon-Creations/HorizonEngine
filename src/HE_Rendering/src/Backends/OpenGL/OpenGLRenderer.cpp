@@ -13760,7 +13760,7 @@ bool OpenGLRenderer::UpdateShadowCache()
 	fold(reinterpret_cast<uintptr_t>(m_world));
 	if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
 	m_shadowCache.begin(m_renderWorld.shadow, m_shadowSize, epoch, m_renderWorld.worldOrigin);
-	m_shadowCache.trackObjects(m_renderWorld);
+	m_shadowCache.trackObjects(m_renderWorld, m_contentManager);
 	const glm::vec3 cam = m_renderWorld.camera.position;
 	const bool moved = m_shadowCache.cameraMoved(cam, m_shadowCacheCam);   // a floating-origin shift is no move
 	m_shadowCacheCam = cam;

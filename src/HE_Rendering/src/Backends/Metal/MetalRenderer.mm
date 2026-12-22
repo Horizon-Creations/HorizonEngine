@@ -10280,7 +10280,7 @@ void MetalRenderer::UpdateShadowCache(void* cmdBufPtr)
 	fold(reinterpret_cast<uintptr_t>(m_world)); fold(reinterpret_cast<uintptr_t>(m_shadowStaticTex));
 	if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
 	m_shadowCache.begin(m_renderWorld.shadow, m_shadowSize, epoch, m_renderWorld.worldOrigin);
-	m_shadowCache.trackObjects(m_renderWorld);
+	m_shadowCache.trackObjects(m_renderWorld, m_contentManager);
 	const glm::vec3 cam = m_renderWorld.camera.position;
 	const bool moved = m_shadowCache.cameraMoved(cam, m_shadowCacheCam);   // a floating-origin shift is no move
 	m_shadowCacheCam = cam;
@@ -10442,6 +10442,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 	{
 		if (!cacheOn) { viewSrc.push_back({ true, c, -1, 0 }); continue; }
 		const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
+		if (k.direct) { viewSrc.push_back({ true, c, -1, 0 }); continue; }   // cheap casters, moved: as without the cache
 		if (k.fullStatic) viewSrc.push_back({ true, c, -1, 1 });
 		else for (size_t r = 0; r < k.staticRects.size(); ++r) viewSrc.push_back({ true, c, static_cast<int>(r), 1 });
 		if (k.full) viewSrc.push_back({ true, c, -1, 2 });

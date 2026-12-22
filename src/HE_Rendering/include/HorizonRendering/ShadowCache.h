@@ -7,6 +7,8 @@
 #include <Math/AABB.h>
 #include <glm/glm.hpp>
 
+class ContentManager;
+
 namespace HE {
 
 // Cached sun cascades (gpu-driven step 15): what of each cascade has to be drawn again this frame. The cascades stay
@@ -33,6 +35,7 @@ public:
         bool              render = false;      // anything to draw
         bool              full   = false;      // the whole final map (rects unused)
         bool              fullStatic = false;  // the whole static map (staticRects unused); implies full
+        bool              direct = false;      // everything straight into the final map, the static map left alone (finish)
         int               shiftX = 0, shiftY = 0;   // move both kept maps by this many texels first (new = old + shift)
         std::vector<Rect> rects, staticRects;
         uint32_t          pages = 0, staticPages = 0;   // pages drawn (counters)
@@ -49,7 +52,9 @@ public:
     // drew differently is marked at its old and its new bounds. Of the static mesh prefix (objects[0, meshObjectCount))
     // only the slots the extractor rebuilt (dirtyObjects) are looked at while its casters stay the same ones: looking at
     // all of them cost more than drawing them where the shadow pass is cheap (100k casters: 3-5 ms of CPU a frame).
-    void trackObjects(const RenderWorld& world);
+    // `content`: where the casters' triangle counts come from, for finish()'s cost gate; without it (or for a mesh it
+    // cannot resolve) a caster counts as too expensive to draw without the cache.
+    void trackObjects(const RenderWorld& world, const ContentManager* content = nullptr);
     // The GPU foliage's jobs (moving casters): one that appeared, went or changed is marked; with `cameraMoved` also every
     // straddler (its plants' levels follow the camera).
     // staticToo: the backend draws the plants into the static map as well (D3D12: its meshes all go there), not only into the
@@ -75,12 +80,14 @@ public:
     bool keptMove(int c, bool yUp, Move& m) const;
     // The draws of cascade c this frame: pass 1 (the static casters into the static map), then pass 2 (the static rect copied
     // into the final map, the moving casters drawn over it); `whole`: the entire layer, else one rect to scissor to.
+    // A direct cascade is one pass 0: cleared, all casters into the final map, as a backend draws without the cache.
     // `f(pass, rect, whole)` per draw, pass 1 before pass 2 (a callback, not a list: it runs every frame).
     template <class F> void forEachView(int c, bool yUp, F&& f) const
     {
         const Cascade& k = m_out[static_cast<size_t>(c)];
         const Rect all{ 0, 0, m_res, m_res };
         auto rows = [&](const Rect& r) { return yUp ? Rect{ r.x0, m_res - r.y1, r.x1, m_res - r.y0 } : r; };
+        if (k.direct) { f(0, all, true); return; }
         if (k.fullStatic) f(1, all, true);
         else for (const Rect& r : k.staticRects) f(1, rows(r), false);
         if (k.full) f(2, all, true);
@@ -93,7 +100,9 @@ public:
 private:
     struct Entry { uint64_t hash = 0; AABB box; };
     // key: entity and the object's ordinal within it; hash: all but where it is (pos, box), which a shift moves.
-    struct Tracked { uint64_t key = 0, hash = 0; glm::vec3 pos{ 0.0f }; AABB box; };
+    struct Tracked { uint64_t key = 0, hash = 0; glm::vec3 pos{ 0.0f }; AABB box; uint32_t tris = 0; };
+    struct TriCount { HE::UUID id; uint32_t tris = 0; };
+    uint32_t trianglesOf(const RenderObject& o);
     bool samePlace(const Tracked& was, const Tracked& now) const;
     bool trackDirty(const RenderWorld& world);   // false: the prefix's casters changed shape, compare it as a list
     void compareList(std::vector<Tracked>& was);  // marks m_objectsNow against `was`, which then holds it
@@ -112,6 +121,13 @@ private:
     uint64_t             m_walk    = 0;   // the extractor walk m_prefix was last brought up to
     bool                 m_recheck = false;   // that walk rebuilt everything: compare all of it once more (see trackObjects)
     std::unordered_map<uint64_t, Entry> m_jobs;
+    // The cost gate (finish): triangles of the static casters, whether it may apply this frame (counts given, no GPU
+    // foliage casts), and per cascade whether its static map was left behind by a direct draw.
+    const ContentManager* m_content = nullptr;   // during trackObjects only
+    TriCount m_triCounts[64];                    // a few meshes repeat: cleared each trackObjects
+    uint64_t m_prefixTris = 0, m_tailTris = 0;
+    bool     m_gate = false;
+    bool     m_staleStatic[ShadowData::kMaxCascades] = {};
 };
 
 } // namespace HE

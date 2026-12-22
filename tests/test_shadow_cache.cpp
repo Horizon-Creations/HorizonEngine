@@ -1,6 +1,7 @@
 #include "doctest.h"
 #include <HorizonRendering/ShadowCache.h>
 #include <HorizonRendering/ClusterArena.h>
+#include <ContentManager/ContentManager.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cstdlib>
@@ -321,6 +322,82 @@ TEST_CASE("shadow cache: a whole final map keeps the static map's move")
     CHECK(k.shiftX == -16);
     REQUIRE(k.staticRects.size() == 1);   // only the uncovered band
     CHECK(k.staticRects[0].x0 == 896);
+}
+
+TEST_CASE("shadow cache: a moved cascade of few triangles is drawn straight into the final map")
+{
+    ContentManager cm;
+    const auto mesh = [&cm](const char* name, size_t tris)
+    {
+        StaticMeshAsset m;
+        m.name = name;
+        m.vertices.assign(8 * 3, 0.0f);
+        m.indices.assign(tris * 3, 0u);
+        return cm.registerStaticMesh(std::move(m));
+    };
+    const HE::UUID small = mesh("small", 12), big = mesh("big", 600000);   // the gate: half of 1024² texels, 524288
+
+    RenderWorld w;   // a static prefix, walked incrementally like the extractor's
+    w.objects = { caster(1, { 0.0f, 0.0f, 0.0f }), caster(2, { 5.0f, 0.0f, 5.0f }) };
+    for (RenderObject& o : w.objects) o.meshAssetId = small;
+    w.meshObjectCount = 2;
+    w.objectsAllDirty = false;
+    w.walkSerial = 1;
+
+    ShadowPageCache c;
+    std::vector<int> views;   // the pass of each draw, +10 for a rect
+    const auto frame = [&](float ox)
+    {
+        c.begin(sun(ox), 1024, 1); c.trackObjects(w, &cm); c.finish();
+        views.clear();
+        c.forEachView(0, false, [&](int pass, const ShadowPageCache::Rect&, bool whole) { views.push_back(whole ? pass : pass + 10); });
+        ++w.walkSerial;
+        w.dirtyObjects.clear();
+    };
+    const auto change = [&](uint32_t slot, const HE::UUID& id, float y)
+    {
+        w.objects[slot] = caster(slot + 1, { 5.0f * float(slot), y, 5.0f * float(slot) });
+        w.objects[slot].meshAssetId = id;
+        w.dirtyObjects.push_back(slot);
+    };
+    ShadowPageCache::Move m;
+
+    frame(0.0f);
+    CHECK(views == std::vector<int>{ 1, 2 });   // the first frame draws both maps
+    frame(1.0f);                                // moved by 16 texels: one plain draw, nothing copied
+    CHECK(views == std::vector<int>{ 0 });
+    CHECK_FALSE(c.keptMove(0, false, m));
+    CHECK(c.cascade(0).pages == 64);
+    frame(1.0f);                                // held still, nothing changed: the final map stands
+    CHECK(views.empty());
+    change(1, small, 1.0f);
+    frame(1.0f);                                // a change needs the static map the direct draw left behind: once, whole
+    CHECK(views == std::vector<int>{ 1, 2 });
+    change(1, small, 2.0f);
+    frame(1.0f);                                // then rects again
+    CHECK(views == std::vector<int>{ 11, 12 });
+
+    change(0, big, 0.0f);                       // the incremental walk keeps the triangle sum: expensive now
+    frame(2.0f);
+    CHECK_FALSE(c.cascade(0).direct);
+    CHECK(c.keptMove(0, false, m));
+    change(0, small, 0.0f);
+    frame(3.0f);
+    CHECK(c.cascade(0).direct);
+    change(0, big, 0.0f);                       // expensive while the static map is behind: redrawn before anything is copied
+    frame(4.0f);
+    CHECK(views == std::vector<int>{ 1, 2 });
+    CHECK_FALSE(c.keptMove(0, false, m));
+
+    // GPU foliage that casts counts as expensive, however few the triangles of the objects.
+    change(0, small, 0.0f);
+    std::vector<FoliageGpuLayer> plants(1);
+    plants[0].castsShadow = true;
+    plants[0].jobs.resize(1);
+    plants[0].jobs[0].castsShadow = true;
+    plants[0].jobs[0].bounds = box({ 0.0f, 0.0f, 0.0f }, 1.0f);
+    c.begin(sun(5.0f), 1024, 1); c.trackObjects(w, &cm); c.trackFoliage(plants, true); c.finish();
+    CHECK_FALSE(c.cascade(0).direct);
 }
 
 TEST_CASE("a sun cascade cuts its clusters by its own texels, whatever the light's direction")
