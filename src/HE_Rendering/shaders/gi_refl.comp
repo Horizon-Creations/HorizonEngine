@@ -81,6 +81,7 @@ const int kOctSize = 8; // must match the renderer-side atlas tiling
 // moves with transpose(invTransform) (inverse-transpose of object->world).
 vec3 giHitNormal(int inst, int tri, vec3 rayDir)
 {
+    if (giInsts[inst].offsets.w == 2) return vec3(0.0, 1.0, 0.0);   // foliage is lit like the ground it stands on, not blade by blade
     GiTri t = giTris[tri];
     vec3 nL = cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz);
     vec3 nW = transpose(mat3(giInsts[inst].invTransform)) * nL;

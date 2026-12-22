@@ -2064,7 +2064,7 @@ bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
 			continue;
 		}
 		i = ~i;
-		if (giInsts[i].tint.w == 0.0) continue;   // seen in mirrors only, shades nothing (HE::GiMirrorObjects)
+		if (giInsts[i].tint.w <= 0.0) continue;   // seen in mirrors only, shades nothing (HE::GiMirrorObjects)
 		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
 		vec3 dL = mat3(giInsts[i].invTransform) * d;
 		float t; int tri;
@@ -2115,6 +2115,7 @@ int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut,
 // Trumbore is two-sided here, so back faces have to be flipped explicitly.)
 vec3 giHitNormal(int inst, int tri, vec3 rayDir)
 {
+	if (giInsts[inst].tint.w < 0.0) return vec3(0.0, 1.0, 0.0);   // foliage is lit like the ground it stands on, not blade by blade
 	GiTri t = giTris[tri];
 	vec3 nL = cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz);
 	vec3 nW = transpose(mat3(giInsts[inst].invTransform)) * nL;
@@ -6921,7 +6922,7 @@ void OpenGLRenderer::UpdateGIAccel()
 		// materials themselves with the tint (HE::GiSurfaceTable).
 		GIInstanceGpu inst;
 		inst.invTransform = glm::inverse(obj.transform);
-		inst.tint         = glm::vec4(HE::GiSurfaceTable::objectTint(obj), mirrorOnly ? 0.0f : 1.0f);
+		inst.tint         = glm::vec4(HE::GiSurfaceTable::objectTint(obj), !mirrorOnly ? 1.0f : obj.isCluster() ? -1.0f : 0.0f);
 		inst.materials    = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
 		inst.baseColor    = glm::vec4(m_giSurfaces.meanAlbedo(obj, inst.materials), 0.0f);
 		inst.nodeOffset   = range.nodeOffset;

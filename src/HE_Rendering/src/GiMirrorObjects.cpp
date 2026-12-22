@@ -124,11 +124,7 @@ void GiMirrorObjects::collectPlants(const RenderWorld& rw)
 	}
 	m_plants.reserve(picks.size());
 	for (const Pick& p : picks)
-	{
-		RenderObject& o = m_plants.emplace_back(rw.objects[p.object]);
-		o.transform     = p.transform;
-		o.instanceBlock = -1;
-	}
+		m_plants.emplace_back(rw.objects[p.object]).transform = p.transform;
 }
 
 void GiMirrorObjects::collect(const RenderWorld& rw, ContentManager* cm)

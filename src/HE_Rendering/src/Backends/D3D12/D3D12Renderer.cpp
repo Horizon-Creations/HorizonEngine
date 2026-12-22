@@ -9779,7 +9779,7 @@ float2 main(In i) : SV_Target
             inst.baseColor    = glm::vec4(giSurfaces.meanAlbedo(obj, inst.materials), 1.0f);   // what a probe ray bounces
             inst.nodeOffset   = range.nodeOffset;
             inst.triOffset    = range.triOffset;
-            inst.mirrorOnly   = mirrorOnly ? 1 : 0;
+            inst.mirrorOnly   = !mirrorOnly ? 0 : obj.isCluster() ? 2 : 1;   // 2 = foliage
             const HE::AABB box = HE::giInstanceBox(giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
             if (mirrorOnly) giReflBoxesCpu.push_back(box);
             else { giInstancesCpu.push_back(inst); giBoxesCpu.push_back(box); }

@@ -343,6 +343,7 @@ bool giRvtAlbedo(GiLand L, int li, float3 hitPos, float footprint, out float3 al
 // world->object: transpose(M) * n == mul(n, M) in HLSL's row-vector form.
 float3 giHitNormal(int inst, int tri, float3 rayDir)
 {
+    if (giInsts[inst].offsets.w == 2) return float3(0.0, 1.0, 0.0);   // foliage is lit like the ground it stands on, not blade by blade
     GiTri t = giTris[tri];
     float3 nL = cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz);
     float3 nW = mul(nL, (float3x3)giInsts[inst].invTransform);

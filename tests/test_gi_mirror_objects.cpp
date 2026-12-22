@@ -73,7 +73,7 @@ TEST_CASE("Mirror-only plants: unshadowed ones and foliage clusters, not particl
 	mirror.collect(rw, &cm);
 	REQUIRE(mirror.objects().size() == 3);
 	std::vector<float> x;
-	for (const RenderObject& o : mirror.objects()) { x.push_back(o.transform[3].x); CHECK_FALSE(o.isCluster()); }
+	for (const RenderObject& o : mirror.objects()) { x.push_back(o.transform[3].x); CHECK(o.isCluster() == (x.back() > 5.0f)); }
 	std::sort(x.begin(), x.end());
 	CHECK(x == std::vector<float>{ 2.0f, 10.0f, 20.0f });
 

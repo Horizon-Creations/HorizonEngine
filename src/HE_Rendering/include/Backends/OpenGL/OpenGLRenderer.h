@@ -1393,7 +1393,7 @@ private:
 	{
 		glm::mat4 invTransform{1.0f};   // world → object (rays enter BLAS space)
 		glm::vec4 baseColor{1.0f};      // rgb = the mean colour a probe ray bounces
-		glm::vec4 tint{1.0f};           // rgb = the object's own tint (reflections only), a = 0: for mirrors alone (GiMirrorObjects.h)
+		glm::vec4 tint{1.0f};           // rgb = the object's own tint (reflections only), a = 0: for mirrors alone (GiMirrorObjects.h), -1: and foliage
 		// landIndex → m_giLandSSBO: a terrain chunk's hit is coloured from the
 		// PAINT at the hit point, not from its material (GiLandscape.h).
 		// materials = its run in m_giMatSSBO, first | count << 24 (GiSurfaceTable.h).

@@ -3820,7 +3820,7 @@ struct D3D11RendererImpl
             inst.nodeOffset  = range.nodeOffset;
             inst.triOffset    = range.triOffset;
             const HE::AABB box = HE::giInstanceBox(giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
-            inst.mirrorOnly = mirrorOnly ? 1 : 0;
+            inst.mirrorOnly = !mirrorOnly ? 0 : obj.isCluster() ? 2 : 1;   // 2 = foliage
             if (mirrorOnly) giReflBoxesCpu.push_back(box);
             else
             {

@@ -43,7 +43,8 @@ public:
 	// Once a frame. Registers the figures' pieces with `cm`: hold no mesh pointer across it. HE_GI_MIRROR_EXTRAS=0 finds
 	// none (the A/B).
 	void collect(const RenderWorld& rw, ContentManager* cm);
-	const std::vector<RenderObject>& objects() const { return m_all; }   // ordinary ones, until the next collect()
+	// Until the next collect(). One entry = one thing to place: isCluster() only says it is a foliage plant.
+	const std::vector<RenderObject>& objects() const { return m_all; }
 
 private:
 	struct Piece

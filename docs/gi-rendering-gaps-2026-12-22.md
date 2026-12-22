@@ -6,13 +6,13 @@ ok = done and looked at, built = compiles and is tested, not seen on that backen
 | # | Gap | D3D12 | D3D11 | Vulkan | OpenGL | Metal |
 |---|---|---|---|---|---|---|
 | 1 | Bounced light is white for textured objects | ok | ok | ok | ok | CI only |
-| 2 | Ray-traced sun shadows of leaves are solid | ok | built | ok | ok | CI only |
-| 3 | The bounce does not know the tile landscape's ground | ok | built | ok | ok | hardware kernels had it, software ones not |
+| 2 | Ray-traced sun shadows of leaves are solid | ok | ok | ok | ok | CI only |
+| 3 | The bounce does not know the tile landscape's ground | ok | ok | ok | ok | hardware kernels had it, software ones not |
+| 4 | Without ray tracing hardware every ray tries every object | ok | ok | ok | ok | CI only |
+| 5 | D3D11 has no reflections | - | ok | - | - | - |
+| 6 | Grass and figures are missing in reflections | ok | ok | ok | ok | hardware only, CI only |
 | 7 | Timber under the eaves mirrors the sky | ok | ok | ok | ok | CI only |
 | 8 | Leafy shadow maps (GI off) only on D3D12 | ok | ok | ok | ok | CI only |
-| 6 | Grass and figures are missing in reflections | ok | ok | ok | ok | hardware only, CI only |
-| 5 | D3D11 has no reflections | - | ok | - | - | - |
-| 4 | Without ray tracing hardware every ray tries every object | ok | ok | ok | ok | CI only |
 
 ## 1. The bounce has the objects' colour
 
@@ -63,6 +63,21 @@ They were switched off for costing a flat 22 ms: every ray tried every object. W
 (1080p, Low, a mirror in view), so the capability is on. The sky for rays that miss is baked as on D3D12, a face a frame, so a
 mirror shows the clouds. Known rest: the instance buffers are made anew each frame.
 
+## 6. Grass and figures in reflections
+
+The ray tracing scene is the shadow casters. Grass without a shadow, foliage clusters and skinned meshes were in no mirror.
+`GiMirrorObjects` hands them to the REFLECTION kernels only, behind the scene's instances (`offsets.w` / instance mask 2; GL `tint.w` = 0):
+
+- plants: small meshes that cast no shadow and the instances of foliage clusters, up to 60 m, the nearest 4096
+- foliage is lit with an upward normal (`offsets.w` = 2), like the ground it stands on
+- figures: one rigid static mesh per bone, placed by the bone's matrix, up to 100 m. No vertex work per frame; a joint overlaps
+  instead of bending, which is not seen in a reflection
+
+They shade nothing there (no any-hit ray meets them) and the probes and the sun shadow do not pay for them. `HE_GI_MIRROR_EXTRAS=0`
+takes them out (the A/B). The hardware kernels of the reflections skip the software tree. Metal: hardware ray tracing only.
+Seen with a mirror in the meadow and three walking figures: D3D12 and Vulkan with and without ray tracing hardware, D3D11, OpenGL.
+Found on the way: Vulkan built its top-level structure into one that was made for a smaller scene when the buffer still fitted.
+
 ## 7. No sky reflections where there is no sky
 
 A rough surface reflected the sky cube whatever stood in front of it: timber under the eaves had a blue and yellow gradient. With GI
@@ -79,20 +94,30 @@ rule were tried, made no difference and were taken out again).
 
 What D3D12 had (`docs/shadow-casters-masked-2026-12-22.md`) in D3D11, Vulkan, OpenGL and Metal: a Masked part of a caster is drawn with
 the material's own mask (`MaterialShaderLibrary::resolveMaskedDepthShaders`), and shadow stand-ins with Masked materials work there too.
-`HE_MASKED_SHADOWS=0` = solid, the A/B. Compared with D3D12 in the forest and at its edge: the same shadows, no validation errors.
-Shadow pass in the forest on Vulkan: 2.2 ms solid, 2.6 ms masked (the village's trees have no stand-ins).
+`HE_MASKED_SHADOWS=0` = solid, the A/B. One tree card on open ground, and the forest: the same shadows as on D3D12, no validation errors.
 Vulkan: the shadow pass now draws from the material rings before `DrawScene`; whoever is first empties them (`m_matFrameOpen`).
 
-## 6. Grass and figures in reflections
 
-The ray tracing scene is the shadow casters. Grass without a shadow, foliage clusters and skinned meshes were in no mirror.
-`GiMirrorObjects` hands them to the REFLECTION kernels only, behind the scene's instances (`offsets.w` / instance mask 2; GL `tint.w` = 0):
+## Handoff
 
-- plants: small meshes that cast no shadow and the instances of foliage clusters, up to 60 m, the nearest 4096
-- figures: one rigid static mesh per bone, placed by the bone's matrix, up to 100 m. No vertex work per frame; a joint overlaps
-  instead of bending, which is not seen in a reflection
-
-They shade nothing there (no any-hit ray meets them) and the probes and the sun shadow do not pay for them. `HE_GI_MIRROR_EXTRAS=0`
-takes them out (the A/B). The hardware kernels of the reflections skip the software tree. Metal: hardware ray tracing only.
-Seen with a mirror in the meadow and three walking figures: D3D12 and Vulkan with and without ray tracing hardware, D3D11, OpenGL.
-Found on the way: Vulkan built its top-level structure into one that was made for a smaller scene when the buffer still fitted.
+- **Topic / step:** the eight rendering gaps of the medieval village, all eight
+- **Branch / commit:** `claude/gi-rendering-gaps` (pushed; contains the merge of `claude/masked-shadows-d3d12`; NOT on `release/0.9.0`,
+  which has the reflection textures only)
+- **Done:** see the table
+- **Files a reader must open:** `GiMirrorObjects.h`, `GiInstanceTree.h`, `GiSurfaceTable.h`; `HlslSources.h` (`kGiTraversalHLSL`),
+  `shaders/gi_scene.glsl`, `scripts/gen_gi_hw_hlsl.py`; `updateGiAccel` / `EncodeGIAccelBuild` and the shadow pass of each backend;
+  `MaterialShaderLibrary.cpp` (`heGIIrradianceAt`, `heGIOccludedSky`, `resolveMaskedDepthShaders`)
+- **Verified:** full ctest (423, one source-count guard adjusted afterwards and run again), pictures on D3D12, Vulkan (both also with
+  `HE_GI_FORCE_SW=1`), D3D11 and OpenGL, Vulkan validation layer
+- **Not verified:** Metal at run time (CI compiles it, nobody has looked); lamp shadow layers with Masked casters; a graph material with
+  moving vertices in the masked shadow pass; plants and figures in an exported game
+- **Decisions taken:** plants and figures are seen by reflection rays only, they cost the shadow and probe rays nothing; foliage is lit
+  with an upward normal in a reflection (the BLAS has no vertex normals, blade by blade it is dark and noisy); at most 4096 plants, the
+  nearest to the CAMERA: about 14 m around it in a lawn of 6.5 plants per square metre, up to 60 m where they stand thinner
+- **Pending / seen on the way, not done:** figures cast no sun shadow on any backend (`SkeletalMeshComponent::castsShadow` is read by
+  nobody; `GiMirrorObjects`' pieces could be the casters); D3D11 draws ground in the shade a little darker and bluer than the other
+  backends with GI off (it did before this branch); Metal's software kernels show no plants and figures
+- **Traps:** the editor's screenshot is one frame without temporal anti-aliasing; `HE_MASKED_SHADOWS=0` also drops stand-ins with Masked
+  materials, so an A/B in a forest compares two meshes: use one card on open ground; a mask that is a fine picture vanishes in the
+  shadow map (its coarse mips average below the cutoff), that is what the stand-ins are for; `test_graph_instancing` counts source text
+- **Next steps:** 1. look at it on a Mac. 2. shadows of figures.

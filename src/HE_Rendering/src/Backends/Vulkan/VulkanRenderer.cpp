@@ -16114,7 +16114,7 @@ void VulkanRenderer::updateGiAccel()
         inst.nodeOffset  = range.nodeOffset;
         inst.triOffset    = range.triOffset;
         const HE::AABB box = HE::giInstanceBox(m_giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
-        inst.mirrorOnly = mirrorOnly ? 1 : 0;
+        inst.mirrorOnly = !mirrorOnly ? 0 : obj.isCluster() ? 2 : 1;   // 2 = foliage
         if (mirrorOnly) reflBoxes.push_back(box);
         else
         {
