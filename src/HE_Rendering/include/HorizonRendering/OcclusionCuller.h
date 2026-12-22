@@ -38,8 +38,9 @@ class ContentManager; // global namespace (HE_Core's ContentManager is not names
 //
 // Depth here is the clip-space w (view depth); 1/w is interpolated affinely in
 // screen space, which is exact for a perspective projection. The GL-convention
-// matrix in RenderWorld::camera is used as is: only x, y and w are read, never
-// z, so the backends' clip-space remaps do not matter.
+// matrix in RenderWorld::camera is used as is: only x, y and w of a point are
+// read, never z, so the backends' clip-space remaps do not matter. Occluders are
+// cut at that matrix's near plane.
 //
 // Known limits of the pixel-centre sampling (accepted for v1, both are below
 // one buffer pixel — ~7 screen pixels at 1080p with the default width): a gap
