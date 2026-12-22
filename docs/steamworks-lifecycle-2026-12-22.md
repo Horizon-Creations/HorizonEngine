@@ -17,7 +17,7 @@ ruft Init, RunCallbacks und Shutdown. Ohne SDK, ohne Bibliothek oder ohne Steam-
   Header inline, also nicht per Namen ladbar. Dazu `SteamAPI_RunCallbacks`, `SteamAPI_Shutdown`. Kein Linken.
 - **Verifiziert** (macOS, M5):
   - Release: `HorizonGame`, `HorizonEditor`, `he_tests` bauen; `test_steam_service` 3/3, `test_audio` 70/70,
-    `test_audio_formats` 22/22.
+    `test_audio_formats` 22/22; voller Build und `ctest` 419/419 (ohne SDK).
   - Unoptimiert: nur `test_steam_service.cpp` + `SteamService.cpp` mit `-O0 -g` einzeln gebaut, 3/3. **Kein**
     voller Debug-Build.
   - Mit **Attrappen-SDK** (selbst geschriebene Header + Mini-dylib): `HE_HAVE_STEAMWORKS` steht in `build.ninja`
