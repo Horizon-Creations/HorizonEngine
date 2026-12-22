@@ -115,7 +115,7 @@ HLSL_PRELUDE_OF = {
 # kGiHeightfieldGLSL, same as the shadow kernel's hfAnyHit does.
 GLSL_PRELUDE_OF = {
     "kGiShadowCS": ["kGiTraversalGLSL", "kGiHeightfieldGLSL"],
-    "kGiProbeCS": "kGiTraversalGLSL",
+    "kGiProbeCS": ["kGiTraversalGLSL", "kGiHeightfieldGLSL"],
     "kGiReflCS": ["kGiTraversalGLSL", "kGiHeightfieldGLSL"],
 }
 

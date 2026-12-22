@@ -1403,7 +1403,11 @@ private:
 	unsigned int       m_giMatSSBO = 0, m_giTileTex = 0;
 	uint32_t           m_giTileLayers = 0;
 	int                m_giGroundMaterial = 0;   // the tile landscape's entry, this frame
+	glm::vec3          m_giGroundAlbedo{0.0f};   // and its mean colour, for the probes
 	void UpdateGiTiles();
+	// What every GI trace reads besides its own uniforms (program in use): the materials (SSBO 4) with their tiles (unit
+	// 11) for the holes in Masked ones, and the height field `hf` (unit 10, null = none). `ground` = its uGround.
+	void BindGiScene(unsigned int program, const GiHeightfield* hf, const glm::vec4& ground);
 	// GPU mirror of HE::GiLandscape — must match the kernel's GiLand (std430).
 	struct GILandGpu
 	{
