@@ -102,13 +102,47 @@ public:
     void onFixedTick(float deltaTime) override { ++steps; lastDt = deltaTime; }
 };
 
+// What the C++ scaffold writes for a level: onLevelLoaded and onTick.
+class TestLevel : public Engine::World::LevelScript
+{
+public:
+    static inline int loads = 0, ticks = 0;
+    void onLevelLoaded() override { ++loads; }
+    void onTick(float) override { ++ticks; }
+};
+
 } // namespace
 
 HE_ENGINE_CLASS(TestHero, "Content/Test/TestHero.hasset")
 HE_ENGINE_CLASS(TestWarden, "Content/Test/TestWarden.hasset")
 HE_ENGINE_CLASS(TestListener, "Content/Test/TestListener.hasset")
 HE_ENGINE_CLASS(TestFixedTicker, "Content/Test/TestFixedTicker.hasset")
+HE_ENGINE_CLASS(TestLevel, "level:test-native-level")
 HE_IMPLEMENT_NATIVE_CLASSES()
+
+TEST_CASE("Native classes: a level script ticks while its level runs")
+{
+    int count = 0, abi = 0;
+    const HorizonCode::CompiledClassEntry* rows = HE_NativeClasses(&count, &abi);
+    static int owner = 0;
+    HorizonCode::compiledClasses().addNative(rows, count, &owner);
+    TestLevel::loads = TestLevel::ticks = 0;
+    {
+        HorizonWorld world;
+        world.setLevelScriptKey("level:test-native-level");
+        world.tickLevelScript(0.016f);   // no level runs yet
+        CHECK(TestLevel::ticks == 0);
+        world.fireLevelLoaded();
+        world.tickLevelScript(0.016f);
+        world.tickLevelScript(0.016f);
+        CHECK(TestLevel::loads == 1);
+        CHECK(TestLevel::ticks == 2);
+        world.fireLevelUnloaded();
+        world.tickLevelScript(0.016f);
+        CHECK(TestLevel::ticks == 2);
+    }
+    HorizonCode::compiledClasses().removeNative(&owner);
+}
 
 TEST_CASE("Native classes: a C++ class deriving from PlayerCharacter gets its typed events in context")
 {

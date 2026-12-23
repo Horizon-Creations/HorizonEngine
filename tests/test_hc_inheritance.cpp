@@ -164,6 +164,24 @@ TEST_CASE("an override replaces the base's version — only one of them runs")
 	CHECK(rt.getVariable(inst, "who").i == 2);
 }
 
+TEST_CASE("a native class's engine base is not looked for as a class asset")
+{
+	// A C++ project's GameInstance and LevelScript classes: every start of the game
+	// logged a missing asset for each.
+	for (const char* base : { "GameInstance", "LevelScript", "Widget" })
+	{
+		Project p;
+		p.add("Boss.hasset", Graph{}, base);
+		std::vector<std::string> asked;
+		const ResolvedClass rc = resolveClass("Boss.hasset",
+			[&](const std::string& key, std::string& json, std::string& b)
+			{ asked.push_back(key); return p.loader()(key, json, b); });
+		CHECK(rc.ok);
+		CHECK(rc.levels.size() == 1);
+		CHECK(asked == std::vector<std::string>{ "Boss.hasset" });
+	}
+}
+
 TEST_CASE("a derived variable shadows the base's declaration")
 {
 	Project p;

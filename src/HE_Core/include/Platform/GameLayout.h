@@ -6,9 +6,10 @@
 //
 //   <ProjectName>(.exe)
 //   data/             the pak, project.hcfg, config.json, Splash.png, AppIcon.png,
-//                     GameLogic, Mods/
+//                     Mods/
 //   HorizonEngine/    the engine library, SDL3, the bundled native deps, the
-//                     Python plugin, Shaders/
+//                     Python plugin, the game's compiled classes (GameLogic,
+//                     HorizonCodeGen), Shaders/
 //
 // A macOS .app keeps its own split: executable in Contents/MacOS (HorizonEngine/
 // beside it), the data in Contents/Resources, which is SDL_GetBasePath there.

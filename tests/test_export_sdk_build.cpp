@@ -236,6 +236,34 @@ TEST_CASE("codegenSdkFor: the game's SDK and lib set, nothing else")
     CHECK_FALSE(HE::ExportSdk::codegenSdkFor(HE::ExportSdk::GameSdk{}).valid());
 }
 
+// A C++ project's own classes are built against that same SDK, apart from the
+// editor's Source/build (another engine, another profile), and what the build
+// needs survives the cleared tree of a cache miss.
+TEST_CASE("makeGameLogicSpec: the project's Source/ against the game's SDK, in its own work dir")
+{
+    TempDir t;
+    fs::create_directories(t.path / "Source");
+    HE::ExportSdk::GameSdk sdk;
+    sdk.root       = "/sdk";
+    sdk.packageDir = "/sdk/lib/cmake/HorizonEngine";
+    sdk.profile    = "release";
+    const fs::path work = t.path / "work";
+    const auto spec = HE::ExportSdk::makeGameLogicSpec(sdk, work, t.path / "Game.heproj");
+    CHECK(spec.sourceDir == t.path / "Source");
+    CHECK(spec.buildDir == work / "build");
+    CHECK_FALSE(fs::exists(t.path / "Source" / "build"));
+    CHECK(spec.artifactNames == HE::hccg::gameLogicArtifactNames());
+    const auto has = [&](const std::string& d)
+    { return std::find(spec.defines.begin(), spec.defines.end(), d) != spec.defines.end(); };
+    CHECK(has("HorizonEngine_DIR=" + sdk.packageDir.string()));
+    CHECK(has("HE_BUILD_PROFILE=release"));
+    CHECK(has("CMAKE_BUILD_WITH_INSTALL_RPATH=ON"));   // no path of this machine in the library
+    const fs::path gen = work / "HorizonNativeClasses.gen.cpp";
+    CHECK(has("HORIZON_NATIVE_CLASSES_SOURCE=" + gen.generic_string()));
+    HE::ExportSdk::prepareBuildCache(work, "key=1\n");
+    CHECK(fs::exists(gen));
+}
+
 // Topic 222 step 3: every export compiles its game, so the gate decides before
 // anything runs whether it can, waits, needs tools, or cannot at all.
 TEST_CASE("checkExportGate: ready, waiting for the probe, tools missing, blocked")
@@ -332,6 +360,12 @@ TEST_CASE("Build cache: the key follows SDK, lib set, profile and toolchain; a m
     CHECK(key != HE::ExportSdk::buildCacheKey(dev, spec, "cmake 3.31.0, AppleClang 18.0.0"));
     CHECK(key != HE::ExportSdk::buildCacheKey(
                      rel, HE::ExportSdk::makeBuildSpec(rel, work, work / "HEGameBuildConfig.h"), tc));
+
+    // A C++ project moved, or another one of the same name: the work dir is the same, and
+    // CMake refuses a tree of another source folder.
+    auto moved = spec;
+    moved.sourceDir = t.path / "elsewhere" / "Source";
+    CHECK(key != HE::ExportSdk::buildCacheKey(dev, moved, tc));
 
     // No tree yet: a miss, and the key is written for the build that follows.
     auto c = HE::ExportSdk::prepareBuildCache(work, key);

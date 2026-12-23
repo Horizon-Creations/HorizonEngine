@@ -280,6 +280,9 @@ public:
 	// (PIE stop, scene switch, runtime shutdown). clear() calls Unloaded.
 	void fireLevelLoaded();
 	void fireLevelUnloaded();
+	// The running level script's Tick. For native classes: Engine::World::LevelScript
+	// has onTick and a new C++ level script comes with one. Beside EntityHost::tick.
+	void tickLevelScript(float dt);
 	bool isLevelRunning() const { return m_levelRunning; }
 	// The running level script's instance, for events that address the level
 	// after OnLevelLoaded (OnCheatDetected, plan §5.4). 0 while no level runs.

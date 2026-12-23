@@ -956,6 +956,35 @@ void GameApplication::OnInit()
 				"HorizonCodeGen library is missing or was rejected — running interpreted");
 	}
 
+	// Native C++ classes: the project's own library (GameLogic, which the export
+	// builds from Source/), in the same folder for the same reason. HERE and not
+	// further down: the GameInstance, the entity and player hosts and the level
+	// script each ask the table once, and a class it does not know by then never
+	// runs. Not there = a project without C++, no warning needed.
+#if TARGET_OS_IPHONE
+	// The same classes, linked into the app (HE_IOS_GAME_SOURCES) instead of loaded.
+	if (dlsym(RTLD_MAIN_ONLY, "HE_NativeClasses"))
+		logicLoader().load({});
+#else
+	{
+#ifdef _WIN32
+		constexpr const char* kLogicName = "GameLogic.dll";
+#elif defined(__APPLE__)
+		constexpr const char* kLogicName = "GameLogic.dylib";
+#else
+		constexpr const char* kLogicName = "GameLogic.so";
+#endif
+		// Beside the data: the flat layout, and a library somebody put there by hand.
+		std::error_code ec;
+		for (const std::filesystem::path& dir : { HE::GameLayout::engineDir(), exeDir })
+			if (!dir.empty() && std::filesystem::exists(dir / kLogicName, ec))
+			{
+				logicLoader().load(dir / kLogicName, /*hotCopy=*/false);
+				break;
+			}
+	}
+#endif
+
 	// ── The theme, before anything is on screen ─────────────────────────────
 	// Both halves BEFORE the GameInstance runs: OnInit is where the first widget
 	// is created, and a widget created against the default theme and re-themed a
@@ -1011,9 +1040,6 @@ void GameApplication::OnInit()
 			giJson.assign(std::istreambuf_iterator<char>(gif), std::istreambuf_iterator<char>());
 			HE_LOG_INFO(Core, "%s", "GameApplication: loaded loose GameInstance.hcode");
 		}
-		else
-			HE_LOG_WARN(Core, "%s",
-				"GameApplication: no GameInstance graph found — app lifecycle/UI scripts will not run");
 		// Compiled GameInstance takes precedence; the graph still ships in the
 		// pak, so a fallback (or an older runtime) interprets it unchanged.
 		if (auto compiled = HorizonCode::compiledClasses().create(kGameInstanceEntry))
@@ -1022,7 +1048,12 @@ void GameApplication::OnInit()
 			HE_LOG_INFO(Core, "%s", "GameApplication: GameInstance running compiled");
 		}
 		else
+		{
+			if (giJson.empty())
+				HE_LOG_WARN(Core, "%s",
+					"GameApplication: no GameInstance graph found — app lifecycle/UI scripts will not run");
 			m_gameInstance.setGraph(giJson);
+		}
 	}
 
 	// fs/save sandbox: the per-user pref dir (never the install dir, which may be
@@ -1589,26 +1620,6 @@ void GameApplication::OnInit()
 			 " scene-referenced asset roots").c_str());
 	}
 
-	// Native C++ game logic: an optional GameLogic library next to the executable
-	// (built from the game's C++ project). Its native classes join the
-	// compiled-class table and hear the engine's events like every other class.
-	// Absent library = pure script game, no warning needed.
-#if TARGET_OS_IPHONE
-	// The same classes, linked into the app (HE_IOS_GAME_SOURCES) instead of loaded.
-	if (dlsym(RTLD_MAIN_ONLY, "HE_NativeClasses"))
-		logicLoader().load({});
-#else
-#ifdef _WIN32
-	const auto logicPath = exeDir / "GameLogic.dll";
-#elif defined(__APPLE__)
-	const auto logicPath = exeDir / "GameLogic.dylib";
-#else
-	const auto logicPath = exeDir / "GameLogic.so";
-#endif
-	if (std::filesystem::exists(logicPath))
-		logicLoader().load(logicPath);
-#endif
-
 	// Engine.UI.Cursor.setVisible: scripts release/re-grab the mouse.
 	ScriptApi::setCursorHook([this](bool show){ setMouseCaptured(!show); });
 
@@ -2023,8 +2034,14 @@ void GameApplication::swapToWorld(std::unique_ptr<HorizonWorld> newWorld, const 
 	// then scripts (finalizers may touch entities), sounds, zones. The app-level
 	// UI (m_widgets, the GameInstance's widgets) is deliberately NOT cleared — it
 	// persists across scene switches (a HUD created in OnInit stays up).
+	// The level script's instance goes too: the world keeps it past its event, and
+	// without the world it would get Fixed Tick in every scene after this one.
 	if (m_world)
+	{
+		const HorizonCode::InstanceId level = m_world->levelScriptInstance();
 		m_world->fireLevelUnloaded();
+		m_gameInstance.runtime().remove(level);
+	}
 	m_scriptContext.reset();
 	m_scriptInstances.clear();
 	WeatherAudio::stop(m_weatherAudio, m_audioEngine);   // the new scene's weather fades in on its own
@@ -3646,6 +3663,7 @@ void GameApplication::OnRender(float deltaTime)
 	// handing their bodies back as it notices them, rather than leaving them to
 	// step()'s own sweep a frame later.
 	m_entityHost.tick(gameDt);
+	if (m_world) m_world->tickLevelScript(gameDt);
 
 	// Every object's Fixed Tick, at the project's step, after the frame's Tick.
 	{

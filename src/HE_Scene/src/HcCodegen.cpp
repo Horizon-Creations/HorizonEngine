@@ -5437,8 +5437,11 @@ std::string nativeClassesSource(const std::vector<NativeClassRef>& classes)
         else if (c.baseClass == "Widget" && !c.target.empty())
             s += "HE_ENGINE_CLASS_AS(" + c.className + ", Widget_, \"" + c.target + "\")\n";
         else if (c.baseClass == "LevelScript" && !c.target.empty())
+            // The asset names its level content-relative; every host keys a scene
+            // by its PROJECT-relative path (GameApplication::loadSceneInto,
+            // EditorApplication::levelScriptKeyForCurrentScene).
             s += "HE_ENGINE_CLASS_AS(" + c.className + ", Level_, \"" +
-                 levelScriptKeyForUuid(sceneUuidForPath(c.target)) + "\")\n";
+                 levelScriptKeyForUuid(sceneUuidForPath("Content/" + c.target)) + "\")\n";
     }
     s += "\nHE_IMPLEMENT_NATIVE_CLASSES()\n";
     return s;
@@ -5462,21 +5465,24 @@ bool writeNativeClassesSource(const std::filesystem::path& projectRoot,
 }
 
 DylibBuildSpec gameLogicSpec(const std::filesystem::path& projectFile,
-                             const std::filesystem::path& engineRoot, const SdkInfo* sdk)
+                             const std::filesystem::path& engineRoot, const SdkInfo* sdk,
+                             const std::filesystem::path& workDir)
 {
     DylibBuildSpec spec;
     spec.sourceDir     = gameLogicSourceDir(projectFile);
-    spec.buildDir      = gameLogicBuildDir(projectFile);
+    spec.buildDir      = workDir.empty() ? gameLogicBuildDir(projectFile) : workDir / "build";
     // Inside the build directory, not next to the sources: Source/ is a folder
     // the user reads and the CMakeLists globs, and a build log is neither.
-    spec.logFile       = spec.buildDir.empty() ? spec.buildDir : spec.buildDir / "build.log";
+    const std::filesystem::path outDir = workDir.empty() ? spec.buildDir : workDir;
+    spec.logFile       = outDir.empty() ? outDir : outDir / "build.log";
     spec.artifactNames = gameLogicArtifactNames();
     // The ONE thing the scaffold's CMakeLists asks for. Deliberately not the SDK
     // include list the codegen build passes: that list carries glm, and a game
     // project compiles against <HE_Core/include> alone — letting it reach glm in
     // the editor would give code that stops building the moment anyone builds it
     // by hand.
-    spec.defines       = { "HORIZON_ENGINE_DIR=" + engineRoot.string() };
+    // Forward slashes: a trailing backslash would escape the quote around the define.
+    spec.defines       = { "HORIZON_ENGINE_DIR=" + engineRoot.generic_string() };
     spec.what          = "GameLogic library";
     // Native classes (Thema 360) link the engine and call Engine:: directly, so
     // the project is told where the engine's headers and libraries are, like the
@@ -5485,9 +5491,9 @@ DylibBuildSpec gameLogicSpec(const std::filesystem::path& projectFile,
         for (std::string& d : sdkDefines(*sdk)) spec.defines.push_back(std::move(d));
     // The registration of the project's native classes, written from its class
     // assets right before the build (the scaffold's CMakeLists compiles it in).
-    if (!spec.buildDir.empty())
+    if (!outDir.empty())
     {
-        const std::filesystem::path gen = spec.buildDir / "HorizonNativeClasses.gen.cpp";
+        const std::filesystem::path gen = outDir / "HorizonNativeClasses.gen.cpp";
         if (writeNativeClassesSource(projectFile.parent_path(), gen))
             spec.defines.push_back("HORIZON_NATIVE_CLASSES_SOURCE=" + gen.generic_string());
     }

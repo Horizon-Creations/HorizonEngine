@@ -654,6 +654,15 @@ static std::optional<ExportResult> resolvePackSettings(const ExportSettings& set
     return std::nullopt;
 }
 
+// The pak UUID of the packed startup scene. A planned export brings it along
+// (planExport): the game built before the pack has it compiled in.
+static HE::UUID startupSceneUuid(const ExportSettings& settings)
+{
+    if (settings.planned && !(settings.plannedSceneUuid == HE::UUID{})) return settings.plannedSceneUuid;
+    return settings.startupScenePath.empty() ? HE::UUID::generate()
+                                             : sceneUuidForPath(settings.startupScenePath);
+}
+
 // Phase 3a: the scene entries that ride along in the pak — the startup scene, every
 // other project scene, the scene index and the app-wide GameInstance graph.
 static void addSceneEntries(
@@ -666,15 +675,10 @@ static void addSceneEntries(
     const Hpak::PackSettings& packSettings = ctx.packSettings;
 
     // Pack the startup scene as a binary entry INTO the pak (if the caller
-    // serialized one), under a fresh UUID recorded in the hcfg. Same codec +
-    // encryption as the assets. Must happen before write().
+    // serialized one), under the UUID recorded in the hcfg (startupSceneUuid).
+    // Same codec + encryption as the assets. Must happen before write().
     if (!startupSceneBinary.empty())
-    {
-        // A planned export brings its UUID along (planExport): the game built
-        // before the pack has it compiled in.
-        if (ctx.sceneUuid == HE::UUID{}) ctx.sceneUuid = HE::UUID::generate();
         packer.addEntry(ctx.sceneUuid, startupSceneBinary, packSettings);
-    }
 
     // Every other project scene rides along under a path-derived UUID so the
     // game runtime can scene.load("<project-relative path>") for level
@@ -689,6 +693,8 @@ static void addSceneEntries(
     {
         if (bytes.empty()) continue;
         const HE::UUID id = sceneUuidForPath(relPath);
+        // The startup scene, packed above under this very UUID.
+        if (!startupSceneBinary.empty() && id == ctx.sceneUuid) continue;
         bool aliased = false;
         for (const auto& [other, otherId] : packedScenes)
             if (*other == bytes && packer.addAlias(id, otherId)) { aliased = true; break; }
@@ -1232,8 +1238,8 @@ static std::optional<ExportResult> copyRuntimeBinaries(const ExportSettings& set
 // flat layout keeps it with the data (base path, same place as GameLogic).
 // A copy failure is a hard error: hcfg would otherwise claim "compiled" for a
 // library that never shipped.
-static std::optional<ExportResult> copyHorizonCodeLib(const ExportSettings& settings,
-                                                      ExportContext&        ctx)
+static std::optional<ExportResult> copyCompiledLibs(const ExportSettings& settings,
+                                                    ExportContext&        ctx)
 {
     std::error_code ec;
 
@@ -1256,6 +1262,22 @@ static std::optional<ExportResult> copyHorizonCodeLib(const ExportSettings& sett
                                        + ec.message(), ctx.assetsPacked};
         ++ctx.binaryCopied;
         ctx.hcGenShipped = true;
+    }
+    // A C++ project's own classes, beside the same engine library. HorizonEngine/
+    // was wiped above, so there is nothing stale there. A copy in data/ (put into
+    // the runtime by hand, the way to ship C++ before the export built it) goes:
+    // it is never loaded beside this one.
+    if (!settings.gameLogicLib.empty())
+    {
+        const auto name = settings.gameLogicLib.filename();
+        std::filesystem::remove(ctx.dataDir / name, ec); ec.clear();
+        std::filesystem::copy_file(settings.gameLogicLib,
+            (ctx.engineLayout ? ctx.engineDir : ctx.dataDir) / name,
+            std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec)
+            return ExportResult{false, "Failed to copy the game's C++ library: " + ec.message(),
+                                ctx.assetsPacked};
+        ++ctx.binaryCopied;
     }
     return std::nullopt;
 }
@@ -1832,7 +1854,7 @@ ExportResult ProjectExporter::exportProject(
     stage("layout");
     if (auto fail = prepareOutputLayout(outputDir, projectName, settings, ctx)) return *fail;
     if (auto fail = resolvePackSettings(settings, ctx))                         return *fail;
-    if (settings.planned) ctx.sceneUuid = settings.plannedSceneUuid;
+    if (!startupSceneBinary.empty()) ctx.sceneUuid = startupSceneUuid(settings);
     stage("cook");   // the writer announces "pack" itself once every asset is cooked
     if (auto fail = packContent(contentDir, projectName, settings, startupSceneBinary,
                                 extraScenes, gameInstanceJson, ctx))            return *fail;
@@ -1842,7 +1864,7 @@ ExportResult ProjectExporter::exportProject(
     stage("binaries");
     if (auto fail = copyRuntimeBinaries(settings, ctx))                         return *fail;
     stage("hclib");
-    if (auto fail = copyHorizonCodeLib(settings, ctx))                          return *fail;
+    if (auto fail = copyCompiledLibs(settings, ctx))                            return *fail;
     stage("config");
     if (auto fail = writeProjectConfig(projectName, settings, startupSceneBinary, ctx))
         return *fail;
@@ -1894,7 +1916,7 @@ ExportPlan ProjectExporter::planExport(
     // they decide it.
     ctx.hpakFilename = projectName + ".hpak";
     if (packedScene)
-        ctx.sceneUuid = settings.planned ? settings.plannedSceneUuid : HE::UUID::generate();
+        ctx.sceneUuid = startupSceneUuid(settings);
     else if (!startupSceneName.empty())
         ctx.sceneFile = std::filesystem::path(startupSceneName).filename().string();
     ctx.hcGenShipped = horizonCodeCompiled;

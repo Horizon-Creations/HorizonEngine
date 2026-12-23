@@ -150,6 +150,15 @@ HE::hccg::DylibBuildSpec makeBuildSpec(const GameSdk& sdk, const std::filesystem
 // `gameSdk` is.
 HE::hccg::SdkInfo codegenSdkFor(const GameSdk& gameSdk);
 
+// ── A C++ project's own classes ──────────────────────────────────────────────
+// Its Source/ (gameLogicSpec, the editor's Build and Reload), built against that
+// same SDK: the editor's own GameLogic links the editor's engine libraries, which
+// no export has. Ships in the export's HorizonEngine/, beside the engine library,
+// and finds it there and nowhere else. Writes the classes' generated registration
+// into `workDir`.
+HE::hccg::DylibBuildSpec makeGameLogicSpec(const GameSdk& sdk, const std::filesystem::path& workDir,
+                                           const std::filesystem::path& projectFile);
+
 // ── Build cache (topic 211 step 11) ─────────────────────────────────────────
 // A project + profile keeps its work dir, and in it the cmake build tree, across
 // exports: the next export compiles only what changed (the compiled-in header's

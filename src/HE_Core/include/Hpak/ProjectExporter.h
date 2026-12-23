@@ -294,6 +294,16 @@ struct HE_API ExportSettings {
     // the canonical loader name and project.hcfg records horizonCodeCompiled.
     // Empty = interpreted export (the default and the fallback).
     std::filesystem::path horizonCodeGenLib;
+    // Path of the freshly built library of a C++ project's own classes
+    // (GameLogic.dll/.dylib/.so). Copied under its name beside the engine library
+    // it links, where the game loads it. Empty = the project has no C++.
+    std::filesystem::path gameLogicLib;
+    // The startup scene's PROJECT-relative path, spelled as in extraScenes. The
+    // scene is then packed under sceneUuidForPath of it, like every other scene:
+    // the game derives the level script's key from that UUID, and a compiled or
+    // native level script is registered under the path's. Empty = a generated UUID
+    // (the startup level's script is not found by its key then).
+    std::string startupScenePath;
     // Incremental + encrypt: the HEGameBuildConfig.h of the previous game build
     // from the engine SDK for this project and profile (Thema 211). That game
     // carries its key compiled in, neither in project.hcfg nor in a patched

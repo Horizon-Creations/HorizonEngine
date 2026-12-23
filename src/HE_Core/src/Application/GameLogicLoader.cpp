@@ -10,7 +10,7 @@ namespace HE {
 GameLogicLoader::GameLogicLoader()  = default;
 GameLogicLoader::~GameLogicLoader() = default;
 
-bool GameLogicLoader::load(const std::filesystem::path& dllPath)
+bool GameLogicLoader::load(const std::filesystem::path& dllPath, bool hotCopy)
 {
 	if (m_lib.isLoaded())
 	{
@@ -23,15 +23,17 @@ bool GameLogicLoader::load(const std::filesystem::path& dllPath)
 	const bool linked = dllPath.empty();   // the code is in the executable (iOS), see DynLib::load
 	const std::string name = linked ? std::string("the app (linked in)") : dllPath.filename().string();
 	if (!linked && (!std::filesystem::exists(dllPath, ec) || ec)) return false;
+	m_source     = dllPath;
+	m_sourceTime = linked ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(dllPath, ec);
 
-	// Never dlopen the watched path directly: on macOS dyld caches by path/inode
+	// With hotCopy, never dlopen the watched path directly: on macOS dyld caches by path/inode
 	// (and can hand back a previously loaded image on reload), on Windows the
 	// loader locks the file so the next build would fail. Copy to a uniquely
 	// numbered sibling (GameLogic.hot-0001.dylib, …) and load THAT; unload is
 	// best-effort (TLS/Obj-C can pin the old image), so a name is never reused.
 	static unsigned s_loadCounter = 0;
 	std::filesystem::path loadPath = dllPath;
-	if (!linked)
+	if (!linked && hotCopy)
 	{
 		++s_loadCounter;
 		char suffix[32];
@@ -80,8 +82,18 @@ bool GameLogicLoader::load(const std::filesystem::path& dllPath)
 	return true;
 }
 
-void GameLogicLoader::unload()
+// The live instances of `owner`'s classes in `runtime` give up their objects.
+static std::vector<HorizonCode::Runtime::ReleasedCompiled> releaseFrom(HorizonCode::Runtime& runtime,
+                                                                       const GameLogicLoader* owner)
 {
+	return runtime.releaseCompiled([owner](const std::string& key) {
+		return HorizonCode::compiledClasses().nativeOwnerOf(key) == owner;
+	});
+}
+
+void GameLogicLoader::unload(HorizonCode::Runtime* runtime)
+{
+	if (runtime) releaseFrom(*runtime, this);
 	// Before the library goes: its native class rows point into it.
 	HorizonCode::compiledClasses().removeNative(this);
 	if (m_lib.isLoaded())
@@ -100,10 +112,7 @@ void GameLogicLoader::unload()
 bool GameLogicLoader::reload(const std::filesystem::path& dllPath, HorizonCode::Runtime* runtime)
 {
 	std::vector<HorizonCode::Runtime::ReleasedCompiled> released;
-	if (runtime)
-		released = runtime->releaseCompiled([this](const std::string& key) {
-			return HorizonCode::compiledClasses().nativeOwnerOf(key) == this;
-		});
+	if (runtime) released = releaseFrom(*runtime, this);
 	unload();
 	const bool ok = load(dllPath);
 	if (runtime) runtime->restoreCompiled(released);
@@ -111,5 +120,12 @@ bool GameLogicLoader::reload(const std::filesystem::path& dllPath, HorizonCode::
 }
 
 bool GameLogicLoader::isLoaded() const { return m_lib.isLoaded(); }
+
+bool GameLogicLoader::isCurrent(const std::filesystem::path& dllPath) const
+{
+	std::error_code ec;
+	return m_lib.isLoaded() && m_source == dllPath &&
+	       std::filesystem::last_write_time(dllPath, ec) == m_sourceTime && !ec;
+}
 
 } // namespace HE

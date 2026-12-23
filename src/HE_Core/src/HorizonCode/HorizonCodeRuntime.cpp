@@ -2104,11 +2104,13 @@ Runtime::releaseCompiled(const std::function<bool(const std::string& key)>& from
         else if (classKeyOf(r.id).rfind("level:", 0) == 0) fireOnLevelUnloaded(r.id);
         else fireDestruct(r.id);
     }
-    for (const ReleasedCompiled& r : out)
-        if (Inst* i = find(r.id))
+    // Every object of the library, not only those in `out`: one removed before or by a
+    // teardown is still held until the next update (purgeDoomed), hidden from find().
+    for (auto& [id, inst] : m_insts)
+        if (inst.compiled && inst.compiled->classKey() && fromLibrary(inst.compiled->classKey()))
         {
-            i->compiled.reset();   // the library's own deleter, while it is mapped
-            if (r.id == m_gameInstance) m_gameInstanceCompiled = nullptr;
+            inst.compiled.reset();   // the library's own deleter, while it is mapped
+            if (id == m_gameInstance) m_gameInstanceCompiled = nullptr;
         }
     return out;
 }

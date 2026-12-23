@@ -89,6 +89,7 @@ static void installContentSyncFailureListener();   // defined with the SFTP prob
 static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handler, below
 #include <HorizonScene/HorizonScene.h>
 #include <HorizonCode/HcClassResolve.h>
+#include <HorizonCode/HcCompiledLoader.h>   // the native C++ classes a Create Object makes
 #include <HorizonScene/Components/EnvironmentComponent.h>
 #include <HorizonScene/Components/CameraComponent.h>
 #include <HorizonScene/Components/AudioSourceComponent.h>  // HE_DUMP_ICONTEST witness
@@ -2152,8 +2153,12 @@ void EditorApplication::OnInit()
 			// happened to spell: it is the same value the compiled class table
 			// is keyed by, so an interpreted and a compiled instance of one
 			// class are never two different classes to a Cast.
-			const HorizonCode::InstanceId inst = m_gameInstance.runtime().addLevels(
-				std::move(rc.levels), {}, { assetPath, rc.engineBase, rc.chain });
+			// A native C++ class first, as in the game: its asset's graph is empty.
+			HorizonCode::ClassIdentity cls{ assetPath, rc.engineBase, rc.chain };
+			auto native = HorizonCode::compiledClasses().create(assetPath);
+			const HorizonCode::InstanceId inst = native
+				? m_gameInstance.runtime().addCompiled(std::move(native), {}, std::move(cls))
+				: m_gameInstance.runtime().addLevels(std::move(rc.levels), {}, std::move(cls));
 			m_gameInstance.runtime().fireConstruct(inst); // let the object init
 			return inst;
 		};
@@ -4495,6 +4500,7 @@ void EditorApplication::OnRender(float dt)
 				                  SequenceSystem::locksPlayerInput(m_editorWorld->registry()));
 				// Entity classes: Tick, plus reaping the ones whose entity is gone.
 				m_entityHost.tick(gameDt);
+				m_editorWorld->tickLevelScript(gameDt);
 				// Every object's Fixed Tick at the project's step, as in the game.
 				const HE::ProjectGameSettings& game = m_projectManager.currentProject().settings.game;
 				HE::runFixedTicks(m_fixedTickAccum, gameDt, HE::impl::time::timeScale(),
@@ -13220,6 +13226,11 @@ void EditorApplication::setPlayMode(bool play)
 		HE::impl::save::setDefaultTemplate(m_projectManager.currentProject().defaultSaveTemplate);
 		HE::impl::save::setPlayMode(true);
 
+		// The project's native C++ classes before anything asks for one: the
+		// GameInstance just below, the entity and player hosts and the level script
+		// look their class up once (the packaged game loads them first too).
+		startGameLogic();
+
 		// GameInstance OnInit fires first — before scripts, the level and any
 		// widgets — mirroring the packaged game's "before anything loads".
 		m_gameInstance.fireInit();
@@ -13461,14 +13472,6 @@ void EditorApplication::setPlayMode(bool play)
 		// Last: a player character spawned just above may be the very entity
 		// whose state machine needs a sync graph.
 		m_animatorHost.begin(m_gameInstance.runtime(), *m_editorWorld, contentManager());
-
-		// Native C++ game logic, before the scripts and before the level's
-		// OnLevelLoaded — the order the packaged game has (GameApplication:
-		// logic, then startScripts, then fireLevelLoaded). Loaded HERE and not
-		// at project open, because the base loop ticks whatever the loader holds
-		// as soon as a world exists: a module loaded outside play mode would
-		// have fired its onStart on the scene somebody is building.
-		startGameLogic();
 
 		// Lua/Python entity scripts start AFTER the hosts, the same order the
 		// packaged game has (GameApplication: hosts, then startScripts). PIE used
@@ -13853,6 +13856,11 @@ void EditorApplication::endProjectRuntime()
 	// The old graph is no longer registered as "the" GameInstance; the next
 	// project's onProjectLoaded registers its own.
 	m_gameInstanceGraph = HorizonCode::Graph{};
+	// A C++ project's library goes with it: its classes answer by path, and the
+	// next project has a GameInstance and a StartupScene too.
+	m_gameInstance.runtime().setGameInstance(HorizonCode::Graph{});
+	UIEditorPanel::dropTryRuns();
+	logicLoader().unload(&m_gameInstance.runtime());
 	m_gameInstance.setGraph(HorizonCode::toJson(m_gameInstanceGraph));
 	// The source-control worker kept polling (and fetching) the closed project's
 	// repository behind the Hub: only a switch reached GitController::openProject,
@@ -14786,11 +14794,21 @@ void EditorApplication::startGameLogic()
 				"Build and Reload Game Logic to compile the project's Source/ folder");
 		return;
 	}
-	if (logicLoader().isLoaded()) return;   // kept from an earlier session (see play stop)
-	if (logicLoader().load(lib))
-		HE_LOG_INFO(Editor, "%s",
-			("EditorApplication: native game logic started (" +
-			 lib.filename().string() + ")").c_str());
+	// Kept from an earlier session (see play stop), unless it was built again since.
+	if (!logicLoader().isCurrent(lib))
+	{
+		// A blank GameInstance during the swap: a native one would hear its
+		// lifecycle replayed, and its OnInit comes with fireInit.
+		m_gameInstance.runtime().setGameInstance(HorizonCode::Graph{});
+		UIEditorPanel::dropTryRuns();
+		if (logicLoader().reload(lib, &m_gameInstance.runtime()))
+			HE_LOG_INFO(Editor, "%s",
+				("EditorApplication: native game logic started (" +
+				 lib.filename().string() + ")").c_str());
+	}
+	// Registered when the project opened, with no library to ask. And anew for every
+	// session: a native object keeps its members, which reseedVariables cannot reset.
+	m_gameInstance.setGraph(HorizonCode::toJson(m_gameInstanceGraph));
 }
 
 bool EditorApplication::reloadGameLogic()
@@ -14804,6 +14822,7 @@ bool EditorApplication::reloadGameLogic()
 	// The session's objects of the old library's classes (entity and player
 	// classes, the level script, the Game Instance's native part) all live in
 	// this runtime; they swap to the new code under their ids.
+	UIEditorPanel::dropTryRuns();
 	if (!logicLoader().reload(lib, &m_gameInstance.runtime()))
 	{
 		HE_LOG_ERROR(Editor, "%s",

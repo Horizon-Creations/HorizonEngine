@@ -3,6 +3,7 @@
 #include "CppScaffoldTemplates.h"
 #include "ProjectManager.h"
 #include <HorizonScene/HcCodegen.h>
+#include <Hpak/ProjectExporter.h>   // levelScriptKeyForUuid
 
 #include <filesystem>
 #include <fstream>
@@ -66,7 +67,8 @@ TEST_CASE("scaffoldCppProject: a native game instance and the startup level's sc
 	// key, the level script under its level's.
 	const std::string gen = HE::hccg::nativeClassesSource(HE::hccg::findNativeClasses(root));
 	CHECK(gen.find("\"__game_instance__\"") != std::string::npos);
-	CHECK(gen.find("\"level:") != std::string::npos);
+	// …keyed as the game and the editor key a scene: by its project-relative path.
+	CHECK(gen.find('"' + levelScriptKeyForUuid(sceneUuidForPath("Content/StartupScene.hescene")) + '"') != std::string::npos);
 
 	// Scaffolding again leaves what is there (the level script is idempotent).
 	CHECK(scaffoldCppProject(root.string(), "My Game", "StartupScene"));

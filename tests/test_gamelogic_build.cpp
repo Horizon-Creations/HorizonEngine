@@ -151,7 +151,7 @@ TEST_CASE("Game logic build: a freshly scaffolded C++ project builds and registe
     HE::GameLogicLoader loader;
     REQUIRE(loader.load(out.artifact));
     CHECK(HorizonCode::compiledClasses().create("__game_instance__"));
-    CHECK(HorizonCode::compiledClasses().create(levelScriptKeyForUuid(sceneUuidForPath("StartupScene.hescene"))));
+    CHECK(HorizonCode::compiledClasses().create(levelScriptKeyForUuid(sceneUuidForPath("Content/StartupScene.hescene"))));
     CHECK(HorizonCode::compiledClasses().create("UI/Hud.hasset"));
     CHECK(HorizonCode::compiledClasses().create("Me.hasset"));
     loader.unload();

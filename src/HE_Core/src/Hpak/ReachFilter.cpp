@@ -341,6 +341,17 @@ void collectProjectTextRoots(const std::filesystem::path& contentDir,
         if (it->is_regular_file(ec) && (it->path().extension() == ".heproj" || isCode(it->path())))
             take(it->path());
     ec.clear();
+    // A C++ project's own code, without what CMake put into its build folder.
+    const fs::path source = root / "Source";
+    for (fs::recursive_directory_iterator it(source, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec))
+    {
+        const std::string e = it->path().extension().string();
+        if (it->path() == source / "build") it.disable_recursion_pending();
+        else if (it->is_regular_file(ec) && (e == ".cpp" || e == ".h" || e == ".hpp" || e == ".cc" || e == ".cxx" || e == ".inl"))
+            take(it->path());
+    }
+    ec.clear();
     const fs::path cfg = root / "Config";
     for (fs::recursive_directory_iterator it(cfg, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec))

@@ -8464,6 +8464,10 @@ void forget(const std::string& assetPath)
 	if (const State* st = s_states.find(assetPath)) g_ownReleases.push_back(st->relPath);
 	s_states.forget(assetPath);
 }
+void dropTryRuns()
+{
+	s_states.forEach([](const std::string&, State& st) { st.tryRun.reset(); });
+}
 
 bool save(AppContext& ctx, const std::string& assetPath)
 {

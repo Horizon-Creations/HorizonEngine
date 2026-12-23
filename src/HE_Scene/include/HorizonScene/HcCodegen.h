@@ -336,8 +336,12 @@ std::filesystem::path engineRootFromSdk(const SdkInfo& sdk);
 // engineRootFromSdk (or is a checkout root, in a test).
 // `sdk` (optional): where the engine's headers and libraries are, for a project
 // whose native classes link the engine (Thema 360).
+// `workDir` (optional): build in <workDir>/build instead of Source/build, with the
+// log and the generated registration beside that tree, so clearing it takes neither
+// (an export: another SDK and profile than the editor's own build).
 DylibBuildSpec gameLogicSpec(const std::filesystem::path& projectFile,
-                             const std::filesystem::path& engineRoot, const SdkInfo* sdk = nullptr);
+                             const std::filesystem::path& engineRoot, const SdkInfo* sdk = nullptr,
+                             const std::filesystem::path& workDir = {});
 
 // ── Native classes (Thema 360) ───────────────────────────────────────────────
 // A project's C++ classes are known by their class assets (CHUNK_HCNC: the C++

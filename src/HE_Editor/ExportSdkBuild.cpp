@@ -231,6 +231,25 @@ HE::hccg::SdkInfo codegenSdkFor(const GameSdk& gameSdk)
     return s;
 }
 
+HE::hccg::DylibBuildSpec makeGameLogicSpec(const GameSdk& sdk, const fs::path& workDir,
+                                           const fs::path& projectFile)
+{
+    const HE::hccg::SdkInfo info = codegenSdkFor(sdk);
+    HE::hccg::DylibBuildSpec spec = HE::hccg::gameLogicSpec(projectFile, sdk.root, &info, workDir);
+#if defined(_MSC_VER) && defined(_DEBUG)
+    if (sdk.profile == "dev") spec.configuration = "Debug";   // the game's CRT, see makeBuildSpec
+#endif
+    spec.defines.push_back("HE_BUILD_PROFILE=" + sdk.profile);
+    // Set from here, not in the project's CMakeLists: that file is the user's.
+#if defined(__APPLE__)
+    spec.defines.push_back("CMAKE_INSTALL_RPATH=@loader_path");
+#elif !defined(_WIN32)
+    spec.defines.push_back("CMAKE_INSTALL_RPATH=$ORIGIN");
+#endif
+    spec.defines.push_back("CMAKE_BUILD_WITH_INSTALL_RPATH=ON");
+    return spec;
+}
+
 fs::path buildWorkDir(const fs::path& cacheRoot, const std::string& project, const std::string& profile)
 {
     // A folder name on every platform, whatever the project is called.
@@ -314,6 +333,7 @@ std::string buildCacheKey(const GameSdk& sdk, const HE::hccg::DylibBuildSpec& sp
     line("libs", libSetDigest(sdk));
     line("profile", sdk.profile);
     line("configuration", spec.configuration);
+    line("source", spec.sourceDir.generic_string());   // CMake refuses a tree of another source folder
     line("toolchain", toolchain.empty() ? std::string("unknown") : toolchain);
     for (const std::string& d : spec.defines) line("define", d);
     return key;

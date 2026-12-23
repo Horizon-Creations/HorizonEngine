@@ -47,6 +47,10 @@ namespace UIEditorPanel
 	// Drop cached editor state for `path`.
 	void forget(const std::string& assetPath);
 
+	// Drop every live Try instance (the next frame builds a fresh one). Before the
+	// project's C++ library is swapped or unloaded: a native widget class runs in it.
+	void dropTryRuns();
+
 	// The live documents behind this tab, for collaboration's item-level sync.
 	// Empty when this panel does not hold `assetPath` — same "ask everyone, the
 	// owner answers" dispatch as save() and reloadFromDisk().

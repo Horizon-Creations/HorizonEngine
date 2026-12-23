@@ -184,6 +184,9 @@ Ancestry walk(const std::string& key, const ClassLoader& load)
         // another class asset. The two share one string field and cannot
         // collide: an asset path always carries a '/' and a '.hasset'.
         if (base.empty() || findEngineClass(base)) { out.engineBase = base; break; }
+        // The bases only a native C++ class has (Engine::Scripting::GameInstance,
+        // World::LevelScript, UI::Widget): no taxonomy row, and no asset to look for.
+        if (base == "GameInstance" || base == "LevelScript" || base == "Widget") break;
         cur = base;
     }
     if (keys.empty()) return out;

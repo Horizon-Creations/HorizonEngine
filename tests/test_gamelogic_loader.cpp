@@ -1,4 +1,7 @@
 #include "doctest.h"
+#include "TestFsUtil.h"
+#include <chrono>
+#include <iterator>
 #include <Application/GameLogicLoader.h>
 #include <HorizonCode/HcCompiledLoader.h>
 #include <HorizonCode/HorizonCodeCompiled.h>
@@ -123,6 +126,64 @@ TEST_CASE("GameLogicLoader: a reload with live instances swaps their objects to 
     rt.fireTick(mover, 0.016f);
     rt.fireFixedTickAll(1.0f / 60.0f);
     rt.fireOnShutdown(gi);
+}
+
+// The editor's Play start and project close: the native GameInstance was replaced in
+// the same frame, so its object is only marked as removed. It has to go with the
+// library's other objects, or the next update runs a deleter that is unmapped.
+TEST_CASE("GameLogicLoader: objects already removed from the runtime go before the library does")
+{
+    using namespace HorizonCode;
+    HE::GameLogicLoader loader;
+    Runtime rt;
+    for (const bool closing : { false, true })
+    {
+        REQUIRE(loader.load(HE_TEST_GAMELOGIC_LIB));
+        REQUIRE(rt.setGameInstanceCompiled(compiledClasses().create("__game_instance__")) != 0);
+        const InstanceId mover = rt.addCompiled(compiledClasses().create("Mover.hasset"), {}, { "Mover.hasset", "Entity" });
+        rt.setGameInstance(Graph{});
+        if (closing) loader.unload(&rt);
+        else         REQUIRE(loader.reload(HE_TEST_GAMELOGIC_LIB, &rt));
+        CHECK((rt.compiledOf(mover) == nullptr) == closing);
+        rt.update(0.016f);   // frees what was removed
+        rt.remove(mover);
+        loader.unload(&rt);
+        CHECK_FALSE(loader.isLoaded());
+        rt.update(0.016f);
+    }
+}
+
+// A packaged game loads the shipped file itself (no copy into its own folder), and
+// the editor's next Play asks whether what it holds is still what is on disk.
+TEST_CASE("GameLogicLoader: without hot copy the file itself is loaded; isCurrent follows file and build time")
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "he_gamelogic_nocopy";
+    he_test::removeAllQuiet(dir);
+    fs::create_directories(dir);
+    const fs::path lib = dir / fs::path(HE_TEST_GAMELOGIC_LIB).filename();
+    fs::copy_file(HE_TEST_GAMELOGIC_LIB, lib);
+    const auto files = [&] { return std::distance(fs::directory_iterator(dir), fs::directory_iterator()); };
+
+    HE::GameLogicLoader loader;
+    CHECK_FALSE(loader.isCurrent(lib));
+    REQUIRE(loader.load(lib, /*hotCopy=*/false));
+    CHECK(files() == 1);
+    CHECK(loader.isCurrent(lib));
+    CHECK_FALSE(loader.isCurrent(HE_TEST_GAMELOGIC_LIB));   // another project's library
+    loader.unload();
+    CHECK_FALSE(loader.isCurrent(lib));
+    CHECK(fs::exists(lib));
+
+    REQUIRE(loader.load(lib));
+    CHECK(files() == 2);
+    fs::last_write_time(lib, fs::last_write_time(lib) + std::chrono::seconds(5));   // built again
+    CHECK(loader.isLoaded());
+    CHECK_FALSE(loader.isCurrent(lib));
+    REQUIRE(loader.reload(lib));
+    CHECK(loader.isCurrent(lib));
+    loader.unload();
+    he_test::removeAllQuiet(dir);
 }
 
 TEST_CASE("GameLogicLoader: missing file and double-load are rejected")

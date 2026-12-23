@@ -1545,6 +1545,24 @@ TEST_CASE("ProjectExporter: a HorizonEngine/ runtime exports as <ProjectName>, d
         CHECK_FALSE(std::filesystem::exists(outputDir / HorizonCode::compiledLibraryName()));
         std::filesystem::remove(hcLib);
     }
+    // A C++ project's own classes ship the same way; one put into the runtime by hand is replaced.
+    SUBCASE("the game's C++ library goes into HorizonEngine/, and a build that is gone fails the export")
+    {
+        const auto libDir = tmp / "he_test_export_layout_cpp";
+        std::filesystem::create_directories(libDir);
+        settings.gameLogicLib = libDir / "GameLogic.so";
+        std::filesystem::remove(settings.gameLogicLib);
+        CHECK_FALSE(ProjectExporter::exportProject(contentDir, "Space Game", "", outputDir, settings).success);
+        { std::ofstream f(settings.gameLogicLib); f << "BUILT"; }
+        { std::ofstream f(runtimeDir / "GameLogic.so"); f << "BY HAND"; }
+        const auto result = ProjectExporter::exportProject(
+            contentDir, "Space Game", "", outputDir, settings);
+        REQUIRE(result.success);
+        CHECK(std::filesystem::file_size(outputDir / "HorizonEngine" / "GameLogic.so") == 5);
+        CHECK_FALSE(std::filesystem::exists(outputDir / "data" / "GameLogic.so"));
+        CHECK_FALSE(std::filesystem::exists(outputDir / "GameLogic.so"));
+        he_test::removeAllQuiet(libDir);
+    }
 
     he_test::removeAllQuiet(runtimeDir);
     he_test::removeAllQuiet(contentDir);
@@ -1781,11 +1799,23 @@ TEST_CASE("ProjectExporter packs the startup scene once when it is also a scene.
     std::vector<uint8_t> menu = level;
     menu[0] ^= 0xFF;                                // a different scene stays its own entry
 
+    ExportSettings settings; settings.compress = false;
+    std::vector<uint8_t> listed = level;
+    // With its path named, the startup scene IS the scene of that path: one entry, even when
+    // the two serializations differ, and the level script's key the game derives from the
+    // hcfg's UUID is the one compiled and native level scripts are registered under.
+    bool byPath = false;
+    SUBCASE("no path named: a generated UUID, aliased by equal bytes") {}
+    SUBCASE("path named: the UUID of that path")
+    {
+        byPath = true;
+        settings.startupScenePath = "Scenes/Level.hescene";
+        listed[1] ^= 0xFF;
+    }
     const std::vector<std::pair<std::string, std::vector<uint8_t>>> scenes = {
-        { "Scenes/Level.hescene", level },
+        { "Scenes/Level.hescene", listed },
         { "Scenes/Menu.hescene",  menu },
     };
-    ExportSettings settings; settings.compress = false;
     const auto result = ProjectExporter::exportProject(
         contentDir, "DedupeGame", "", outputDir, settings, level, scenes);
     REQUIRE(result.success);
@@ -1801,8 +1831,14 @@ TEST_CASE("ProjectExporter packs the startup scene once when it is also a scene.
     HE::UUID startupId{};
     std::memcpy(&startupId.hi, cfg.startupSceneUuid,     8);
     std::memcpy(&startupId.lo, cfg.startupSceneUuid + 8, 8);
+    CHECK((startupId == sceneUuidForPath("Scenes/Level.hescene")) == byPath);
     CHECK(cm.readMountedEntry(startupId) == level);
     CHECK(cm.readMountedEntry(sceneUuidForPath("Scenes/Level.hescene")) == level);
+    // What the editor compiles into the game before the pack is the same UUID.
+    ExportSettings planned = settings;
+    const ExportPlan plan = ProjectExporter::planExport("DedupeGame", "", outputDir, planned, true, false);
+    REQUIRE(plan.success);
+    CHECK((planned.plannedSceneUuid == startupId) == byPath);
     CHECK(cm.readMountedEntry(sceneUuidForPath("Scenes/Menu.hescene")) == menu);
 
     he_test::removeAllQuiet(contentDir);

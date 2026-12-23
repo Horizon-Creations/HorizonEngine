@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -162,6 +163,29 @@ TEST_CASE("Reach: a file name with $ and other legal punctuation is found by pat
 	Hpak::PackSettings s; s.onlyReferenced = true;
 	s.referenceRoots.push_back(bytesOf("{\"i\":0,\"v\":\"" + name + ".hasset\"}"));
 	CHECK(pack(p, s).count(name + ".hasset"));
+}
+
+TEST_CASE("Reach: the C++ in Source/ is read for what it names, its build folder is not")
+{
+	namespace fs = std::filesystem;
+	const fs::path root = fs::temp_directory_path() / "he_reach_cpp_source";
+	he_test::removeAllQuiet(root);
+	const auto put = [&](const char* rel, const char* text)
+	{
+		fs::create_directories((root / rel).parent_path());
+		std::ofstream(root / rel, std::ios::binary) << text;
+	};
+	put("Source/Game.cpp", "create(\"UI/Hud.hasset\")");
+	put("Source/Enemies/Boss.h", "\"Content/Arena.hescene\"");
+	put("Source/build/CMakeFiles/check.cpp", "generated");
+	put("Source/README.md", "prose");
+	fs::create_directories(root / "Content");
+	std::vector<std::vector<uint8_t>> found;
+	HE::reach::collectProjectTextRoots(root / "Content", found);
+	std::set<std::string> texts;
+	for (const auto& t : found) texts.emplace(t.begin(), t.end());
+	CHECK(texts == std::set<std::string>{ "create(\"UI/Hud.hasset\")", "\"Content/Arena.hescene\"" });
+	he_test::removeAllQuiet(root);
 }
 
 TEST_CASE("Reach: scenes are nodes: one nothing loads is left out, one a reached scene loads stays")

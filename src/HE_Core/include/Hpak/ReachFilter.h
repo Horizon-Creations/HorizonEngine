@@ -90,7 +90,7 @@ HE_API Roots engineImplicitRoots();
 
 // The text the game's code and manifest hold that can name an asset, read into `out`: loose
 // scripts and HorizonCode under `contentDir`, the project manifest and GameInstance at its
-// parent (the project root), and the root's Config folder. They ship with the game whatever
+// parent (the project root), the C++ in its Source folder and the root's Config folder. They ship with the game whatever
 // they say, so what they name is kept. Export/, Saved/ and the like are NOT walked (an exported
 // app bundle is hundreds of MB).
 HE_API void collectProjectTextRoots(const std::filesystem::path& contentDir,

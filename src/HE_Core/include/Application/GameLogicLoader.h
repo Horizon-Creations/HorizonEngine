@@ -24,11 +24,15 @@ public:
 
     // Load the library. False if it is not there, does not export
     // HE_NativeClasses, or was built for another native-class ABI.
-    bool load(const std::filesystem::path& dllPath);
+    // `hotCopy` loads a numbered copy beside it, so the file can be rebuilt and
+    // loaded again (the editor). A packaged game passes false: its folder may be
+    // read-only or signed, and the integrity probe hashes every library in it.
+    bool load(const std::filesystem::path& dllPath, bool hotCopy = true);
 
     // Remove its classes and unload it. Safe to call when nothing is loaded.
-    // Instances created from its classes must be gone first.
-    void unload();
+    // Instances created from its classes must be gone first; those in `runtime`
+    // give up their objects here (as in reload).
+    void unload(HorizonCode::Runtime* runtime = nullptr);
 
     // Hot-reload: unload + load in one step. Editor only. False if the new
     // library did not load; the old one is gone either way, which is the honest
@@ -40,12 +44,16 @@ public:
     bool reload(const std::filesystem::path& dllPath, HorizonCode::Runtime* runtime = nullptr);
 
     bool isLoaded() const;
+    // Loaded from this very file, and the file has not been rebuilt since.
+    bool isCurrent(const std::filesystem::path& dllPath) const;
 
 private:
     DynLib                m_lib;
     // The uniquely-named hot-copy actually dlopen'ed (see load()); removed on
     // unload. Empty when the original path was loaded directly.
     std::filesystem::path m_loadedCopyPath;
+    std::filesystem::path           m_source;       // what load() was given, and
+    std::filesystem::file_time_type m_sourceTime{}; // its write time then (isCurrent)
 };
 
 } // namespace HE

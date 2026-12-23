@@ -793,3 +793,8 @@ void HorizonWorld::fireLevelUnloaded()
     scripts().fireOnLevelUnloaded(m_levelInstance);
 }
 
+void HorizonWorld::tickLevelScript(float dt)
+{
+    if (m_levelRunning) scripts().fireTick(m_levelInstance, dt);
+}
+

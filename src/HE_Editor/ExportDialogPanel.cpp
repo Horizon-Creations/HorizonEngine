@@ -11,6 +11,7 @@
 #include "HcFallbackReport.h"            // which classes ship interpreted, and why
 #include "ExportSdkBuild.h"              // the game compiled from an engine SDK (topic 211)
 #include "ExportSdkGateUi.h"             // what the export's game compile will do, or what stops it
+#include "GameLogicBuildPanel.h"         // available: does this project have C++ to compile
 #include "AppMetadataRows.h"             // icon, version, splash — the same rows Project Settings draws
 #include "NotificationStore.h"           // a project write that fails has to say so
 #include "HorizonVersion.h"
@@ -731,6 +732,71 @@ struct SdkGameResult
 	std::filesystem::path artifact;   // the built game, for installSdkGame
 	bool cacheHit = false;
 };
+// The cmake run of both SDK builds below: the kept build tree of `workDir` while
+// its key (SDK, profile, toolchain, defines) holds, every toolchain line in the
+// log, cancelable. `what` is what the activity line says is being compiled.
+static HE::hccg::BuildOutcome buildAgainstSdk(HE::hccg::DylibBuildSpec spec, const HE::ExportSdk::GameSdk& sdk,
+                                              const std::filesystem::path& workDir, const std::string& toolchain,
+                                              const std::string& what, int step, bool& cacheHit)
+{
+	Build::setActivity("Checking the build cache\xe2\x80\xa6");
+	const auto cache = HE::ExportSdk::prepareBuildCache(
+		workDir, HE::ExportSdk::buildCacheKey(sdk, spec, toolchain));
+	cacheHit = cache.hit;
+	if (cache.hit)
+		Build::log(0, "Build cache hit (" + sdk.profile + "): reusing " + workDir.string() +
+		              ", only what changed is compiled", step);
+	else
+		Build::log(0, "Build cache miss (" + cache.changed + "): fresh build in " + workDir.string(), step);
+
+	Build::setActivity(cache.hit ? "Compiling what changed against the engine SDK\xe2\x80\xa6"
+	                             : "Compiling " + what + " against the engine SDK\xe2\x80\xa6");
+	Build::stepProgress(0.1f);
+	spec.cancel = Build::cancelFlag();
+	Build::setCancelable(true);
+	auto built = HE::hccg::buildDylib(spec,
+		[step](const std::string& line)
+		{
+			const int sev = line.find("error") != std::string::npos ? 2
+			              : line.find("warning") != std::string::npos ? 1 : 0;
+			Build::log(sev, line, step);
+			if (const auto p = toolchainProgress(line))
+				Build::stepProgress(0.1f + 0.9f * *p);
+		});
+	Build::setCancelable(false);
+	if (built.ok)
+	{
+		Build::stepProgress(1.0f);
+		Build::log(0, "Built " + built.artifact.filename().string() + " (" + sdk.profile + ")", step);
+	}
+	else if (!(spec.cancel && spec.cancel->load()))
+		HE::ExportSdk::forgetBuildCache(workDir);
+	return built;
+}
+
+// A C++ project's own classes (Source/), for the game to load from HorizonEngine/.
+// Unlike HorizonCode there is no interpreter to fall back on: a compile that fails
+// ends the export, or it would report success for a game without its code.
+static SdkGameResult compileGameLogicFromSdk(const std::string& projectFile, const HE::ExportSdk::GameSdk& sdk,
+                                             const std::string& toolchain, const std::string& projName, int step)
+{
+	const std::filesystem::path workDir = sdkGameWorkDir(projName, sdk.profile) / "cpp";
+	std::error_code ec;
+	std::filesystem::create_directories(workDir, ec);
+	SdkGameResult out;
+	const auto built = buildAgainstSdk(HE::ExportSdk::makeGameLogicSpec(sdk, workDir, projectFile), sdk, workDir,
+	                                   toolchain, "the project's C++", step, out.cacheHit);
+	out.ok       = built.ok;
+	out.artifact = built.artifact;
+	if (!built.ok)
+	{
+		out.text = "the project's C++ (Source/) could not be compiled (" + built.message + "); nothing was packed";
+		Build::log(2, out.text, step);
+		Build::stepFailed(step);
+	}
+	return out;
+}
+
 static SdkGameResult compileGameFromSdk(const ProjectConfig& planned, const std::filesystem::path& settingsFile,
                                         const HE::ExportSdk::GameSdk& sdk, const std::string& toolchain,
                                         const std::string& projName, int step,
@@ -749,52 +815,23 @@ static SdkGameResult compileGameFromSdk(const ProjectConfig& planned, const std:
 	Build::log(0, "Engine SDK (" + profile + "): " + sdk.root.string(), step);
 
 	// The header holds the pak key: it goes to a private work dir, never into the
-	// export folder. The work dir is the build cache: kept per project and
-	// profile, reused while its key (SDK, profile, toolchain, defines) holds.
+	// export folder. The work dir is the build cache, kept per project and profile.
 	std::error_code ec;
 	// An iOS app has its own build tree: another toolchain, same project.
 	const fs::path workDir = sdkGameWorkDir(ios ? projName + "-ios" : projName, profile);
 	fs::create_directories(workDir, ec);
 	const fs::path header = workDir / "HEGameBuildConfig.h";
-	auto spec = HE::ExportSdk::makeBuildSpec(sdk, workDir, header, ios);
-
-	Build::setActivity("Checking the build cache\xe2\x80\xa6");
-	const auto cache = HE::ExportSdk::prepareBuildCache(
-		workDir, HE::ExportSdk::buildCacheKey(sdk, spec, toolchain));
-	if (cache.hit)
-		Build::log(0, "Build cache hit (" + profile + "): reusing " + workDir.string() +
-		              ", only what changed is compiled", step);
-	else
-		Build::log(0, "Build cache miss (" + cache.changed + "): fresh build in " + workDir.string(), step);
 
 	Build::setActivity("Writing the compiled-in configuration\xe2\x80\xa6");
 	if (const std::string why = HE::ExportSdk::writeBuildConfigFromPlan(planned, settingsFile, profile, header);
 	    !why.empty())
 		return fail(why);
 
-	Build::setActivity(cache.hit ? "Compiling what changed against the engine SDK\xe2\x80\xa6"
-	                             : "Compiling the game against the engine SDK\xe2\x80\xa6");
-	Build::stepProgress(0.1f);
-	spec.cancel = Build::cancelFlag();
-	Build::setCancelable(true);
-	const auto built = HE::hccg::buildDylib(spec,
-		[step](const std::string& line)
-		{
-			const int sev = line.find("error") != std::string::npos ? 2
-			              : line.find("warning") != std::string::npos ? 1 : 0;
-			Build::log(sev, line, step);
-			if (const auto p = toolchainProgress(line))
-				Build::stepProgress(0.1f + 0.9f * *p);
-		});
-	Build::setCancelable(false);
-	if (!built.ok)
-	{
-		if (!(spec.cancel && spec.cancel->load())) HE::ExportSdk::forgetBuildCache(workDir);
-		return fail(built.message);
-	}
-	Build::stepProgress(1.0f);
-	Build::log(0, "Built " + built.artifact.filename().string() + " (" + profile + ")", step);
-	return SdkGameResult{ true, {}, built.artifact, cache.hit };
+	bool cacheHit = false;
+	const auto built = buildAgainstSdk(HE::ExportSdk::makeBuildSpec(sdk, workDir, header, ios), sdk, workDir,
+	                                   toolchain, "the game", step, cacheHit);
+	if (!built.ok) return fail(built.message);
+	return SdkGameResult{ true, {}, built.artifact, cacheHit };
 }
 
 // Clean up's share of the game: the built executable and engine libraries over
@@ -1607,6 +1644,7 @@ void startExport(AppContext& ctx)
                 // than failing the whole export — only the STARTUP scene is
                 // boot-critical.
                 std::vector<std::pair<std::string, std::vector<uint8_t>>> extraScenes;
+                std::string startupRel;   // the startup scene's path as extraScenes spells it
                 std::vector<HE::hccg::ClassSource> hcSources;   // codegen inputs (hcCompile)
                 {
                     std::error_code ec2;
@@ -1635,6 +1673,7 @@ void startExport(AppContext& ctx)
                                 std::error_code eqEc;
                                 const bool isStartup = !scenePath.empty()
                                     && std::filesystem::equivalent(sit->path(), scenePath, eqEc);
+                                if (isStartup) startupRel = rel;
                                 if (packCookVerdict && !isStartup)
                                     appendCookLines(rel, cookSummary);
                                 // Level script → codegen source, keyed by the scene's
@@ -1819,13 +1858,16 @@ void startExport(AppContext& ctx)
                 // Build game comes first and every run has it: the game is
                 // compiled from the SDK with a configuration planned before the
                 // pack (topic 222 step 6), so the longest build of the export
-                // fails before anything is packed. Build HorizonCode only exists
-                // when something is actually compiled: an export with no
+                // fails before anything is packed. Build C++ and Build HorizonCode
+                // only exist when something is actually compiled: an export with no
                 // HorizonCode to translate would otherwise show a ring that turns
                 // green without ever having done anything. Clean up stays last
                 // and also installs the built game over the runtime's executable.
                 const bool hasBuild = hcCompile && !hcSources.empty();
+                // A C++ project's own classes; iOS compiles them into the app (below).
+                const bool hasCpp = platform != ExportPlatform::iOS && GameLogicBuildPanel::available(ctx);
                 std::vector<std::string> stepNames{ "Setup", "Build game" };
+                if (hasCpp) stepNames.emplace_back("Build C++");
                 if (hasBuild) stepNames.emplace_back("Build HorizonCode");
                 // Cook is its own step in front of Package: what the export decided to cook
                 // (static entities per scene, the texture format) is reported there, not as
@@ -1836,8 +1878,9 @@ void startExport(AppContext& ctx)
                 stepNames.emplace_back("Clean up");
                 const int stepSetup   = 0;
                 const int stepSdkGame = 1;
-                const int stepBuild   = hasBuild ? 2 : -1;
-                const int stepCook    = hasBuild ? 3 : 2;
+                const int stepCpp     = hasCpp ? 2 : -1;
+                const int stepBuild   = hasBuild ? 2 + hasCpp : -1;
+                const int stepCook    = 2 + hasCpp + hasBuild;
                 const int stepPackage = stepCook + 1;
                 const int stepCleanup = stepPackage + 1;
                 const HE::ExportSdk::GameSdk gameSdk = gate.sdk;
@@ -1856,6 +1899,9 @@ void startExport(AppContext& ctx)
                               + (hasBuild ? ", " + std::to_string(hcSources.size())
                                             + " HorizonCode graph(s) collected"
                                           : std::string()));
+                if (!hasCpp && pm && pm->currentProject().scriptLanguage == ProjectScriptLanguage::Cpp &&
+                    platform != ExportPlatform::iOS)
+                    Build::log(1, "This C++ project has no Source/CMakeLists.txt: the game ships without C++ classes");
                 BuildProgressDialog::requestOpen();
 
                 if (!sceneOk)
@@ -2003,6 +2049,7 @@ void startExport(AppContext& ctx)
                 // (the window and backend are the project's, not remembered here).
                 es.gameConfigJson   = buildGameConfigJson(ctx);
                 es.gameRuntimeDir   = runtimeDir;
+                es.startupScenePath = startupRel;
                 // iOS: the app compiled below (compileGameFromSdk) goes into
                 // es.iosRuntimeApp there; the exporter fills and signs it.
                 const bool iosTarget = platform == ExportPlatform::iOS;
@@ -2113,6 +2160,7 @@ void startExport(AppContext& ctx)
                 };
 
                 const std::string projName = pm ? pm->currentProject().name : "Game";
+                const std::string projectFile = pm ? pm->currentProject().path : std::string();
                 const std::string contentDir = ctx.contentManager->contentRoot();
                 const std::string outDir     = effOutDir.string();
                 const bool hostTarget        = platform == ExportPlatform::Host;
@@ -2128,7 +2176,7 @@ void startExport(AppContext& ctx)
                                               outDir, sceneBinary, extraScenes,
                                               gameInstanceJson, hcCompile, hcSources,
                                               stepBuild, stepPackage, stepCleanup, hostTarget,
-                                              stepSdkGame, gameSdk, sdkToolchain,
+                                              stepSdkGame, stepCpp, projectFile, gameSdk, sdkToolchain,
                                               hcSdk, gotFlavor, iosTarget, iosGame]() mutable
                 {
                     // An exception escaping a std::thread is std::terminate — and
@@ -2162,6 +2210,14 @@ void startExport(AppContext& ctx)
                             game = compileGameFromSdk(
                                 plan.config, es.projectSettingsFile, gameSdk, sdkToolchain, projName, stepSdkGame);
                             if (!game.ok) throw std::runtime_error(game.text);
+                        }
+                        if (stepCpp >= 0)
+                        {
+                            Build::stepBegin(stepCpp);
+                            const SdkGameResult cpp =
+                                compileGameLogicFromSdk(projectFile, gameSdk, sdkToolchain, projName, stepCpp);
+                            if (!cpp.ok) throw std::runtime_error(cpp.text);
+                            esEff.gameLogicLib = cpp.artifact;
                         }
 
                         // ── HorizonCode → C++ (plan §8.1): generate + build the
@@ -2441,6 +2497,8 @@ void startExport(AppContext& ctx)
                             msg += res.keyEmbedded
                                 ? " — key embedded in the game binary"
                                 : " — key in project.hcfg (runtime has no key block)";
+                        if (res.success && !esEff.gameLogicLib.empty())
+                            msg += " \xe2\x80\x94 C++ classes compiled";
                         if (res.success) msg += hcMsg;
                         // Clean up is the exporter's last ring and still running:
                         // the built game goes over the runtime's executable there.

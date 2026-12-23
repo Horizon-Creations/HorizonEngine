@@ -761,8 +761,8 @@ private:
 	// Where the current project's built GameLogic module is, or empty when the
 	// project is not a C++ one or nothing has been built yet.
 	std::filesystem::path builtGameLogicPath();
-	// Load it into the running play session (load → inject → onStart). No-op
-	// outside play mode and for a project without a built module.
+	// Load it at play start, before anything asks for a native class; again when it
+	// was rebuilt since. No-op outside play mode and for a project without a built module.
 	void  startGameLogic();
 	// Hot-swap a freshly built module into the RUNNING session: onStop the old
 	// image, load the new one, hand it the tables again, onStart. False when

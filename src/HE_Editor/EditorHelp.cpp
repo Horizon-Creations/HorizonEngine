@@ -9809,7 +9809,7 @@ namespace
 	{ "Export/Pack only referenced assets", "Pack only referenced assets",
 	  "Leave out every asset the game never reaches. The game starts from the "
 	  "startup scene, the scenes something loads, the project manifest, "
-	  "GameInstance and the scripts, and follows what they name: a scene's "
+	  "GameInstance, the scripts and the C++ in Source/, and follows what they name: a scene's "
 	  "meshes and their materials and textures, a widget's textures, a "
 	  "graph's classes. Reaching is transitive from those starting points: a "
 	  "mesh that names a material is no reason to keep either when nothing "
