@@ -79,9 +79,15 @@ public:
     void  setMasterRuntimeGain(float gain);
     float getMasterRuntimeGain() const;
     void  resetRuntimeGains();
+    // The runtime layer's low pass: everything the bus (or the whole mix) plays
+    // is cut above `hz`, 0 = off. On top of the bus's EQ, which it neither
+    // changes nor is changed by; resetRuntimeGains takes it off again. The cutoff
+    // glides to a new value, so neither a change nor switching it clicks.
+    void  setBusRuntimeLowPass(const std::string& name, float hz);
+    void  setMasterRuntimeLowPass(float hz);
 
-    // Voices alive on a bus right now ("" = the ones on master). Finished
-    // voices are still counted until something stops or reaps them; it is what
+    // Voices alive on a bus right now ("" = the ones on master). A finished
+    // voice is still counted until reapFinished() or a stop frees it; it is what
     // the mixer shows as activity, not an exact "audible now".
     int   busVoiceCount(const std::string& name) const;
 
@@ -94,12 +100,10 @@ public:
     void  applyBusConfig(const HE::AudioBusConfig& config);
 
     // The EQ of a bus (AudioBusDef::eq): filters everything the bus plays, at
-    // the mixer's rate, after the voices are summed. A bus that never had a
-    // non-neutral EQ stays wired as it always was; the first one inserts a
-    // filter node between the bus and the output, which then stays (copying
-    // unchanged while neutral) until the bus is removed. Live: a change is
-    // picked up on the mixer's next read, the filter memory kept. False for an
-    // unknown bus. hasBusEq: whether it is filtering right now.
+    // the mixer's rate, after the voices are summed; a neutral EQ leaves the bus
+    // bit for bit as it is. Live: a change is picked up on the mixer's next
+    // read, the filter memory kept. False for an unknown bus. hasBusEq: whether
+    // it is filtering right now.
     bool  setBusEq(const std::string& name, const HE::AudioEq& eq);
     bool  hasBusEq(const std::string& name) const;
 
@@ -232,6 +236,16 @@ public:
     // The bus the voice actually plays through ("" = master — also when the
     // bus it asked for did not exist). "" for an unknown handle.
     std::string getSoundBus(uint64_t handle) const;
+    // Move a running voice to another bus ("" = master). False, and nothing
+    // changed, for an unknown handle or bus.
+    bool setSoundBus(uint64_t handle, const std::string& bus);
+
+    // Start clips together, on the same sample: the layers of one piece of music,
+    // faded in and out afterwards (fadeSound). 2D, each on its clip's own bus, about
+    // 50 ms from now; until then they count as playing. One handle per clip, 0
+    // where the clip is null or does not start — the others play all the same.
+    std::vector<uint64_t> playLayers(const std::vector<const AudioAsset*>& clips,
+                                     float volume = 1.0f, bool loop = false);
 
     // Play spatial sound at world-space position. minDist = full-volume radius,
     // maxDist = silence radius. Uses linear attenuation. Returns 0 on failure.
@@ -267,6 +281,12 @@ public:
     void stopAll();
     bool isPlaying(uint64_t handle) const;
 
+    // Free the voices that have played to their end or faded out, each with its
+    // copy of the clip; their handles are unknown from then on. Paused, looping
+    // and not yet started voices stay. Called by every start and once a frame
+    // (AudioSystem::updateSpatial), on the game thread like everything here.
+    void reapFinished();
+
     // ─── Transport / live parameters ─────────────────────────────────────────
     // Everything below is a no-op (or 0) for an unknown handle.
 
@@ -285,7 +305,7 @@ public:
     // off. Distinct from stop(), which tears the voice down — for a long clip
     // that difference is a multi-megabyte PCM copy per press. isPlaying() reports
     // false while paused, so a caller that reaps finished voices has to remember
-    // it paused this one.
+    // it paused this one. Resuming a voice that is not paused does nothing.
     void pauseSound(uint64_t handle);
     void resumeSound(uint64_t handle);
     // Stops / restarts the output device with every voice where it is (the app
@@ -304,8 +324,17 @@ public:
     bool getSoundPosition(uint64_t handle, float& x, float& y, float& z) const;
     void setSoundVolume(uint64_t handle, float volume);
     void setSoundPitch(uint64_t handle, float pitch);
-    // Read back what play()/the setters above left on the voice. Unknown handle:
-    // 0 for volume (silent), 1 for pitch (unchanged) — the neutral value of each.
+    // Move the voice's volume to `volume` over `seconds`, in a straight line from
+    // where it is now (a running fade is taken over there). setSoundVolume ends a
+    // fade. A paused voice's fade waits with it. fadeOutSound goes to silence and
+    // then frees the voice. 0 seconds or less = at once.
+    void fadeSound(uint64_t handle, float volume, float seconds);
+    void fadeOutSound(uint64_t handle, float seconds);
+    // Cut the voice above `hz`, 0 = off; glides like the buses' runtime low pass.
+    void setSoundLowPass(uint64_t handle, float hz);
+    // Read back what play()/the setters above left on the voice (during a fade the
+    // volume it is at). Unknown handle: 0 for volume (silent), 1 for pitch
+    // (unchanged) — the neutral value of each.
     float getSoundVolume(uint64_t handle) const;
     float getSoundPitch(uint64_t handle) const;
 
@@ -351,12 +380,13 @@ private:
     // `eq`: the EQ in the same stage; nullptr = none. Either one puts the stage in.
     // `envelope`: the curve stage; nullptr = none. `envelopeOffset`: original-
     // clip frame of the bytes' first frame (0 for an asset, which is the whole clip).
+    // `start` false: everything but the start, which playLayers gives them together.
     uint64_t startSound(const std::vector<uint8_t>& bytes, AudioEncoding encoding,
                         int sampleRate, int channels,
                         float volume, float pitch, bool loop, const std::string& busName,
                         const SpatialParams* spatial, const HE::AudioTrim* trim = nullptr,
                         const HE::AudioEnvelope* envelope = nullptr, uint64_t envelopeOffset = 0,
-                        const HE::AudioEq* eq = nullptr);
+                        const HE::AudioEq* eq = nullptr, bool start = true);
 
     struct Impl;
     std::unique_ptr<Impl> m_impl;

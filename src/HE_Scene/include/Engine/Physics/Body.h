@@ -12,7 +12,7 @@ namespace Engine { class Entity; }
 namespace Engine::Physics::Body {
 
 // m/s, replacing the velocity; drives the character controller when there is
-// one, the rigid body otherwise.
+// one (then relative to the ground it stands on), the rigid body otherwise.
 bool setVelocity(const ::Engine::Entity& entity, Vec3 velocity);
 Vec3 velocity(const ::Engine::Entity& entity);
 // Rigid bodies only.

@@ -44,6 +44,8 @@ namespace EditorMultiEdit
 	// The leaves that differ between two states. Objects are walked by key,
 	// arrays of the same length element by element (so a vec3 drag on one axis
 	// yields one change, not three); anything else that differs is a leaf.
+	// A component's field that is in `before` only (one the scene writes when it
+	// is set and that is back at its default) is a leaf with a null value.
 	// Component keys present in `before` but absent in `after` are NOT
 	// reported: a removal has no serialized shape to write and is handled by
 	// the panel through the component's own remove path.
@@ -52,7 +54,12 @@ namespace EditorMultiEdit
 	// Write `changes` into every entity of `members` except `primary`. A
 	// member takes a change only when it has the component AND the path exists
 	// in its own state (a shorter array, a missing sub-object: skipped, not
-	// grown), and only the touched components go back through the serializer,
+	// grown). The exception is a plain field of the component that the scene
+	// writes only when it is set: missing means "at its default", so the member
+	// gains it, and loses it when the active entity went back to the default. A
+	// vector is gained whole and never lost, and one element of it (or of an
+	// asset's id) does not reach a member that has none.
+	// Only the touched components go back through the serializer,
 	// so a light edit never re-emplaces a member's mesh or script. Members the
 	// registry no longer knows are skipped. `skip`, if given, vetoes a member
 	// (the collab panel uses it for entities another participant holds).

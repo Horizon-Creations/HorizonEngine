@@ -7,6 +7,7 @@
 #include <Engine/EngineTypes.h>
 #include <Engine/World/Entity.h>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace Engine::Physics {
@@ -32,6 +33,12 @@ struct RaycastHit
     Vec3             normal   = Vec3(0.0f);
     float            distance = 0.0f;
     int              layer    = 0;   // the collision channel of what was hit
+    // Where the two touch, on the surface of what was hit. `point` for a ray; for
+    // a sweep `point` is the shape's CENTRE at the hit and this is the spot.
+    Vec3             contact  = Vec3(0.0f);
+    // Metres the shape was inside already where the sweep began, 0 otherwise.
+    float            depth    = 0.0f;
+    std::string      surface;        // the hit Collider's Surface text, "" when it has none
 };
 
 // The first thing on the ray (triggers included). `direction` need not be normalised.

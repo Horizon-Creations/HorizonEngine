@@ -216,8 +216,8 @@ struct UIPropDesc
 // two are an if-chain, and a name added to them and not here would simply never
 // be offered.
 HE_API const std::vector<UIPropDesc>& uiBaseProperties();
-// Does setting this property change which material or font the element draws
-// with? "Material", "Font", and the state effects that need a shader. The
+// Does setting this property change which material, texture or font the element
+// draws with? "Material", "Texture", "Font", and the state effects that need a shader. The
 // caller re-resolves the element's assets when it does.
 HE_API bool uiPropChangesAssets(const std::string& name);
 

@@ -23,6 +23,10 @@ public:
     void stop() const;
     int  burst(int count) const;
     bool isPlaying() const;
+    void setRateScale(float scale) const;
+    void setSpeedScale(float scale) const;
+    void setSizeScale(float scale) const;
+    void setLifetimeScale(float scale) const;
 
 private:
     uint32_t m_id = 0;
@@ -44,6 +48,15 @@ void stop(::Engine::ParticleEmitter emitter);
 int  burst(::Engine::ParticleEmitter emitter, int count);
 // Still emitting, or particles still alive.
 bool isPlaying(::Engine::ParticleEmitter emitter);
+// Factors on what the effect was authored with, for this emitter alone: a thruster
+// that grows with the throttle. 1 = as authored, 0 = none of it, negative counts as
+// 0. They stay until set again (or the level is loaded anew; nothing saves them).
+// The size changes every particle at once, the other three the ones born from now
+// on. A rate of 0 pauses the emission without ending a one-shot.
+void setRateScale(::Engine::ParticleEmitter emitter, float scale);
+void setSpeedScale(::Engine::ParticleEmitter emitter, float scale);
+void setSizeScale(::Engine::ParticleEmitter emitter, float scale);
+void setLifetimeScale(::Engine::ParticleEmitter emitter, float scale);
 } // namespace ParticleEmitter
 
 } // namespace Rendering::Effects
@@ -52,5 +65,9 @@ inline void ParticleEmitter::play() const { Rendering::Effects::ParticleEmitter:
 inline void ParticleEmitter::stop() const { Rendering::Effects::ParticleEmitter::stop(*this); }
 inline int  ParticleEmitter::burst(int count) const { return Rendering::Effects::ParticleEmitter::burst(*this, count); }
 inline bool ParticleEmitter::isPlaying() const { return Rendering::Effects::ParticleEmitter::isPlaying(*this); }
+inline void ParticleEmitter::setRateScale(float s) const     { Rendering::Effects::ParticleEmitter::setRateScale(*this, s); }
+inline void ParticleEmitter::setSpeedScale(float s) const    { Rendering::Effects::ParticleEmitter::setSpeedScale(*this, s); }
+inline void ParticleEmitter::setSizeScale(float s) const     { Rendering::Effects::ParticleEmitter::setSizeScale(*this, s); }
+inline void ParticleEmitter::setLifetimeScale(float s) const { Rendering::Effects::ParticleEmitter::setLifetimeScale(*this, s); }
 
 } // namespace Engine

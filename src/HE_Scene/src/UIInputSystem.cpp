@@ -2,7 +2,6 @@
 #include <cstdint>
 #include <HorizonScene/UISystem.h>
 #include <HorizonScene/HorizonWorld.h>
-#include <HorizonScene/Components/UICanvasComponent.h>
 #include <HorizonScene/Components/UIElementComponent.h>
 #include <HorizonScene/Components/UIButtonComponent.h>
 #include <HorizonScene/Components/HierarchyComponent.h>
@@ -32,38 +31,18 @@ void update(HorizonWorld& world, InputState& state,
 {
     auto& reg = world.registry();
 
-    // Canvas scale: like UISystem::extract, the first active canvas wins
-    // (typical scenes have exactly one).
-    float scaleX = 1.0f, scaleY = 1.0f;
-    bool haveCanvas = false;
-    for (auto [e, canvas] : reg.view<UICanvasComponent>().each())
-    {
-        if (!canvas.active) continue;
-        scaleX = vpWidth  / canvas.width;
-        scaleY = vpHeight / canvas.height;
-        haveCanvas = true;
-        break;
-    }
-
     // Topmost interactive element under the pointer — highest (layer, depth)
     // wins, matching the paint order.
     uint32_t top = 0;
     int topKey = 0;
-    if (haveCanvas && pointerValid)
+    if (pointerValid)
     {
         for (auto [e, elem] : reg.view<UIElementComponent>().each())
         {
             const bool interactive = reg.any_of<UIButtonComponent>(e) ||
                                      reg.any_of<ScriptComponent>(e);
             if (!interactive) continue;
-
-            glm::vec2 pos, size;
-            if (!UISystem::computeScreenRect(reg, e, vpWidth, vpHeight,
-                                             scaleX, scaleY, pos, size))
-                continue;
-            if (mouseX < pos.x || mouseX > pos.x + size.x ||
-                mouseY < pos.y || mouseY > pos.y + size.y)
-                continue;
+            if (!UISystem::hitTest(world, e, vpWidth, vpHeight, mouseX, mouseY)) continue;
 
             const int key = HE::uiSortKey(elem.layer, UISystem::nestingDepth(reg, e));
             if (top == 0 || key >= topKey)

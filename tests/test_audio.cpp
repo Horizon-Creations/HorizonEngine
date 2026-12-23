@@ -7,13 +7,21 @@
 #include <ContentManager/ContentManager.h>
 #include <Types/UUID.h>
 #include <Audio/AudioBusConfig.h>
+#include <Engine/Audio/Mixer.h>
+#include <Engine/Audio/Playback.h>
+#include <Engine/Context.h>
+#include <HorizonEngine/HorizonEngineApi.h>
+#include <HorizonScene/EngineApi.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -1812,5 +1820,573 @@ TEST_CASE("AudioSystem: a source playing an asset with a curve hears it, one wit
     REQUIRE(hb != 0);
     CHECK(engine.hasSoundEnvelope(ha));
     CHECK_FALSE(engine.hasSoundEnvelope(hb));
+    engine.shutdown();
+}
+
+// ─── Finished voices are freed ───────────────────────────────────────────────
+// A voice holds a copy of its clip. One that has played out goes on the next
+// start or the next AudioSystem::updateSpatial, and nothing else does.
+
+TEST_CASE("AudioEngine: a finished voice is freed, a paused or looping one is not")
+{
+    AudioEngine engine;
+    REQUIRE(engine.init(true));
+    const AudioAsset clip = constantClip(1000);
+
+    const uint64_t done   = engine.play(clip);
+    const uint64_t paused = engine.play(clip);
+    const uint64_t loop   = engine.play(clip, 1.0f, 1.0f, true);
+    pullMix(engine, 200);
+    engine.pauseSound(paused);
+    pullMix(engine, 4000);
+    REQUIRE_FALSE(engine.isPlaying(done));
+    CHECK(engine.busVoiceCount("") == 3);
+
+    SUBCASE("by the next sound that starts")
+    {
+        const uint64_t next = engine.play(clip);
+        CHECK(engine.busVoiceCount("") == 3);   // paused, loop, next
+        CHECK(engine.isPlaying(next));
+    }
+    SUBCASE("by the frame, when nothing starts any more")
+    {
+        HorizonWorld world;
+        AudioSystem::updateSpatial(world, engine);
+        CHECK(engine.busVoiceCount("") == 2);
+    }
+
+    // What everyone who still holds the handle reads: a sound that is over.
+    CHECK(engine.getSoundLengthFrames(done) == 0);
+    CHECK(engine.getSoundCursorFrames(done) == 0);
+    CHECK_FALSE(engine.isPlaying(done));
+    CHECK_FALSE(engine.isPaused(done));
+    engine.resumeSound(done);
+    CHECK_FALSE(engine.isPlaying(done));
+
+    CHECK(engine.isPlaying(loop));
+    CHECK(engine.isPaused(paused));
+    CHECK(engine.getSoundLengthFrames(paused) == 1000);
+    engine.stop(loop);
+    engine.resumeSound(paused);
+    const std::vector<float> rest = pullMix(engine, 400);
+    CHECK(rest[399 * 2] != 0.0f);   // and it goes on where it was
+    engine.shutdown();
+}
+
+TEST_CASE("AudioEngine: freeing finished voices never cuts a tail")
+{
+    // The frame call between every pull, as in a running game; the pieces keep
+    // off the 512-frame chunk grid (Thema 172).
+    HorizonWorld world;
+    for (int n : { 100, 512, 1000, 4800 })
+    {
+        INFO("clip of " << n << " frames");
+        AudioEngine engine;
+        REQUIRE(engine.init(true));
+        REQUIRE(engine.play(constantClip(n)) != 0);
+        std::vector<float> mix;
+        for (int pulled = 0; pulled < n + 2048; pulled += 331)
+        {
+            const std::vector<float> piece = pullMix(engine, 331);
+            mix.insert(mix.end(), piece.begin(), piece.end());
+            AudioSystem::updateSpatial(world, engine);
+        }
+        uint64_t holes = 0;
+        const auto span = soundingSpan(mix, holes);
+        CHECK(span.first == 1);
+        CHECK(span.second == static_cast<uint64_t>(n) - 1);
+        CHECK(holes == 0);
+        CHECK(engine.busVoiceCount("") == 0);
+        engine.shutdown();
+    }
+}
+
+// ─── Sources and listeners on child entities, and no listener at all ─────────
+
+namespace
+{
+    entt::entity spawnAt(HorizonWorld& world, const char* name, glm::vec3 position,
+                         glm::vec3 rotation = glm::vec3(0.0f), entt::entity parent = entt::null)
+    {
+        const entt::entity e = world.createEntity(name);
+        TransformComponent t;
+        t.position = position;
+        t.rotation = rotation;
+        world.registry().emplace<TransformComponent>(e, t);
+        if (parent != entt::null) REQUIRE(world.reparentEntity(e, parent));
+        return e;
+    }
+
+    // Mean level of one channel, past the spatializer's own smoothing.
+    double levelOf(const std::vector<float>& mix, int channel)
+    {
+        double sum = 0.0;
+        const size_t frames = mix.size() / 2, from = frames / 2;
+        for (size_t i = from; i < frames; ++i) sum += std::fabs(double(mix[i * 2 + channel]));
+        return sum / double(frames - from);
+    }
+}
+
+TEST_CASE("AudioSystem: a source on a child entity sounds where the child is in the world")
+{
+    HorizonWorld   world;
+    ContentManager content;
+    AudioEngine    engine;
+    REQUIRE(engine.init(true));
+
+    // A quarter turn to the left puts the child's local +X at the world's -Z.
+    const entt::entity parent = spawnAt(world, "Ship", { 100.0f, 0.0f, 0.0f }, { 0.0f, 90.0f, 0.0f });
+    const entt::entity child  = spawnAt(world, "Engine", { 2.0f, 0.0f, 0.0f }, glm::vec3(0.0f), parent);
+    AudioSourceComponent src;
+    src.assetId     = content.registerAudio(constantClip(4800));
+    src.playOnStart = src.spatial = src.loop = true;
+    world.registry().emplace<AudioSourceComponent>(child, src);
+
+    // Nothing has propagated a world matrix yet.
+    AudioSystem::playOnStart(world, engine, &content);
+    const uint64_t h = world.registry().get<AudioSourceComponent>(child).handle;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    REQUIRE(engine.getSoundPosition(h, x, y, z));
+    CHECK(x == doctest::Approx(100.0f));
+    CHECK(z == doctest::Approx(-2.0f));
+
+    // The parent moves, the child's own transform does not change.
+    world.registry().get<TransformComponent>(parent).position = { 0.0f, 5.0f, 0.0f };
+    AudioSystem::updateSpatial(world, engine);
+    REQUIRE(engine.getSoundPosition(h, x, y, z));
+    CHECK(x == doctest::Approx(0.0f).epsilon(0.001));
+    CHECK(y == doctest::Approx(5.0f));
+    CHECK(z == doctest::Approx(-2.0f));
+    engine.shutdown();
+}
+
+TEST_CASE("AudioSystem: a listener on a child entity hears from the child's place and facing")
+{
+    HorizonWorld world;
+    AudioEngine  engine;
+    REQUIRE(engine.init(true));
+
+    // The parent has turned round, so the world's +X is on the listener's left.
+    const entt::entity body = spawnAt(world, "Body", { 200.0f, 0.0f, 0.0f }, { 0.0f, 180.0f, 0.0f });
+    const entt::entity head = spawnAt(world, "Head", { 0.0f, 0.0f, 0.0f }, glm::vec3(0.0f), body);
+    world.registry().emplace<AudioListenerComponent>(head);
+
+    const AudioAsset clip = constantClip(4800);
+    REQUIRE(engine.playSpatial(clip, 1.0f, 1.0f, true, 202.0f, 0.0f, 0.0f, 1.0f, 20.0f) != 0);
+    AudioSystem::updateSpatial(world, engine);
+    const std::vector<float> mix = pullMix(engine, 9600);
+    CHECK(levelOf(mix, 0) > 0.02);                    // 2 m away, not 202
+    CHECK(levelOf(mix, 0) > 1.5 * levelOf(mix, 1));   // on the left
+    engine.shutdown();
+}
+
+TEST_CASE("AudioSystem: without a listener the main camera hears, a listener always wins")
+{
+    HorizonWorld world;
+    AudioEngine  engine;
+    REQUIRE(engine.init(true));
+
+    const entt::entity other = spawnAt(world, "Security camera", { -500.0f, 0.0f, 0.0f });
+    world.registry().emplace<CameraComponent>(other);
+    const entt::entity rig = spawnAt(world, "Rig", { 300.0f, 0.0f, 0.0f });
+    const entt::entity cam = spawnAt(world, "Camera", { 0.0f, 2.0f, 0.0f }, glm::vec3(0.0f), rig);
+    world.registry().emplace<CameraComponent>(cam).isMain = true;
+
+    const AudioAsset clip = constantClip(4800);
+    REQUIRE(engine.playSpatial(clip, 1.0f, 1.0f, true, 302.0f, 2.0f, 0.0f, 1.0f, 20.0f) != 0);
+    AudioSystem::updateSpatial(world, engine);
+    CHECK(levelOf(pullMix(engine, 9600), 1) > 0.02);   // 2 m to the camera's right
+
+    const entt::entity ear = spawnAt(world, "Ear", { 0.0f, 0.0f, 0.0f });
+    world.registry().emplace<AudioListenerComponent>(ear);
+    AudioSystem::updateSpatial(world, engine);
+    CHECK(levelOf(pullMix(engine, 9600), 1) == doctest::Approx(0.0));   // 302 m from the listener
+    engine.shutdown();
+}
+
+TEST_CASE("AudioSystem: without a listener the camera in the picture hears, not a switched-off main one")
+{
+    HorizonWorld world;
+    AudioEngine  engine;
+    REQUIRE(engine.init(true));
+
+    const entt::entity off = spawnAt(world, "Intro camera", { -500.0f, 0.0f, 0.0f });
+    world.registry().emplace<CameraComponent>(off).isMain = true;
+    HE::setEntityActive(world.registry(), off, false);
+    const entt::entity on = spawnAt(world, "Camera", { 300.0f, 0.0f, 0.0f });
+    world.registry().emplace<CameraComponent>(on);
+
+    REQUIRE(engine.playSpatial(constantClip(4800), 1.0f, 1.0f, true, 302.0f, 0.0f, 0.0f, 1.0f, 20.0f) != 0);
+    AudioSystem::updateSpatial(world, engine);
+    CHECK(levelOf(pullMix(engine, 9600), 1) > 0.02);
+    engine.shutdown();
+}
+
+// ─── Fades ───────────────────────────────────────────────────────────────────
+// Heard on a clip of one constant value (0.25), where the mix IS the gain.
+
+namespace
+{
+    // The biggest jump from one frame to the next, the frame before `mix` included.
+    double biggestStep(const std::vector<float>& mix, double before)
+    {
+        double worst = 0.0;
+        for (size_t i = 0; i < mix.size() / 2; ++i)
+        {
+            worst  = std::max(worst, std::fabs(double(mix[i * 2]) - before));
+            before = mix[i * 2];
+        }
+        return worst;
+    }
+}
+
+TEST_CASE("AudioEngine: a voice fades to a volume in a straight line, whatever kind of voice it is")
+{
+    AudioEngine engine;
+    REQUIRE(engine.init(true));
+    AudioAsset clip = constantClip(1000);
+    uint64_t h = 0;
+    SUBCASE("2D")            { h = engine.play(clip, 1.0f, 1.0f, true); }
+    SUBCASE("pitched up")    { h = engine.play(clip, 1.0f, 2.0f, true); }
+    SUBCASE("spatial")       { h = engine.playSpatial(clip, 1.0f, 1.0f, true, 0.0f, 0.0f, 0.0f, 1.0f, 20.0f, {},
+                                                      AudioAttenuation::None); }
+    SUBCASE("with an envelope")
+    {
+        clip.edit.envelope.points = { { 0.0, 1.0f, HE::AudioCurveInterp::Linear } };
+        h = engine.play(clip, 1.0f, 1.0f, true);
+        REQUIRE(engine.hasSoundEnvelope(h));
+    }
+    REQUIRE(h != 0);
+    const double full = pullMix(engine, 2000).back();
+    REQUIRE(full > 0.1);
+
+    engine.fadeSound(h, 0.5f, 0.1f);   // 4800 frames
+    CHECK(engine.getSoundVolume(h) == doctest::Approx(1.0f));
+    std::vector<float> mix = pullMix(engine, 2400);
+    CHECK(engine.getSoundVolume(h) == doctest::Approx(0.75f));
+    CHECK(mix.back() == doctest::Approx(full * 0.75).epsilon(0.001));
+    CHECK(biggestStep(mix, full) < full * 0.5 / 4800 * 1.1);
+    CHECK(pullMix(engine, 2400).back() == doctest::Approx(full * 0.5).epsilon(0.001));
+    CHECK(engine.getSoundVolume(h) == doctest::Approx(0.5f));
+    CHECK(pullMix(engine, 1000).back() == doctest::Approx(full * 0.5).epsilon(0.001));   // and stays
+
+    // A second fade takes over where the first one is.
+    engine.fadeSound(h, 0.0f, 0.1f);
+    pullMix(engine, 2400);
+    engine.fadeSound(h, 1.0f, 0.1f);
+    mix = pullMix(engine, 4800);
+    CHECK(mix[0] == doctest::Approx(full * 0.25).epsilon(0.01));
+    CHECK(mix.back() == doctest::Approx(full).epsilon(0.001));
+
+    // setSoundVolume ends a fade.
+    engine.fadeSound(h, 0.0f, 0.1f);
+    pullMix(engine, 1200);
+    engine.setSoundVolume(h, 0.9f);
+    CHECK(engine.getSoundVolume(h) == doctest::Approx(0.9f));
+    CHECK(pullMix(engine, 4800).back() == doctest::Approx(full * 0.9).epsilon(0.001));
+    CHECK(engine.isPlaying(h));
+    engine.shutdown();
+}
+
+TEST_CASE("AudioEngine: a fade in starts from silence, also from a volume set in the same frame")
+{
+    AudioEngine engine;
+    REQUIRE(engine.init(true));
+    const AudioAsset clip = constantClip(1000);
+    uint64_t h = 0;
+    SUBCASE("started at 0")
+    {
+        h = engine.play(clip, 0.0f, 1.0f, true);
+        CHECK(engine.getSoundVolume(h) == 0.0f);
+    }
+    SUBCASE("set to 0 and faded in one go")
+    {
+        h = engine.play(clip, 1.0f, 1.0f, true);
+        engine.setSoundVolume(h, 0.0f);
+    }
+    SUBCASE("the same on a voice that has been faded before")
+    {
+        h = engine.play(clip, 1.0f, 1.0f, true);
+        engine.fadeSound(h, 0.5f, 0.01f);
+        pullMix(engine, 2000);
+        engine.setSoundVolume(h, 0.0f);
+        pullMix(engine, 2000);
+        engine.setSoundVolume(h, 1.0f);
+        engine.setSoundVolume(h, 0.0f);
+    }
+    engine.fadeSound(h, 1.0f, 0.1f);
+    const std::vector<float> mix = pullMix(engine, 6000);
+    // Two steps of the line: a voice comes out a frame late (see above), so the
+    // first frame to be heard is the fade's second.
+    CHECK(biggestStep(mix, 0.0) < 0.25 / 4800 * 2.1);
+    CHECK(mix.back() == doctest::Approx(0.25).epsilon(0.001));
+    CHECK(engine.getSoundVolume(h) == doctest::Approx(1.0f));
+
+    // Far above the volume it was started with, and nothing clips on the way.
+    const uint64_t quiet = engine.play(clip, 0.05f, 1.0f, true);
+    engine.stop(h);
+    engine.fadeSound(quiet, 1.0f, 0.05f);
+    CHECK(pullMix(engine, 4800).back() == doctest::Approx(0.25).epsilon(0.001));
+    engine.shutdown();
+}
+
+TEST_CASE("AudioEngine: a volume that is not a number for one frame does not cost a voice, or a muffled mix, its sound")
+{
+    AudioEngine engine;
+    REQUIRE(engine.init(true));
+    const AudioAsset clip = constantClip(1000);
+    const uint64_t h = engine.play(clip, 1.0f, 1.0f, true);
+
+    SUBCASE("on a voice that has been faded")
+    {
+        engine.fadeSound(h, 0.5f, 0.01f);
+        pullMix(engine, 2000);
+        engine.setSoundVolume(h, std::nanf(""));
+        pullMix(engine, 2000);
+        engine.setSoundVolume(h, 1.0f);
+    }
+    SUBCASE("on a voice that is then faded")
+    {
+        engine.setSoundVolume(h, std::nanf(""));
+        engine.fadeSound(h, 1.0f, 0.01f);
+    }
+    SUBCASE("under a low pass on the whole mix")
+    {
+        engine.setMasterRuntimeLowPass(5000.0f);
+        pullMix(engine, 2000);
+        engine.setSoundVolume(h, std::nanf(""));
+        pullMix(engine, 2000);
+        engine.setSoundVolume(h, 1.0f);
+    }
+    pullMix(engine, 4000);
+    CHECK(pullMix(engine, 1000).back() == doctest::Approx(0.25).epsilon(0.001));
+    engine.shutdown();
+}
+
+TEST_CASE("AudioEngine: a fade out ends in silence and frees the voice, a pause holds it")
+{
+    HorizonWorld world;
+    AudioEngine  engine;
+    REQUIRE(engine.init(true));
+    const AudioAsset clip = constantClip(1000);
+    const uint64_t h = engine.play(clip, 1.0f, 1.0f, true);
+    pullMix(engine, 1000);
+
+    engine.fadeOutSound(h, 0.1f);
+    pullMix(engine, 2400);
+    engine.pauseSound(h);
+    pullMix(engine, 48000);   // ten times what the fade has left
+    AudioSystem::updateSpatial(world, engine);
+    REQUIRE(engine.isPaused(h));
+    CHECK(engine.getSoundVolume(h) == doctest::Approx(0.5f));
+
+    SUBCASE("resumed, it fades on and is gone")
+    {
+        engine.resumeSound(h);
+        const std::vector<float> rest = pullMix(engine, 4800);
+        CHECK(rest[0] == doctest::Approx(0.125).epsilon(0.01));
+        CHECK(biggestStep(rest, 0.125) < 0.25 / 4800 * 1.1);
+        CHECK(rest.back() == 0.0f);
+        CHECK_FALSE(engine.isPlaying(h));   // over, even before anybody frees it
+        AudioSystem::updateSpatial(world, engine);
+        CHECK(engine.busVoiceCount("") == 0);
+        CHECK(engine.getSoundVolume(h) == 0.0f);
+    }
+    SUBCASE("a new volume takes the fade out back")
+    {
+        engine.setSoundVolume(h, 1.0f);
+        CHECK(engine.getSoundVolume(h) == doctest::Approx(1.0f));
+        engine.resumeSound(h);
+        CHECK(pullMix(engine, 9600).back() == doctest::Approx(0.25).epsilon(0.001));
+        AudioSystem::updateSpatial(world, engine);
+        CHECK(engine.isPlaying(h));
+    }
+    engine.shutdown();
+}
+
+// ─── Layers ──────────────────────────────────────────────────────────────────
+
+TEST_CASE("AudioEngine: layers start on the same sample, one that fails does not hold up the others")
+{
+    AudioEngine engine;
+    REQUIRE(engine.init(true));
+    pullMix(engine, 777);   // not on a round engine time
+
+    // A signal and its negative: together they are silence, a sample apart they are not.
+    const AudioAsset plus = patternClip(4800);
+    AudioAsset minus = plus;
+    auto* s = reinterpret_cast<int16_t*>(minus.audioData.data());
+    for (size_t i = 0; i < minus.audioData.size() / 2; ++i) s[i] = static_cast<int16_t>(-s[i]);
+
+    const std::vector<uint64_t> layers = engine.playLayers({ &plus, nullptr, &minus }, 1.0f, true);
+    REQUIRE(layers.size() == 3);
+    CHECK(layers[1] == 0);
+    REQUIRE(layers[0] != 0);
+    REQUIRE(layers[2] != 0);
+    CHECK(engine.isPlaying(layers[0]));   // before the mixer has got to it
+    CHECK(engine.isSoundLooping(layers[2]));
+
+    const std::vector<float> both = pullMix(engine, 9600);
+    CHECK(*std::max_element(both.begin(), both.end()) < 1e-6f);
+
+    engine.stop(layers[2]);
+    const std::vector<float> one = pullMix(engine, 4800);
+    CHECK(*std::max_element(one.begin(), one.end()) > 0.1f);   // it was not just silent
+    engine.shutdown();
+}
+
+TEST_CASE("AudioEngine: a layer can be paused and faded before it has started")
+{
+    AudioEngine engine;
+    REQUIRE(engine.init(true));
+    const AudioAsset clip = constantClip(1000);
+
+    const std::vector<uint64_t> layers = engine.playLayers({ &clip, &clip }, 0.0f, true);
+    REQUIRE(layers.size() == 2);
+    engine.pauseSound(layers[0]);
+    CHECK(engine.isPaused(layers[0]));
+    engine.fadeSound(layers[1], 1.0f, 0.1f);
+    const std::vector<float> mix = pullMix(engine, 9600);
+    uint64_t holes = 0;
+    CHECK(soundingSpan(mix, holes).first > 2300);           // the 50 ms ahead
+    CHECK(biggestStep(mix, 0.0) < 0.25 / 4800 * 1.1);       // no blip at the start
+    CHECK(mix.back() == doctest::Approx(0.25).epsilon(0.001));
+    CHECK(engine.isPaused(layers[0]));
+    engine.shutdown();
+}
+
+// ─── Moving a voice to another bus ───────────────────────────────────────────
+
+TEST_CASE("AudioEngine: a playing voice moves to another bus and back")
+{
+    AudioEngine engine;
+    REQUIRE(engine.init(true));
+    REQUIRE(engine.createBus("Half", 0.5f));
+    const uint64_t h = engine.play(constantClip(1000), 1.0f, 1.0f, true);
+    pullMix(engine, 1000);
+
+    CHECK(engine.setSoundBus(h, "Half"));
+    CHECK(engine.getSoundBus(h) == "Half");
+    CHECK(engine.busVoiceCount("Half") == 1);
+    CHECK(pullMix(engine, 1000).back() == doctest::Approx(0.125));
+
+    CHECK_FALSE(engine.setSoundBus(h, "Nope"));
+    CHECK(engine.getSoundBus(h) == "Half");
+    CHECK_FALSE(engine.setSoundBus(99999, "Half"));
+
+    CHECK(engine.setSoundBus(h, ""));
+    CHECK(pullMix(engine, 1000).back() == doctest::Approx(0.25));
+    CHECK(engine.removeBus("Half"));   // takes nothing with it any more
+    CHECK(engine.isPlaying(h));
+    engine.shutdown();
+}
+
+// ─── With the mixer running ──────────────────────────────────────────────────
+
+TEST_CASE("AudioEngine: voices come, fade in, move and go under a running mixer, without a blip")
+{
+    AudioEngine engine;
+    REQUIRE(engine.init(true));
+    REQUIRE(engine.createBus("Music"));
+    HorizonWorld world;
+
+    // The device thread, only far busier, so the calls below land inside its blocks.
+    std::atomic<bool>  stop{ false };
+    std::atomic<float> loudest{ 0.0f };
+    std::thread mixer([&] {
+        std::vector<float> mix(64 * 2);
+        while (!stop)
+        {
+            engine.readMixedFrames(mix.data(), 64);
+            for (float v : mix) if (std::fabs(v) > loudest) loudest = std::fabs(v);
+        }
+    });
+
+    const AudioAsset loop = constantClip(1000), brief = constantClip(3);
+    for (int i = 0; i < 3000; ++i)
+    {
+        // Silent, and on its way up so slowly that it stays so. The brief one ends by itself.
+        const uint64_t h = (i % 2) ? engine.play(loop, 0.0f, 1.0f, true)
+                                   : engine.playSpatial(loop, 0.0f, 1.0f, true, 0.0f, 0.0f, 0.0f);
+        engine.fadeSound(h, 1.0f, 80000.0f);
+        engine.setSoundBus(h, "Music");
+        engine.setSoundLowPass(h, 500.0f);
+        engine.setBusRuntimeLowPass("Music", static_cast<float>(i % 3) * 400.0f);
+        engine.play(brief, 0.0f);
+        if (i % 5 == 0) { engine.pauseSound(h); engine.resumeSound(h); }
+        AudioSystem::updateSpatial(world, engine);
+        if (i % 2) engine.stop(h);
+        else       engine.fadeOutSound(h, 0.001f);
+    }
+    for (int i = 0; i < 2000 && engine.busVoiceCount("") + engine.busVoiceCount("Music") > 0; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        AudioSystem::updateSpatial(world, engine);
+    }
+    CHECK(engine.busVoiceCount("") == 0);        // every brief one
+    CHECK(engine.busVoiceCount("Music") == 0);   // every faded one
+    stop = true;
+    mixer.join();
+    CHECK(loudest < 0.01f);
+    engine.shutdown();
+}
+
+// ─── The script API ──────────────────────────────────────────────────────────
+
+TEST_CASE("Engine::Audio: fades, layers, low pass and bus from a script")
+{
+    namespace Pb = Engine::Audio::Playback;
+    ContentManager cm;
+    cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
+    const std::string clip = "Engine/Audio/Weather/Thunder.hasset";
+
+    // Without an app behind the call nothing happens, and nothing breaks.
+    CHECK(Pb::playLayers({ clip, clip }).size() == 2);
+    Engine::Sound(1).fadeTo(1.0f, 1.0f);
+    Engine::Sound(1).setLowPass(500.0f);
+    Engine::Audio::Mixer::setLowPass(Engine::Audio::AudioBus::Master, 500.0f);
+
+    AudioEngine engine;
+    REQUIRE(engine.init(true));
+    REQUIRE(engine.createBus("Music"));
+    HE::impl::Ctx c{};
+    c.audio = &engine; c.content = &cm;
+    Engine::detail::CallerScope scope(c);
+
+    std::vector<Engine::Sound> layers = Pb::playLayers({ clip, "Sounds/NotThere.hasset", clip }, 0.0f, true);
+    REQUIRE(layers.size() == 3);
+    CHECK(layers[0].isPlaying());
+    CHECK(layers[0].isLooping());
+    CHECK_FALSE(layers[1].isValid());
+    CHECK(layers[2].isPlaying());
+
+    layers[0].fadeTo(1.0f, 0.1f);
+    layers[0].setBus("Music");
+    CHECK(engine.getSoundBus(layers[0].id()) == "Music");
+    layers[0].setBus("Nope");                              // warned, not moved
+    CHECK(engine.getSoundBus(layers[0].id()) == "Music");
+    layers[0].setBus(Engine::Audio::AudioBus::Master);
+    CHECK(engine.getSoundBus(layers[0].id()) == "");
+    layers[2].fadeOut(0.05f);
+    pullMix(engine, 9600);
+    CHECK(layers[0].volume() == doctest::Approx(1.0f));
+    CHECK_FALSE(layers[2].isPlaying());
+    layers[0].fadeTo(std::nanf(""), 1.0f);                 // warned, ignored
+    CHECK(layers[0].volume() == doctest::Approx(1.0f));
+    layers[0].fadeOut(0.0f);                               // no time at all: stopped
+    CHECK_FALSE(layers[0].isPlaying());
+
+    // A list built up at run time, and one of plain paths.
+    CHECK(Pb::playLayers(std::vector<Engine::Content::SoundAsset>(2, clip)).size() == 2);
+    CHECK(Pb::playLayers({ "Sounds/NotThere.hasset", "Engine/Audio/Weather/Thunder.hasset" })[1].isPlaying());
+    // As generated code calls it: its String list in, its Int list out.
+    const std::vector<std::string> paths{ clip };
+    CHECK(Engine::detail::pin::asInt(Pb::playLayers(paths))[0] != 0);
+
+    HE::impl::audio::setPlaybackHeld(true);
+    layers = Pb::playLayers({ clip });
+    HE::impl::audio::setPlaybackHeld(false);
+    REQUIRE(layers.size() == 1);
+    CHECK_FALSE(layers[0].isValid());
     engine.shutdown();
 }

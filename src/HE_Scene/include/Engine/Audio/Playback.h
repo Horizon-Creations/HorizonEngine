@@ -3,9 +3,13 @@
 // asset and steer the playing instance through its Sound handle. A gone sound
 // (finished, stopped, never started) is harmless: setters do nothing, getters
 // answer the neutral value (false, 0, pitch 1).
+#include <Engine/Audio/AudioBus.h>
 #include <Engine/Content/Asset.h>
 #include <Engine/EngineTypes.h>
 #include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace Engine {
 
@@ -26,6 +30,10 @@ public:
     bool  isPaused() const;
     void  setVolume(float volume) const;
     float volume() const;
+    void  fadeTo(float volume, float seconds) const;
+    void  fadeOut(float seconds) const;
+    void  setLowPass(float hz) const;
+    void  setBus(const Audio::AudioBus& bus) const;
     void  setPitch(float pitch) const;
     float pitch() const;
     void  setLooping(bool loop) const;
@@ -54,9 +62,25 @@ struct PlayResult
 // 2D, at `volume` (1 as authored) and `pitch` (1 as recorded, 2 = an octave up).
 PlayResult play(const Content::SoundAsset& asset, float volume = 1.0f, float pitch = 1.0f, bool loop = false);
 // 3D at `position`: full volume inside minDistance, silent past maxDistance,
-// heard from the level's Audio Listener.
+// heard from the level's Audio Listener, or its main camera when it has none.
 PlayResult playAt(const Content::SoundAsset& asset, Vec3 position, float volume = 1.0f, float pitch = 1.0f,
                   bool loop = false, float minDistance = 1.0f, float maxDistance = 20.0f);
+// Sound assets as one parameter (playLayers). Also made from the paths a
+// HorizonCode String list carries, so generated code passes its list as it is.
+class SoundAssetList : public std::vector<Content::SoundAsset>
+{
+public:
+    using std::vector<Content::SoundAsset>::vector;
+    SoundAssetList() = default;
+    SoundAssetList(std::vector<Content::SoundAsset> v) : std::vector<Content::SoundAsset>(std::move(v)) {}
+    SoundAssetList(const std::vector<std::string>& paths)
+        : std::vector<Content::SoundAsset>(paths.begin(), paths.end()) {}
+};
+// The layers of one piece of music, 2D and all starting on the same sample. Start
+// them at volume 0 and bring each in and out with Sound::fadeTo. One Sound per
+// asset, in order; one that does not start is invalid, the others still play.
+std::vector<::Engine::Sound> playLayers(const SoundAssetList& layers,
+                                        float volume = 1.0f, bool loop = false);
 void stopAll();
 
 namespace Sound {
@@ -70,6 +94,15 @@ bool  isPaused(::Engine::Sound sound);
 // Its own gain (1 as played), not the bus volume (Audio::Mixer).
 void  setVolume(::Engine::Sound sound, float volume);
 float volume(::Engine::Sound sound);
+// Moves the volume there over `seconds`, from where it is; volume() follows it.
+// setVolume or another fade takes over. A paused sound's fade waits with it.
+void  fadeTo(::Engine::Sound sound, float volume, float seconds);
+// Fades to silence, then the sound is gone.
+void  fadeOut(::Engine::Sound sound, float seconds);
+// Muffles the sound: everything above `hz` is cut, 0 = off.
+void  setLowPass(::Engine::Sound sound, float hz);
+// Routes it through one of the project's buses. An unknown one warns and changes nothing.
+void  setBus(::Engine::Sound sound, const AudioBus& bus);
 void  setPitch(::Engine::Sound sound, float pitch);
 float pitch(::Engine::Sound sound);
 // Switching it off lets the current pass finish.
@@ -93,6 +126,10 @@ inline bool  Sound::isPlaying() const { return Audio::Playback::Sound::isPlaying
 inline bool  Sound::isPaused() const  { return Audio::Playback::Sound::isPaused(*this); }
 inline void  Sound::setVolume(float v) const { Audio::Playback::Sound::setVolume(*this, v); }
 inline float Sound::volume() const    { return Audio::Playback::Sound::volume(*this); }
+inline void  Sound::fadeTo(float v, float s) const { Audio::Playback::Sound::fadeTo(*this, v, s); }
+inline void  Sound::fadeOut(float s) const { Audio::Playback::Sound::fadeOut(*this, s); }
+inline void  Sound::setLowPass(float hz) const { Audio::Playback::Sound::setLowPass(*this, hz); }
+inline void  Sound::setBus(const Audio::AudioBus& b) const { Audio::Playback::Sound::setBus(*this, b); }
 inline void  Sound::setPitch(float p) const { Audio::Playback::Sound::setPitch(*this, p); }
 inline float Sound::pitch() const     { return Audio::Playback::Sound::pitch(*this); }
 inline void  Sound::setLooping(bool l) const { Audio::Playback::Sound::setLooping(*this, l); }

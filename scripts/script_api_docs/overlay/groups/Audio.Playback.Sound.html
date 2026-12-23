@@ -1,18 +1,23 @@
           <p>
             One playing sound, as <code>play</code> or <code>playAt</code> answers it:
             <code>s:setVolume(0.5)</code> in Lua, <code>s.setVolume(0.5)</code> in
-            Python. On an invalid Sound (one that never started, or was stopped)
-            every function does nothing and answers <code>false</code>, 0, or 1 for
-            the pitch.
+            Python. On an invalid Sound (one that never started, was stopped, or
+            has finished) every function does nothing and answers
+            <code>false</code>, 0, or 1 for the pitch.
           </p>
           <ul>
             <li>
-              <strong>Stop what you start.</strong> A sound that finishes on its own
-              is no longer playing, but the engine keeps it, with its own copy of the
-              clip, until it is stopped: fifty finished one-shots are fifty held
-              voices. For sounds fired again and again (footsteps, shots) call
-              <code>stop()</code> on the previous Sound before playing the next, or
-              <code>Playback.stopAll</code> at a natural break.
+              <strong>Nothing to clean up.</strong> A sound that finishes on its own
+              is freed by the engine; a one-shot can drop its Sound. A paused or
+              looping one stays until <code>stop</code>, <code>fadeOut</code> or
+              <code>Playback.stopAll</code>.
+            </li>
+            <li>
+              <strong>Fades.</strong> <code>fadeTo(volume, seconds)</code> starts
+              from the volume the sound is at now, and <code>volume</code> follows
+              it. <code>setVolume</code> or another fade takes over. A paused
+              sound's fade waits with it. <code>fadeOut</code> ends the sound at
+              silence; <code>fadeTo(0, …)</code> leaves it running.
             </li>
             <li>
               <strong>Transport.</strong> <code>isPlaying</code> is

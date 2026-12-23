@@ -190,7 +190,7 @@ namespace
 	  "", "systems#audio" },
 	{ "Component/Audio Listener", "Audio Listener",
 	  "The ears of the scene — where spatial audio is heard from. One per scene, "
-	  "normally on the camera or the player.",
+	  "normally on the camera or the player. Without one, the main camera hears.",
 	  "", "systems#audio" },
 	{ "Component/Animator", "Animator",
 	  "Plays one animation clip on this entity's skeleton.",
@@ -613,6 +613,12 @@ namespace
 	  "A trigger reports overlaps but stops nothing — doorways, pickup volumes, "
 	  "kill zones. Things pass straight through it.",
 	  "", "systems#physics" },
+	{ "Collider/Surface", "",
+	  "What this surface is made of, in your own words: Metal, Grass, Wood. Every "
+	  "ray, sweep and the ground under a character report it, so footsteps, sparks "
+	  "and dust can choose their sound and look. Empty means no answer. It changes "
+	  "nothing in the simulation.",
+	  "", "systems#physics" },
 	// ── Joint ────────────────────────────────────────────────────────────────
 	// Which rows are visible depends on Type, so several of these describe a
 	// control the author only ever sees for one or two of the five kinds. They
@@ -848,6 +854,11 @@ namespace
 	  "reloaded level starts facing where you left it.",
 	  "", "rendering#cameras" },
 	{ "Camera Rig/Pitch", "", "How far up or down the rig is looking, in degrees.",
+	  "", "rendering#cameras" },
+	{ "Camera Rig/Roll", "",
+	  "Tilts the view about its line of sight, in degrees; positive tips the "
+	  "camera's top to the left. For leaning into turns a script changes it while "
+	  "the game runs. Look input and the character's rotation do not notice it.",
 	  "", "rendering#cameras" },
 	{ "Camera Rig/Pitch Min", "",
 	  "How far down the camera may look before it stops.",
@@ -1735,6 +1746,13 @@ namespace
 	// ── UI ───────────────────────────────────────────────────────────────────
 	{ "UI Canvas/Width", "", "The canvas's width in UI units.", "", "ui#designer" },
 	{ "UI Canvas/Height", "", "The canvas's height in UI units.", "", "ui#designer" },
+	{ "UI Canvas/Scale Mode", "",
+	  "How the canvas meets a screen of another shape. Stretch scales each axis on "
+	  "its own, which distorts pictures on anything but the canvas's own "
+	  "proportions. Fit Inside scales both axes alike so nothing is cut off, and "
+	  "elements stay on the screen edge they are anchored to; that is the one a "
+	  "HUD usually wants.",
+	  "", "ui#entity-ui" },
 	{ "UI Element/Position", "",
 	  "Where the element sits inside its canvas, measured from its anchor.",
 	  "", "ui#elements" },
@@ -1772,6 +1790,60 @@ namespace
 	  "The Font asset this text draws with, baked into its own atlas at the "
 	  "font's size. Empty uses the shared default UI font — the same resolution "
 	  "a widget's Font slot goes through.",
+	  "", "ui#elements" },
+	{ "UI Text/Align", "",
+	  "Where the text sits across the element. Automatic is left, but centred on "
+	  "a button. A text wider than the element always starts at the left edge.",
+	  "", "ui#elements" },
+	{ "UI Text/Vertical Align", "",
+	  "Where the text sits in the element's height. A text of several lines moves "
+	  "as one block.",
+	  "", "ui#elements" },
+	{ "UI Text/Shadow", "",
+	  "Draws the text once more behind itself, offset and in the shadow colour, so "
+	  "it stays readable over a bright scene.",
+	  "", "ui#elements" },
+	{ "UI Text/Shadow Offset", "",
+	  "How far the shadow is moved right and down, in UI units.",
+	  "", "ui#elements" },
+	{ "UI Text/Shadow Color", "",
+	  "The shadow's colour. Its alpha is multiplied by the text's own, so a text "
+	  "that fades out takes its shadow along.",
+	  "", "ui#elements" },
+	{ "UI Text/Outline Width", "",
+	  "A rim around the letters, in UI units; 0 is none. It draws the text eight "
+	  "more times, so keep it for short texts, and a rim wider than the letters' "
+	  "strokes shows gaps.",
+	  "", "ui#elements" },
+	{ "UI Text/Outline Color", "",
+	  "The outline's colour. Its alpha is multiplied by the text's own.",
+	  "", "ui#elements" },
+	{ "UI Image/Texture", "",
+	  "The picture the element shows, multiplied by the tint. Click to pick one, "
+	  "or drop one from the Content Browser. Empty draws a plain tinted rectangle. "
+	  "A material on the element covers it. On a button the picture is also "
+	  "multiplied by the button's colours, so set those to white to see it "
+	  "unchanged.",
+	  "", "ui#elements" },
+	{ "UI Image/UV Min", "",
+	  "Top left corner of the part of the texture that is shown: 0, 0 is the "
+	  "picture's top left. Together with UV Max it picks one icon out of a sheet.",
+	  "", "ui#elements" },
+	{ "UI Image/UV Max", "",
+	  "Bottom right corner of the part of the texture that is shown: 1, 1 is the "
+	  "picture's bottom right. Smaller than UV Min mirrors the picture on that "
+	  "axis.",
+	  "", "ui#elements" },
+	{ "UI Image/9-Slice", "",
+	  "Borders for a frame that must not smear when the element grows: left, top, "
+	  "right, bottom, in the texture's own pixels. The corners keep that many "
+	  "pixels on screen, only what is between them stretches. All zero stretches "
+	  "the whole picture.",
+	  "", "ui#elements" },
+	{ "UI Image/Pixelated", "",
+	  "Keeps every texel a hard-edged square when the picture is drawn larger, for "
+	  "pixel art. Off blends neighbouring texels. OpenGL, Metal and the software "
+	  "renderer only for now; Direct3D and Vulkan always blend.",
 	  "", "ui#elements" },
 	{ "UI Image/Tint", "",
 	  "Multiplied into the image. White leaves the texture alone; the alpha "
@@ -2095,6 +2167,13 @@ namespace
 	{ "Particle System/Playing", "",
 	  "Emits in the editor, so an effect can be judged without entering play "
 	  "mode.",
+	  "", "systems#particles" },
+	{ "Particle System/Follow Rotation", "",
+	  "The particles leave the way the entity is turned: their direction, the "
+	  "spread and the area they start from turn with it, parents included. This is "
+	  "what a thruster or a muzzle flash needs. Off, they always leave along the "
+	  "world's axes, like smoke from a fire. Gravity stays the world's either way, "
+	  "and particles already in the air keep their path.",
 	  "", "systems#particles" },
 	{ "Particle System/Destroy When Finished", "",
 	  "The entity goes away with the effect: once a one-shot emitter has made its "
@@ -7602,7 +7681,8 @@ namespace
 	  "", "ui#designer" },
 	{ "UI Widget/Start Focus", "",
 	  "The element the keyboard or the gamepad starts on: focused when the "
-	  "widget is shown with nothing in it focused. One per widget; ticking it "
+	  "widget is shown with nothing in it focused. Shown again later, the widget "
+	  "goes on where it was. One per widget; ticking it "
 	  "here takes it from the element that had it.",
 	  "", "ui#widgets" },
 	{ "UI State Preview/Normal", "",
@@ -8167,6 +8247,27 @@ namespace
 	  "", "ui#elements" },
 	{ "UI Widget/Inner Shadow Blur", "",
 	  "How deep into the element the rim shading reaches, in canvas pixels.",
+	  "", "ui#elements" },
+	{ "UI Widget/Text Shadow", "",
+	  "The words drawn once more behind themselves, moved and in one colour. It "
+	  "keeps a label readable on a bright or busy picture. Not the Shadow of a "
+	  "panel, which is its box.",
+	  "", "ui#elements" },
+	{ "UI Widget/Text Shadow Offset", "",
+	  "How far the shadow is moved from the letters, x then y, positive being "
+	  "right and down. In canvas pixels; it grows with the reader's text size.",
+	  "", "ui#elements" },
+	{ "UI Widget/Text Shadow Color", "",
+	  "The shadow's colour, alpha included. Text that fades out takes its shadow "
+	  "along.",
+	  "", "ui#elements" },
+	{ "UI Widget/Outline Width", "",
+	  "How thick the line around each letter is, in canvas pixels; 0 is none. "
+	  "Much wider than the letters' own strokes it shows gaps at the corners.",
+	  "", "ui#elements" },
+	{ "UI Widget/Outline Color", "",
+	  "The colour of the line around the letters. Keep it solid: a see-through "
+	  "one gets darker where the copies overlap.",
 	  "", "ui#elements" },
 	{ "UI Widget/Text Align", "",
 	  "Where the text sits inside its own box: the nine cells are left/centre/right "

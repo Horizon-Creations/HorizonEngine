@@ -2615,6 +2615,29 @@ TEST_CASE("codegen: a Replicated variable keeps its flags in the generated slot 
 	CHECK(all.substr(sec, secEnd - sec).find("true") == std::string::npos);
 }
 
+TEST_CASE("codegen: a cast node saved with the hit's first six pins generates against today's hit")
+{
+	// Every graph saved before the hit had contact, depth and surface.
+	using PT = HorizonCode::PinType;
+	hcfix::Fx f;
+	f.var("layer", PT::Int);
+	const int ev  = f.event("Go");
+	const int ray = f.engineCall("Physics.Query.raycast");
+	REQUIRE(f.g.findNode(ray)->results.size() > 6);
+	f.g.findNode(ray)->results.resize(6);
+	const int s = f.setVar("layer", PT::Int);
+	f.data(ray, 5, s, 0);
+	f.exec(ev, s);
+
+	HE::hccg::Options opt;
+	const HE::hccg::Result r = HE::hccg::generate({ f.done("old_raycast") }, opt);
+	REQUIRE(r.ok);
+	CHECK(r.fallbacks.empty());
+	std::string all;
+	for (const auto& file : r.files) all += file.contents;
+	CHECK(all.find(").layer") != std::string::npos);
+}
+
 TEST_CASE("codegen: a Save Game variable keeps its flag in the generated slot table")
 {
 	// Same hole as Replicated would have been: entity.saveState asks

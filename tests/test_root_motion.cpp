@@ -709,7 +709,7 @@ TEST_CASE("CharacterController mode: the figure walks and gravity keeps the vert
     const HE::UUID clipId = cm.registerAnimationClip(makeWalkClip(1.0f, 2.0f));
 
     entt::entity e = world.createEntity("Character");
-    TransformComponent t; t.position = { 0.0f, 1.0f, 0.0f };
+    TransformComponent t; t.position = { 0.0f, 1.5f, 0.0f };
     world.addComponent(e, t);
     world.addComponent(e, CharacterControllerComponent{});
     SkeletalMeshComponent smc; smc.meshAssetId = meshId;
@@ -735,9 +735,9 @@ TEST_CASE("CharacterController mode: the figure walks and gravity keeps the vert
     // is doing collision resolution, not integrating a straight line.
     CHECK(tc.position.z > 1.0f);
     CHECK(tc.position.z < 2.5f);
-    // The vertical stayed the controller's: it settled onto the floor rather than
-    // keeping the 1 m it was spawned at.
-    CHECK(tc.position.y < 1.0f);
+    // The vertical stayed the controller's: it settled onto the floor (a 2 m
+    // capsule, so its centre at 1 m) rather than keeping the 1.5 m it was spawned at.
+    CHECK(tc.position.y == doctest::Approx(1.0f).epsilon(0.01));
 }
 
 TEST_CASE("CharacterController mode: a clip that ends stops the figure instead of gliding")

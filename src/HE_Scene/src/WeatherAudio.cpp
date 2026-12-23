@@ -311,8 +311,8 @@ namespace WeatherAudio
             return;
         }
 
-        // A roll that has run out is still a voice in the engine, holding its copy of
-        // the samples, until somebody stops it: that is this loop's job.
+        // A roll that has run out makes room for the next one (kMaxThunderVoices). In
+        // edit mode nothing else frees its voice before the next sound starts.
         state.thunder.erase(std::remove_if(state.thunder.begin(), state.thunder.end(),
                                 [&](uint64_t h)
                                 {

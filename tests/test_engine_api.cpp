@@ -21,6 +21,7 @@
 #include <HorizonScene/Components/NavAgentComponent.h>
 #include <HorizonScene/Components/CharacterControllerComponent.h>
 #include <HorizonScene/Components/RigidBodyComponent.h>
+#include <HorizonScene/Components/ColliderComponent.h>
 #include <HorizonScene/Components/SaveStateComponent.h>
 #include <HorizonScene/Components/ScriptComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
@@ -198,7 +199,7 @@ TEST_CASE("EngineApi: side-effect classification is correct")
     CHECK(setPos->results.empty());
 
     const auto* ray = HE::impl::find("Physics.Query.raycast");
-    REQUIRE(ray->results.size() == 6);
+    REQUIRE(ray->results.size() == 9);
     CHECK(ray->results[0].type == P::Bool);       // hit
     CHECK(ray->results[5].name == std::string("layer"));
     CHECK(ray->results[5].type == P::Int);
@@ -403,6 +404,51 @@ TEST_CASE("Transform: setWorldPosition on a PARENTED physics entity lands both h
     CHECK(l.v3.z == doctest::Approx(-5.0f).epsilon(0.001));
 }
 
+TEST_CASE("Transform: the setters take the bodies below an entity along, also when it has none itself")
+{
+    // A ship built from parts: the ship is only a transform, its deck is a static
+    // collider. Moving the ship used to leave the deck's collider where it was built.
+    HorizonWorld world;
+    const auto ship = spawnWithTransform(world, { 10.0f, 0.0f, 0.0f });
+    world.registry().emplace<SaveStateComponent>(static_cast<entt::entity>(ship));
+    const auto deck = spawnParentedBody(world, ship, { 0.0f, 0.0f, 2.0f });
+
+    PhysicsWorld phys;
+    phys.initialize(world);
+    REQUIRE_FALSE(phys.hasPhysics(static_cast<uint32_t>(ship)));
+
+    Ctx c{ &world, &phys, nullptr };
+    const auto set = [&](const char* id, const glm::vec3& v) {
+        HE::impl::find(id)->invoke(c, { Value::ofInt((int)ship), Value::ofVec3(v) });
+    };
+    const auto deckAt = [&](float x, float z) {
+        const auto h = phys.raycast({ x, 50.0f, z }, { 0.0f, -1.0f, 0.0f }, 100.0f);
+        return h.hit && h.entityId == static_cast<uint32_t>(deck);
+    };
+    REQUIRE(deckAt(10.0f, 2.0f));
+    const std::string saved = HE::impl::entity::stateOf(c, ship);
+    REQUIRE_FALSE(saved.empty());
+
+    set("World.Transform.setPosition", { 20.0f, 0.0f, 0.0f });
+    CHECK(deckAt(20.0f, 2.0f));
+    CHECK_FALSE(deckAt(10.0f, 2.0f));
+    set("World.Transform.setRotation", { 0.0f, 90.0f, 0.0f });
+    CHECK(deckAt(22.0f, 0.0f));
+    set("World.Transform.setWorldPosition", { -20.0f, 0.0f, 0.0f });
+    CHECK(deckAt(-18.0f, 0.0f));
+    set("World.Transform.setWorldRotation", { 0.0f, 0.0f, 0.0f });
+    CHECK(deckAt(-20.0f, 2.0f));
+    REQUIRE(HE::impl::entity::applyState(c, ship, saved));
+    CHECK(deckAt(10.0f, 2.0f));
+
+    // An empty Entity is the world root, which has no transform: the call does nothing,
+    // rather than re-placing every collider in the level.
+    world.registry().get<TransformComponent>(static_cast<entt::entity>(ship)).position.x = 30.0f;
+    for (const char* id : { "World.Transform.setPosition", "World.Transform.setRotation", "World.Transform.setWorldPosition" })
+        HE::impl::find(id)->invoke(c, { Value::ofInt(0), Value::ofVec3({ 1.0f, 0.0f, 0.0f }) });
+    CHECK(deckAt(10.0f, 2.0f));
+}
+
 TEST_CASE("Transform: setPosition on an UNPARENTED physics entity is unchanged by the conversion")
 {
     // The other side of the boundary, and the reason it can ship: with no parent
@@ -583,6 +629,69 @@ TEST_CASE("EngineApi: entity spawn + distance via the api")
     CHECK(HE::impl::entity::getName(c, spawned) == "Fresh");
 }
 
+TEST_CASE("EngineApi: a spawned entity has the transform its help promises, and distance is between WORLD positions")
+{
+    HorizonWorld world;
+    Ctx c{ &world, nullptr, nullptr };
+    auto call = [&](const char* id, std::vector<Value> a){ return HE::impl::find(id)->invoke(c, a); };
+    const Value ship = Value::ofInt((int)spawnWithTransform(world, { 10.0f, 0.0f, 0.0f }));
+    const Value part = call("World.Entity.spawn", { ship, Value::ofString("Part") })[0];
+    call("World.Transform.setPosition", { part, Value::ofVec3({ 0.0f, 0.0f, 4.0f }) });
+    CHECK(glm::length(call("World.Transform.worldPosition", { part })[0].v3 - glm::vec3(10.0f, 0.0f, 4.0f)) < 1e-4f);
+    call("World.Transform.lookAt", { part, Value::ofVec3({ 20.0f, 0.0f, 4.0f }) });
+    CHECK(glm::length(call("World.Transform.forward", { part })[0].v3 - glm::vec3(1.0f, 0.0f, 0.0f)) < 1e-4f);
+
+    const Value other = Value::ofInt((int)spawnWithTransform(world, { 10.0f, 3.0f, 0.0f }));
+    CHECK(call("World.Transform.distance", { part, other })[0].f == doctest::Approx(5.0f));
+}
+
+TEST_CASE("EngineApi: parent, children, world rotation and Look At by row; an empty parent is the top level")
+{
+    HorizonWorld world;
+    Ctx c{ &world, nullptr, nullptr };
+    auto call = [&](const char* id, std::vector<Value> a){ return HE::impl::find(id)->invoke(c, a); };
+    const Value ship = Value::ofInt((int)spawnWithTransform(world, { 10.0f, 0.0f, 0.0f }));
+    const Value gun  = Value::ofInt((int)spawnWithTransform(world, { 10.0f, 0.0f, -5.0f }));
+    const Value none = Value::ofInt(0);
+    auto at = [&](const glm::vec3& want) {
+        return glm::length(call("World.Transform.worldPosition", { gun })[0].v3 - want) < 1e-3f;
+    };
+    call("World.Transform.setRotation", { ship, Value::ofVec3({ 0.0f, 90.0f, 0.0f }) });
+
+    // Only the first pin is Self when empty; the parent's 0 is the top level.
+    const HE::impl::ApiFn* set = HE::impl::find("World.Entity.setParent");
+    REQUIRE(set->params.size() == 3);
+    CHECK(set->params[0].selfDefault);
+    CHECK_FALSE(set->params[1].selfDefault);
+    CHECK(set->params[2].def == 1.0f);
+    CHECK(std::string(HE::impl::find("World.Entity.children")->results[0].handle) == "Entity");
+
+    // keepWorld left off is true: the gun stays where it is.
+    CHECK(call("World.Entity.setParent", { gun, ship })[0].b);
+    CHECK(at({ 10.0f, 0.0f, -5.0f }));
+    CHECK(call("World.Entity.parent", { gun })[0].i == ship.i);
+    CHECK(call("World.Entity.parent", { ship })[0].i == 0);
+    const Value kids = call("World.Entity.children", { ship })[0];
+    CHECK(kids.isArray);
+    REQUIRE(kids.items.size() == 1);
+    CHECK(kids.items[0].i == gun.i);
+    CHECK_FALSE(call("World.Entity.setParent", { ship, gun })[0].b);   // a cycle
+
+    CHECK(call("World.Transform.worldRotation", { gun })[0].v3.y == doctest::Approx(0.0f).epsilon(1e-3));
+    call("World.Transform.setWorldRotation", { gun, Value::ofVec3({ 0.0f, 30.0f, 0.0f }) });
+    CHECK(call("World.Transform.worldRotation", { gun })[0].v3.y == doctest::Approx(30.0f));
+    CHECK(call("World.Transform.rotation", { gun })[0].v3.y == doctest::Approx(-60.0f));
+    call("World.Transform.lookAt", { gun, Value::ofVec3({ 20.0f, 0.0f, -5.0f }) });
+    CHECK(call("World.Transform.forward", { gun })[0].v3.x == doctest::Approx(1.0f));
+
+    CHECK(call("World.Entity.setParent", { gun, none })[0].b);
+    CHECK(call("World.Entity.parent", { gun })[0].i == 0);
+    CHECK(at({ 10.0f, 0.0f, -5.0f }));
+    // Unticked it keeps the offset instead: (10, 0, -5) from the ship, turned with it.
+    CHECK(call("World.Entity.setParent", { gun, ship, Value::ofBool(false) })[0].b);
+    CHECK(at({ 5.0f, 0.0f, -10.0f }));
+}
+
 // ═══ Math library ═════════════════════════════════════════════════════════════
 
 TEST_CASE("EngineApi: pure math thunks compute correctly")
@@ -722,12 +831,12 @@ TEST_CASE("Physics: Body, Query and Simulation are on the registry")
     CHECK(setVel->results[0].type == P::Bool);
 
     // Every query ends in layerMask and excluded (owner answer 26); the hit is
-    // six pins named like Engine::Physics::Query::RaycastHit's members.
+    // nine pins named like Engine::Physics::Query::RaycastHit's members.
     struct Row { const char* id; std::size_t params; std::size_t results; };
-    for (const Row& r : { Row{ "Physics.Query.raycast", 5, 6 }, Row{ "Physics.Query.sphereCast", 6, 6 },
-                          Row{ "Physics.Query.overlapSphere", 4, 1 }, Row{ "Physics.Query.boxCast", 7, 6 },
-                          Row{ "Physics.Query.capsuleCast", 8, 6 }, Row{ "Physics.Query.overlapBox", 5, 1 },
-                          Row{ "Physics.Query.overlapCapsule", 6, 1 }, Row{ "Physics.Query.raycastAll", 5, 5 } })
+    for (const Row& r : { Row{ "Physics.Query.raycast", 5, 9 }, Row{ "Physics.Query.sphereCast", 6, 9 },
+                          Row{ "Physics.Query.overlapSphere", 4, 1 }, Row{ "Physics.Query.boxCast", 7, 9 },
+                          Row{ "Physics.Query.capsuleCast", 8, 9 }, Row{ "Physics.Query.overlapBox", 5, 1 },
+                          Row{ "Physics.Query.overlapCapsule", 6, 1 }, Row{ "Physics.Query.raycastAll", 5, 6 } })
     {
         INFO("row: " << r.id);
         const auto* row = find(r.id);
@@ -745,11 +854,12 @@ TEST_CASE("Physics: Body, Query and Simulation are on the registry")
         CHECK(std::string(excl.handle) == "Entity");
     }
     const auto* ray = find("Physics.Query.raycast");
-    const char* hitNames[] = { "hit", "entity", "point", "normal", "distance", "layer" };
-    for (std::size_t i = 0; i < 6; ++i) CHECK(ray->results[i].name == std::string(hitNames[i]));
+    // The order is part of every saved graph: its wires name a result by index.
+    const char* hitNames[] = { "hit", "entity", "point", "normal", "distance", "layer", "contact", "depth", "surface" };
+    for (std::size_t i = 0; i < 9; ++i) CHECK(ray->results[i].name == std::string(hitNames[i]));
     CHECK(ray->params[2].def == 1000.0f);
 
-    // raycastAll is five PARALLEL arrays: a graph value is a list of one type.
+    // raycastAll is six PARALLEL arrays: a graph value is a list of one type.
     const auto* all = find("Physics.Query.raycastAll");
     for (const auto& res : all->results) CHECK(res.isArray);
     CHECK(all->results[1].type == P::Vec3);
@@ -774,7 +884,7 @@ TEST_CASE("Physics: the rows are neutral without a PhysicsWorld")
     // the mask and the list off still gets an answer.
     auto out = HE::impl::find("Physics.Query.raycastAll")->invoke(c,
         { Value::ofVec3(glm::vec3(0.0f)), Value::ofVec3(glm::vec3(0, 0, 1)), Value::ofFloat(10.0f) });
-    REQUIRE(out.size() == 5);
+    REQUIRE(out.size() == 6);
     for (const auto& v : out)
     {
         CHECK(v.isArray);
@@ -1061,6 +1171,51 @@ TEST_CASE("EngineCall: an exec engine call runs and feeds its result downstream"
     const auto spawned = (HE::impl::Entity)vars["spawned"].i;
     CHECK(spawned != 0);
     CHECK(HE::impl::entity::getName(api, spawned) == "Made");
+}
+
+TEST_CASE("EngineCall: a cast node saved with the hit's first six pins still answers through them")
+{
+    HorizonWorld world;
+    const auto ground = world.createEntity("Ground");
+    world.registry().emplace<TransformComponent>(ground);
+    RigidBodyComponent rb; rb.type = RigidBodyType::Static; rb.collisionLayer = 4;
+    world.registry().emplace<RigidBodyComponent>(ground, rb);
+    ColliderComponent col; col.surface = "Metal";
+    world.registry().emplace<ColliderComponent>(ground, col);
+    PhysicsWorld phys;
+    phys.initialize(world);
+    HE::impl::Ctx api{ &world, &phys, nullptr };
+
+    // `pins` results on the node: 6 is every graph saved before the hit had contact,
+    // depth and surface. Wires the last pin to a variable and takes the JSON round trip.
+    const HE::impl::ApiFn* ray = HE::impl::find("Physics.Query.raycast");
+    const auto lastPin = [&](size_t pins) {
+        HC::Graph g;
+        HC::Node ev; ev.type = NT::Event; ev.s = "Run";
+        const int evId = g.addNode(ev);
+        HC::Node ec; ec.type = NT::EngineCall; ec.s = ray->id;
+        for (const auto& p : ray->params)  ec.params.push_back(HE::impl::toFuncParam(p));
+        for (const auto& r : ray->results) ec.results.push_back(HE::impl::toFuncParam(r));
+        ec.results.resize(pins);
+        ec.pinDefaults[0] = Value::ofVec3({ 0.0f, 5.0f, 0.0f });
+        ec.pinDefaults[1] = Value::ofVec3({ 0.0f, -1.0f, 0.0f });
+        ec.pinDefaults[2] = Value::ofFloat(10.0f);
+        ec.pinDefaults[3] = Value::ofInt(65535);
+        const int ecId = g.addNode(ec);
+        HC::Node sv; sv.type = NT::SetVariable; sv.s = "got"; sv.propType = ec.results.back().type;
+        const int svId = g.addNode(sv);
+        REQUIRE(g.connect(evId, 0, svId, 0));
+        REQUIRE(g.connect(ecId, static_cast<int>(ec.params.size() + pins) - 1, svId, 2));
+
+        HC::Graph loaded;
+        REQUIRE(HC::fromJson(HC::toJson(g), loaded));
+        std::unordered_map<std::string, Value> vars;
+        HC::Context ctx = makeApiContext(api, vars);
+        HC::Runner(loaded, ctx).fireEvent("Run", 0);
+        return vars["got"];
+    };
+    CHECK(lastPin(6).i == 4);          // layer
+    CHECK(lastPin(9).s == "Metal");    // surface
 }
 
 // Backlog B item 30: only an UNWIRED Widget pin carries the "calling widget"
@@ -2153,6 +2308,75 @@ TEST_CASE("Audio: per-instance transport rows drive a voice the engine started")
     CHECK(calln("Audio.Playback.Sound.length", { Value::ofInt(1) })[0].f == doctest::Approx(0.0f));
     CHECK_NOTHROW(calln("Audio.Playback.Sound.pause",     { Value::ofInt(1) }));
     CHECK_NOTHROW(calln("Audio.Playback.Sound.setVolume", { Value::ofInt(1), Value::ofFloat(0.5f) }));
+}
+
+TEST_CASE("Audio: the layer, fade and bus rows; an argument left off is what a fresh node starts with")
+{
+    ContentManager cm;
+    cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
+    AudioEngine engine;
+    REQUIRE(engine.init(/*noDevice=*/true));
+    REQUIRE(engine.createBus("Music"));
+    Ctx c{}; c.audio = &engine; c.content = &cm;
+    auto call = [&](const char* id, std::vector<Value> a){ return HE::impl::find(id)->invoke(c, a); };
+    auto volume  = [&](const Value& s){ return call("Audio.Playback.Sound.volume", { s })[0].f; };
+    auto playing = [&](const Value& s){ return call("Audio.Playback.Sound.isPlaying", { s })[0].b; };
+    auto mix = [&](float seconds) {
+        std::vector<float> out(480 * 2);
+        for (int n = static_cast<int>(seconds * 100.0f); n > 0; --n) engine.readMixedFrames(out.data(), 480);
+    };
+
+    // A list of assets in, a list of Sounds out; a layer that does not load keeps its place.
+    const HE::impl::ApiFn* row = HE::impl::find("Audio.Playback.playLayers");
+    REQUIRE(row != nullptr);
+    CHECK(row->params[0].isArray);
+    CHECK(std::string(row->params[0].typeName) == "asset:Audio");
+    CHECK(row->results[0].isArray);
+    CHECK(std::string(row->results[0].handle) == "Sound");
+    const std::string clip = "Engine/Audio/Weather/Thunder.hasset";
+    Value paths = Value::ofArray(P::String);
+    for (const std::string& p : { clip, std::string("Sounds/NotThere.hasset"), clip })
+        paths.items.push_back(Value::ofString(p));
+    const Value once = call("Audio.Playback.playLayers", { paths })[0];
+    REQUIRE(once.isArray);
+    REQUIRE(once.items.size() == 3);
+    CHECK(once.items[1].i == 0);
+    CHECK(playing(once.items[2]));
+    CHECK(volume(once.items[0]) == doctest::Approx(1.0f));
+    CHECK_FALSE(call("Audio.Playback.Sound.isLooping", { once.items[0] })[0].b);
+
+    const Value looped = call("Audio.Playback.playLayers", { paths, Value::ofFloat(0.25f), Value::ofBool(true) })[0];
+    REQUIRE(looped.items.size() == 3);
+    const Value music = looped.items[0], other = looped.items[2];
+    CHECK(volume(music) == doctest::Approx(0.25f));
+    CHECK(call("Audio.Playback.Sound.isLooping", { music })[0].b);
+
+    // 0 seconds is at once; left off it is to full volume in one second.
+    call("Audio.Playback.Sound.fadeTo", { music, Value::ofFloat(0.5f), Value::ofFloat(0.0f) });
+    CHECK(volume(music) == doctest::Approx(0.5f));
+    call("Audio.Playback.Sound.fadeTo", { music });
+    mix(0.5f);
+    CHECK(volume(music) > 0.55f);
+    CHECK(volume(music) < 0.95f);
+    mix(0.7f);
+    CHECK(volume(music) == doctest::Approx(1.0f));
+
+    call("Audio.Playback.Sound.fadeOut", { other, Value::ofFloat(0.0f) });
+    CHECK_FALSE(playing(other));
+    call("Audio.Playback.Sound.fadeOut", { music });
+    mix(0.5f);
+    CHECK(playing(music));
+    mix(0.7f);
+    CHECK_FALSE(playing(music));
+
+    const Value moved = call("Audio.Playback.play", { Value::ofString(clip) })[0];
+    call("Audio.Playback.Sound.setBus", { moved, Value::ofString("Music") });
+    CHECK(engine.getSoundBus(moved.i) == "Music");
+    call("Audio.Playback.Sound.setBus", { moved, Value::ofString("Nope") });   // warned, not moved
+    CHECK(engine.getSoundBus(moved.i) == "Music");
+    call("Audio.Playback.Sound.setBus", { moved, Value::ofString("Master") });
+    CHECK(engine.getSoundBus(moved.i) == "");
+    engine.shutdown();
 }
 
 // ═══ Debug draw queue ═════════════════════════════════════════════════════════
@@ -4834,6 +5058,55 @@ TEST_CASE("EngineApi: the particle emitter rows fire, stop and restart an effect
     CHECK(reg.get<ParticleSystemComponent>(e).playing);
 }
 
+TEST_CASE("EngineApi: a burst leaves the way a following emitter is turned; a factor left off is 1")
+{
+    HorizonWorld world;
+    auto& reg = world.registry();
+    const auto e = world.createEntity("nozzle");
+    TransformComponent t;
+    t.rotation = { 0.0f, 90.0f, 0.0f };
+    reg.emplace<TransformComponent>(e, t);
+    ParticleSystemComponent init;
+    init.configDirty = false;
+    init.authoredConfig.initialVelocity[0] = init.authoredConfig.initialVelocity[1] = 0.0f;
+    init.authoredConfig.initialVelocity[2] = 3.0f;
+    init.authoredConfig.velocitySpread     = 0.0f;
+    init.resolvedConfig = init.authoredConfig;
+    reg.emplace<ParticleSystemComponent>(e, init);
+    auto& ps = reg.get<ParticleSystemComponent>(e);
+
+    Ctx c{ &world, nullptr, nullptr };   // no content: the config stays the one above
+    const auto id = Value::ofInt(static_cast<int>(e));
+    auto call = [&](const char* row, std::vector<Value> a){ return HE::impl::find(row)->invoke(c, a); };
+    auto burst = [&] {
+        ps.particles.clear();
+        REQUIRE(call("Rendering.Effects.ParticleEmitter.burst", { id, Value::ofInt(1) })[0].i == 1);
+        return ps.particles[0].velocity;
+    };
+    CHECK(glm::length(burst() - glm::vec3(0.0f, 0.0f, 3.0f)) < 1e-4f);   // off: the world's axes
+    ps.followRotation = true;
+    CHECK(glm::length(burst() - glm::vec3(3.0f, 0.0f, 0.0f)) < 1e-4f);
+
+    const HE::ParticleEmitterConfig& now = ps.resolvedConfig;
+    const HE::ParticleEmitterConfig& was = ps.authoredConfig;
+    const struct { const char* row; const float& now; float was; } factors[] = {
+        { "Rendering.Effects.ParticleEmitter.setRateScale",     now.emitRate,           was.emitRate },
+        { "Rendering.Effects.ParticleEmitter.setSpeedScale",    now.initialVelocity[2], 3.0f },
+        { "Rendering.Effects.ParticleEmitter.setSizeScale",     now.startSize,          was.startSize },
+        { "Rendering.Effects.ParticleEmitter.setLifetimeScale", now.lifetimeMax,        was.lifetimeMax },
+    };
+    for (const auto& f : factors)
+    {
+        CAPTURE(std::string(f.row));
+        REQUIRE(f.was > 0.0f);
+        CHECK(HE::impl::find(f.row)->params[1].def == 1.0f);
+        call(f.row, { id, Value::ofFloat(2.0f) });
+        CHECK(f.now == doctest::Approx(2.0f * f.was));
+        call(f.row, { id });
+        CHECK(f.now == f.was);
+    }
+}
+
 // The self-default convention reaches the new group too — which is the point of
 // making it a rule instead of a list.
 TEST_CASE("EngineApi: particle emitter rows are safe on an entity with no emitter")
@@ -4855,8 +5128,11 @@ TEST_CASE("EngineApi: particle emitter rows are safe on an entity with no emitte
     // emitter's own rows take the handle it answers, never "self".
     CHECK(HE::impl::find("Rendering.Effects.particleEmitter")->params[0].selfDefault);
     for (const char* row : { "Rendering.Effects.ParticleEmitter.play", "Rendering.Effects.ParticleEmitter.stop",
-                             "Rendering.Effects.ParticleEmitter.burst", "Rendering.Effects.ParticleEmitter.isPlaying" })
+                             "Rendering.Effects.ParticleEmitter.burst", "Rendering.Effects.ParticleEmitter.isPlaying",
+                             "Rendering.Effects.ParticleEmitter.setRateScale", "Rendering.Effects.ParticleEmitter.setSpeedScale",
+                             "Rendering.Effects.ParticleEmitter.setSizeScale", "Rendering.Effects.ParticleEmitter.setLifetimeScale" })
         CHECK_FALSE(HE::impl::find(row)->params[0].selfDefault);
+    call("Rendering.Effects.ParticleEmitter.setRateScale", { id, Value::ofFloat(2.0f) });   // must not crash
 }
 
 // The application groups (clipboard, process, print, window, app, hardware) are
@@ -4967,6 +5243,7 @@ TEST_CASE("EngineApi: an empty Entity means the object that made the call")
 
     REQUIRE(world.registry().get<CharacterControllerComponent>(character).isGrounded);
     const float restY = world.registry().get<TransformComponent>(character).position.y;
+    CHECK(call("Gameplay.Movement.ground", { none })[0].b);
 
     CHECK(call("Gameplay.Locomotion.jump", { none })[0].b);
     for (int i = 0; i < 15; ++i) phys.step(world, 1.0f / 60.0f);
@@ -4982,6 +5259,63 @@ TEST_CASE("EngineApi: an empty Entity means the object that made the call")
     const auto other = addCharacter(world, { 6.0f, 4.0f, 0.0f });
     CHECK(call("World.Transform.position", { Value::ofInt(static_cast<int>(other)) })[0].v3.x
           == doctest::Approx(6.0f));
+}
+
+TEST_CASE("EngineApi: the ground rows tell a character's floor and what it carries it with, in Lua too")
+{
+    HorizonWorld world;
+    const auto deck = world.createEntity("Deck");
+    TransformComponent t; t.position = { 0.0f, -0.5f, 0.0f };
+    world.registry().emplace<TransformComponent>(deck, t);
+    RigidBodyComponent rb; rb.type = RigidBodyType::Kinematic; rb.collisionLayer = 4;
+    world.registry().emplace<RigidBodyComponent>(deck, rb);
+    ColliderComponent col; col.halfExtents = { 20.0f, 0.5f, 20.0f }; col.surface = "Wood";
+    world.registry().emplace<ColliderComponent>(deck, col);
+    const auto figure = addCharacter(world, { 0.0f, 1.5f, 0.0f });
+
+    PhysicsWorld phys;
+    phys.initialize(world);
+    phys.setVelocity(static_cast<uint32_t>(deck), { 2.0f, 0.0f, 0.0f });
+    Ctx c{ &world, &phys, nullptr };
+    auto call = [&](const char* id) {
+        return HE::impl::find(id)->invoke(c, { Value::ofInt(static_cast<int>(figure)) }); };
+
+    CHECK_FALSE(call("Gameplay.Movement.ground")[0].b);   // not landed yet
+    for (int i = 0; i < 60; ++i) phys.step(world, 1.0f / 60.0f);
+
+    const HE::impl::ApiFn* row = HE::impl::find("Gameplay.Movement.ground");
+    REQUIRE(row->results.size() == 7);
+    CHECK(std::string(row->results[1].handle) == "Entity");
+    CHECK_FALSE(row->isExec);
+    const auto g = call("Gameplay.Movement.ground");
+    REQUIRE(g.size() == 7);
+    CHECK(g[0].b);
+    CHECK(g[1].i == static_cast<int>(deck));
+    CHECK(g[2].v3.y == doctest::Approx(0.0f).epsilon(0.01));
+    CHECK(g[3].v3.y == doctest::Approx(1.0f));
+    CHECK(g[4].f == 0.0f);
+    CHECK(g[5].i == 4);
+    CHECK(g[6].s == "Wood");
+    CHECK(call("Gameplay.Movement.groundVelocity")[0].v3.x == doctest::Approx(2.0f));
+
+    // Lua gets the row's seven values, not a RaycastHit table.
+    ScriptContext ctx(world);
+    ctx.setPhysicsWorld(&phys);
+    const std::string script =
+        "local m = Engine.Entity.new(" + std::to_string(static_cast<uint32_t>(figure)) + "):movement()\n"
+        "local hit, on, at, up, dist, layer, surface = m:ground()\n"
+        "_G._hit = hit and 1 or 0; _G._on = on.id; _G._up = up.y; _G._layer = layer\n"
+        "_G._wood = surface == 'Wood' and 1 or 0\n"
+        "_G._drift = m:groundVelocity().x\n";
+    const bool ran = ctx.engine().exec(script.c_str());
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalNumber("_hit") == 1.0);
+    CHECK(static_cast<uint32_t>(ctx.engine().getGlobalNumber("_on")) == static_cast<uint32_t>(deck));
+    CHECK(ctx.engine().getGlobalNumber("_up") == doctest::Approx(1.0));
+    CHECK(ctx.engine().getGlobalNumber("_layer") == 4.0);
+    CHECK(ctx.engine().getGlobalNumber("_wood") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_drift") == doctest::Approx(2.0));
 }
 
 // The two halves of the same guarantee: without a caller nothing is invented,
@@ -5335,5 +5669,11 @@ TEST_CASE("Engine API: audio rows give volume and pitch a default of 1, everythi
     CHECK(def("Audio.Playback.play", "pitch") == 1.0f);
     CHECK(def("Audio.Playback.playAt", "maxDistance") == 20.0f);
     CHECK(def("Audio.Playback.Sound.setPitch", "pitch") == 1.0f);
+    CHECK(def("Audio.Playback.playLayers", "volume") == 1.0f);
+    CHECK(def("Audio.Playback.Sound.fadeTo", "volume") == 1.0f);
+    CHECK(def("Audio.Playback.Sound.fadeTo", "seconds") == 1.0f);
+    CHECK(def("Audio.Playback.Sound.fadeOut", "seconds") == 1.0f);   // 0 is a hard stop
+    CHECK(def("Audio.Playback.Sound.setLowPass", "hz") == 800.0f);
+    CHECK(def("Audio.Mixer.setLowPass", "hz") == 800.0f);
     CHECK(def("Gameplay.Locomotion.look", "pitchDegrees") == 0.0f);   // a camera pitch, not a sound's
 }

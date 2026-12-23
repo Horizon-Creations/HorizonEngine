@@ -7,20 +7,32 @@
     "note": "The position is an <code>Engine.Vec3</code> in world space. Two returns, like <code>play</code>.",
     "examples": {
       "file": "footsteps",
-      "lua": "local M = {}\nlocal STEP = \"Audio/footstep.hasset\"\n\n-- The walk clip carries \"FootL\" and \"FootR\" notifies on its timeline.\nfunction M.onAnimationNotify(self, name)\n    if name ~= \"FootL\" and name ~= \"FootR\" then return end\n    -- A finished sound is held until it is stopped, so free the last step.\n    if self.step then self.step:stop() end\n    local at = self.entity:transform():worldPosition()\n    local pitch = Engine.Core.Random.range(0.9, 1.1)   -- no two steps alike\n    self.step = Engine.Audio.Playback.playAt(STEP, at, 0.7, pitch, false, 1, 25)\nend\n\nreturn M\n",
-      "python": "import Engine\n\nSTEP = \"Audio/footstep.hasset\"\n\nclass Footsteps(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.step = None\n\n    # The walk clip carries \"FootL\" and \"FootR\" notifies on its timeline.\n    def onAnimationNotify(self, name):\n        if name not in (\"FootL\", \"FootR\"):\n            return\n        # A finished sound is held until it is stopped, so free the last step.\n        if self.step is not None:\n            self.step.stop()\n        at = self.entity.transform().worldPosition()\n        pitch = Engine.Core.Random.range(0.9, 1.1)   # no two steps alike\n        self.step, ok = Engine.Audio.Playback.playAt(STEP, at, 0.7, pitch, False, 1, 25)\n"
+      "lua": "local M = {}\nlocal STEP = \"Audio/footstep.hasset\"\n\n-- The walk clip carries \"FootL\" and \"FootR\" notifies on its timeline.\nfunction M.onAnimationNotify(self, name)\n    if name ~= \"FootL\" and name ~= \"FootR\" then return end\n    local at = self.entity:transform():worldPosition()\n    local pitch = Engine.Core.Random.range(0.9, 1.1)   -- no two steps alike\n    Engine.Audio.Playback.playAt(STEP, at, 0.7, pitch, false, 1, 25)\nend\n\nreturn M\n",
+      "python": "import Engine\n\nSTEP = \"Audio/footstep.hasset\"\n\nclass Footsteps(Engine.Scripting.Behavior):\n    # The walk clip carries \"FootL\" and \"FootR\" notifies on its timeline.\n    def onAnimationNotify(self, name):\n        if name not in (\"FootL\", \"FootR\"):\n            return\n        at = self.entity.transform().worldPosition()\n        pitch = Engine.Core.Random.range(0.9, 1.1)   # no two steps alike\n        Engine.Audio.Playback.playAt(STEP, at, 0.7, pitch, False, 1, 25)\n"
     }
   },
-  "Audio.Playback.Sound.stop": {
-    "note": "The only way, besides <code>stopAll</code>, to free a sound that finished by itself (see the <a href=\"#Audio-Playback-Sound\">submodule notes</a>)."
+  "Audio.Playback.playLayers": {
+    "note": "Lua and Python get a list of ids: <code>Engine.Sound.new(list[1]):fadeTo(1, 2)</code> in Lua and <code>Engine.Sound(list[0]).fadeTo(1, 2)</code> in Python make the Sound of one; 0 is a layer that did not start. Trailing arguments may be left off: volume 1, no loop."
   },
   "Audio.Playback.Sound.setVolume": {
-    "note": "Not clamped: above 1 amplifies. The bus volumes are <code>Audio.Mixer</code> (the game's) and <code>Settings.Audio</code> (the player's).",
+    "note": "Not clamped: above 1 amplifies. The bus volumes are <code>Audio.Mixer</code> (the game's) and <code>Settings.Audio</code> (the player's)."
+  },
+  "Audio.Playback.Sound.fadeTo": {
+    "note": "Volume and seconds are 1 when left off."
+  },
+  "Audio.Playback.Sound.fadeOut": {
+    "note": "1 second when left off.",
     "examples": {
       "file": "music_fade",
-      "lua": "local M = {}\nlocal MUSIC = \"Audio/theme.hasset\"\nlocal VOLUME, FADE = 0.6, 2.0   -- fade length in seconds\n\nfunction M.onBeginPlay(self)\n    self.music = Engine.Audio.Playback.play(MUSIC, VOLUME, 1, true)\n    self.left = 0\nend\n\n-- \"EndLevel\" is a button action.\nfunction M.onInputPressed(self, player, action)\n    if action == \"EndLevel\" and self.music:isPlaying() then self.left = FADE end\nend\n\nfunction M.onTick(self, dt)\n    if self.left <= 0 then return end\n    self.left = self.left - dt\n    if self.left <= 0 then\n        self.music:stop()   -- stop, not volume 0: frees the voice\n    else\n        self.music:setVolume(VOLUME * self.left / FADE)\n    end\nend\n\nreturn M\n",
-      "python": "import Engine\n\nMUSIC = \"Audio/theme.hasset\"\nVOLUME, FADE = 0.6, 2.0   # fade length in seconds\n\nclass MusicFade(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.music, ok = Engine.Audio.Playback.play(MUSIC, VOLUME, 1, True)\n        self.left = 0.0\n\n    # \"EndLevel\" is a button action.\n    def onInputPressed(self, player, action):\n        if action == \"EndLevel\" and self.music.isPlaying():\n            self.left = FADE\n\n    def onTick(self, dt):\n        if self.left <= 0:\n            return\n        self.left -= dt\n        if self.left <= 0:\n            self.music.stop()   # stop, not volume 0: frees the voice\n        else:\n            self.music.setVolume(VOLUME * self.left / FADE)\n"
+      "lua": "local M = {}\nlocal MUSIC = \"Audio/theme.hasset\"\n\nfunction M.onBeginPlay(self)\n    self.music = Engine.Audio.Playback.play(MUSIC, 0, 1, true)\n    self.music:fadeTo(0.6, 3)   -- in over 3 seconds\nend\n\n-- \"EndLevel\" is a button action.\nfunction M.onInputPressed(self, player, action)\n    if action == \"EndLevel\" then self.music:fadeOut(2) end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nMUSIC = \"Audio/theme.hasset\"\n\nclass MusicFade(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.music, ok = Engine.Audio.Playback.play(MUSIC, 0, 1, True)\n        self.music.fadeTo(0.6, 3)   # in over 3 seconds\n\n    # \"EndLevel\" is a button action.\n    def onInputPressed(self, player, action):\n        if action == \"EndLevel\":\n            self.music.fadeOut(2)\n"
     }
+  },
+  "Audio.Playback.Sound.setLowPass": {
+    "note": "800 when left off; 0 switches it off."
+  },
+  "Audio.Mixer.setLowPass": {
+    "note": "800 when left off; 0 switches it off. A bus the project does not have logs a warning."
   },
   "Audio.Playback.Sound.setPitch": {
     "note": "A pitch of 0 or below is ignored; the old pitch stays."

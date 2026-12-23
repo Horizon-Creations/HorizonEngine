@@ -775,6 +775,11 @@ const UIPropTable& UIText::propTable() const
         // not a number anybody wants to type.
         uiprop::slot<&UIText::alignH>({ "Align H", UIPropType::Int, 0.0f, 2.0f }),
         uiprop::slot<&UIText::alignV>({ "Align V", UIPropType::Int, 0.0f, 2.0f }),
+        uiprop::slot<&UIText::textShadow>      ({ "Text Shadow", UIPropType::Bool }),
+        uiprop::slot<&UIText::textShadowOffset>({ "Text Shadow Offset", UIPropType::Vec2 }),
+        uiprop::slot<&UIText::textShadowColor> ({ "Text Shadow Color", UIPropType::Color }),
+        uiprop::slot<&UIText::outlineWidth>    ({ "Outline Width", UIPropType::Float, 0.0f, 10.0f }),
+        uiprop::slot<&UIText::outlineColor>    ({ "Outline Color", UIPropType::Color }),
     };
     return t;
 }
@@ -1324,7 +1329,7 @@ const BaseProp* findBaseProp(const std::string& name)
 
 bool uiPropChangesAssets(const std::string& name)
 {
-    if (name == "Material" || name == "Font" || name == "Radial") return true;
+    if (name == "Material" || name == "Texture" || name == "Font" || name == "Radial") return true;
     for (const char* suffix : { " Glow", " Sheen" })
     {
         const std::string_view s(suffix);
@@ -1700,14 +1705,23 @@ void UIText::applyAutoSize(float resolvedWidth, float fontScale)
 void UIText::render(const UIWidgetRect& px, const UIElementRenderState& st,
                     const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
+    HE::UITextLayout opts;
+    const float unit = st.fontPx(1.0f, pxScaleY);
+    opts.shadow       = textShadow;
+    opts.shadowOffset = textShadowOffset * unit;
+    opts.shadowColor  = textShadowColor;
+    opts.outlineWidth = outlineWidth * unit;
+    opts.outlineColor = outlineColor;
     if (richText)
     {
+        const size_t first = out.size();
         const HE::BakedUIFont* f = HE::UIFontCache::find(fontAtlasKey);
         const HE::BakedUIFont& font = f ? *f : HE::sharedUIFont();
         // `color` is what a run without one of its own draws in, so a rich label
         // with no colour tags is exactly the label it was before the flag.
         HE::uiEmitRichText(font, fontAtlasKey, parsed(),
                            richLayoutOf(*this, px, pxScaleY, st.fontScale), color, layer, out);
+        HE::uiAddTextEffects(out, first, opts);
         return;
     }
     // ── A label somebody can select in ───────────────────────────────────────
@@ -1769,19 +1783,20 @@ void UIText::render(const UIWidgetRect& px, const UIElementRenderState& st,
             // rect at the position selectRows worked out, so the text layer has
             // nothing left to align or re-split.
             HE::UITextLayout ropts;   // alignH left, alignV middle: the row IS the box
+            const size_t first = out.size();
             for (const UITextSelectRow& r : rows)
             {
                 if (r.end <= r.begin) continue;
                 emitTextL(*this, text.substr(r.begin, r.end - r.begin), { r.x, r.top },
                           { r.width, sizePx }, sizePx, color, ropts, out);
             }
+            HE::uiAddTextEffects(out, first, opts);
             return;
         }
         // No usable font or no size: fall through and draw the way a label
         // always did rather than draw nothing.
     }
 
-    HE::UITextLayout opts;
     opts.alignH = alignH;
     opts.alignV = alignV;
     opts.wrap   = wordWrap;
@@ -3376,7 +3391,15 @@ void UIText::writeJson(nlohmann::json& j) const
   if (richText) j["richText"] = true;
   // …and the same bargain for selecting: an existing label writes neither key,
   // so every .hasset in the tree stays byte for byte what it was.
-  if (selectable) { j["selectable"] = true; j["selectionColor"] = colJson(selectionColor); } }
+  if (selectable) { j["selectable"] = true; j["selectionColor"] = colJson(selectionColor); }
+  // Each on its own, so a colour picked before the effect is switched on is kept.
+  static const UIText d;
+  if (textShadow) j["textShadow"] = true;
+  if (textShadowOffset != d.textShadowOffset)
+      j["textShadowOffset"] = { textShadowOffset.x, textShadowOffset.y };
+  if (textShadowColor != d.textShadowColor) j["textShadowColor"] = colJson(textShadowColor);
+  if (outlineWidth != d.outlineWidth)       j["outlineWidth"]    = outlineWidth;
+  if (outlineColor != d.outlineColor)       j["outlineColor"]    = colJson(outlineColor); }
 void UIText::readJson(const nlohmann::json& j)
 { text = j.value("text", text); fontSize = j.value("fontSize", fontSize);
   color = colFrom(j.value("color", nlohmann::json()), color);
@@ -3393,7 +3416,14 @@ void UIText::readJson(const nlohmann::json& j)
   // Absent = off, like markup: a label nobody marked selectable must not start
   // taking the focus and the presses of whatever it sits on.
   selectable = j.value("selectable", false);
-  selectionColor = colFrom(j.value("selectionColor", nlohmann::json()), selectionColor); }
+  selectionColor = colFrom(j.value("selectionColor", nlohmann::json()), selectionColor);
+  textShadow = j.value("textShadow", false);
+  if (const auto o = j.find("textShadowOffset"); o != j.end() && o->is_array() && o->size() == 2 &&
+      (*o)[0].is_number() && (*o)[1].is_number())
+      textShadowOffset = { (*o)[0].get<float>(), (*o)[1].get<float>() };
+  textShadowColor = colFrom(j.value("textShadowColor", nlohmann::json()), textShadowColor);
+  outlineWidth = j.value("outlineWidth", 0.0f);
+  outlineColor = colFrom(j.value("outlineColor", nlohmann::json()), outlineColor); }
 
 void UIButton::writeJson(nlohmann::json& j) const
 {

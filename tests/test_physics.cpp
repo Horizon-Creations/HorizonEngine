@@ -2144,6 +2144,57 @@ TEST_CASE("PhysicsWorld: a capsule cast stops its own half height short of the f
     CHECK_FALSE(phys.capsuleCast(from, 0.5f, 2.0f, glm::vec3(0.0f), down, 0.0f).hit);
 }
 
+TEST_CASE("PhysicsWorld: a hit names the touching point, the starting depth and the surface")
+{
+    HorizonWorld world;
+    const Entity cube = makeBox(world, "Cube", { 100.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f });
+    ColliderComponent col; col.halfExtents = glm::vec3(0.5f); col.surface = "Metal";
+    world.addComponent(cube, col);
+    makeBox(world, "Bare", { 100.0f, -5.0f, 0.0f }, { 1.0f, 1.0f, 1.0f });   // no collider, so no surface
+    PhysicsWorld phys;
+    phys.initialize(world);
+
+    const glm::vec3 down{ 0.0f, -1.0f, 0.0f };
+    const auto near = [](const glm::vec3& a, const glm::vec3& b) { return glm::length(a - b) < 0.02f; };
+
+    // A ball that catches the cube's edge 0.3 beside its centre: it stops 0.4
+    // above the edge, and touches it to its left and below.
+    auto hit = phys.sphereCast({ 100.8f, 3.0f, 0.0f }, down, 0.5f, 10.0f);
+    REQUIRE(hit.hit);
+    CHECK(near(hit.point, { 100.8f, 0.9f, 0.0f }));     // still the centre
+    CHECK(near(hit.contact, { 100.5f, 0.5f, 0.0f }));
+    CHECK(near(hit.normal, { 0.6f, 0.8f, 0.0f }));
+    CHECK(hit.depth == 0.0f);
+    CHECK(hit.surface == "Metal");
+
+    // Started 0.2 inside, with each of the three shapes.
+    const PhysicsWorld::RaycastHit inside[] = {
+        phys.sphereCast({ 100.0f, 0.8f, 0.0f }, down, 0.5f, 10.0f),
+        phys.capsuleCast({ 100.0f, 1.3f, 0.0f }, 0.5f, 2.0f, glm::vec3(0.0f), down, 10.0f),
+        phys.boxCast({ 100.0f, 0.6f, 0.0f }, glm::vec3(0.3f), glm::vec3(0.0f), down, 10.0f),
+    };
+    for (const auto& h : inside)
+    {
+        REQUIRE(h.hit);
+        CHECK(h.distance == 0.0f);
+        CHECK(h.depth == doctest::Approx(0.2f).epsilon(0.05));
+        CHECK(h.contact.y == doctest::Approx(0.5f).epsilon(0.02));
+        CHECK(h.surface == "Metal");
+    }
+
+    // A ray: the touching point is the point, and there is no depth.
+    hit = phys.raycast({ 100.2f, 3.0f, 0.0f }, down, 10.0f);
+    REQUIRE(hit.hit);
+    CHECK(hit.contact == hit.point);
+    CHECK(hit.depth == 0.0f);
+    CHECK(hit.surface == "Metal");
+    const auto all = phys.raycastAll({ 100.2f, 3.0f, 0.0f }, down, 10.0f);
+    REQUIRE(all.size() == 2);
+    CHECK(all[0].surface == "Metal");
+    CHECK(all[1].surface.empty());
+    CHECK(all[1].contact == all[1].point);
+}
+
 TEST_CASE("PhysicsWorld: an overlap box sweeps a corridor, and turning it changes the answer")
 {
     HorizonWorld world;
@@ -3755,4 +3806,146 @@ TEST_CASE("PhysicsWorld: a resting child body follows its parent's move in its l
     CHECK(world.registry().get<TransformComponent>(crate).position.x ==
           doctest::Approx(restX - 5.0f).epsilon(1e-4));
     CHECK(HE::worldPositionOf(world, crate).x == doctest::Approx(restX).epsilon(1e-4));
+
+    // Asking for the children's bodies to follow does not touch a dynamic one.
+    world.registry().get<TransformComponent>(holder).position.x += 5.0f;
+    CHECK(phys.moveChildBodies(static_cast<uint32_t>(holder)) == 0);
+    phys.step(world, kDt);
+    CHECK(HE::worldPositionOf(world, crate).x == doctest::Approx(restX).epsilon(1e-4));
+}
+
+// ─── Colliders on child parts ─────────────────────────────────────────────────
+
+TEST_CASE("PhysicsWorld::moveChildBodies: colliders below a moved or turned part follow it")
+{
+    HorizonWorld world;
+    const auto child = [&](Entity parent, const char* name, const glm::vec3& local, RigidBodyType type,
+                           bool trigger = false) {
+        const Entity e = world.createEntity(name);
+        TransformComponent t; t.position = local;
+        world.addComponent(e, t);
+        RigidBodyComponent rb; rb.type = type;
+        world.addComponent(e, rb);
+        ColliderComponent col; col.halfExtents = glm::vec3(0.25f); col.isTrigger = trigger;
+        world.addComponent(e, col);
+        REQUIRE(world.reparentEntity(e, parent));
+        return e;
+    };
+    const auto node = [&](Entity parent, const glm::vec3& local) {
+        const Entity e = world.createEntity("Node");
+        TransformComponent t; t.position = local;
+        world.addComponent(e, t);
+        if (parent != entt::null) REQUIRE(world.reparentEntity(e, parent));
+        return e;
+    };
+    // A ship without a body of its own: a deck, a kinematic hatch, a trigger, a
+    // cabin below a plain node, and a loose crate with a lamp on it.
+    const Entity ship    = node(entt::null, { 0.0f, 0.0f, 0.0f });
+    const Entity deck    = child(ship, "Deck",    { 2.0f, 0.0f, 0.0f }, RigidBodyType::Static);
+    const Entity hatch   = child(ship, "Hatch",   { 4.0f, 0.0f, 0.0f }, RigidBodyType::Kinematic);
+    const Entity trigger = child(ship, "Trigger", { 6.0f, 0.0f, 0.0f }, RigidBodyType::Static, true);
+    const Entity cabin   = child(node(ship, { 0.0f, 0.0f, 3.0f }), "Cabin", { 8.0f, 0.0f, 0.0f }, RigidBodyType::Static);
+    const Entity crate   = child(ship, "Crate",   { 10.0f, 0.0f, 0.0f }, RigidBodyType::Dynamic);
+    const Entity lamp    = child(crate, "Lamp",   { 0.0f, 0.0f, 2.0f }, RigidBodyType::Static);
+    PhysicsWorld phys;
+    phys.initialize(world);
+    phys.setGravity(glm::vec3(0.0f));
+
+    // What stands in the column above and below (x, z), or nothing.
+    const auto at = [&](float x, float z) {
+        const auto h = phys.raycast({ x, 50.0f, z }, { 0.0f, -1.0f, 0.0f }, 100.0f);
+        return h.hit ? static_cast<Entity>(h.entityId) : Entity{ entt::null };
+    };
+    REQUIRE(at(2.0f, 0.0f) == deck);
+
+    auto& t = world.registry().get<TransformComponent>(ship);
+    t.position = { 100.0f, 5.0f, 0.0f };
+    CHECK(at(2.0f, 0.0f) == deck);   // the transform write alone leaves the bodies where they were
+    CHECK(phys.moveChildBodies(static_cast<uint32_t>(ship)) == 4);
+    for (int i = 0; i < 2; ++i)   // …and the step does not put the kinematic one back
+    {
+        CHECK(at(102.0f, 0.0f) == deck);
+        CHECK(at(104.0f, 0.0f) == hatch);
+        CHECK(at(106.0f, 0.0f) == trigger);
+        CHECK(at(108.0f, 3.0f) == cabin);
+        CHECK(at(2.0f, 0.0f) == Entity{ entt::null });
+        CHECK(at(4.0f, 0.0f) == Entity{ entt::null });
+        CHECK(at(10.0f, 0.0f) == crate);   // the solver's, with what hangs on it
+        CHECK(at(10.0f, 2.0f) == lamp);
+        phys.step(world, kDt);
+    }
+    CHECK(world.registry().get<TransformComponent>(hatch).position.x == doctest::Approx(4.0f).epsilon(1e-4));
+    CHECK(HE::worldPositionOf(world, crate).x == doctest::Approx(10.0f).epsilon(1e-4));
+
+    // Turned a quarter: +x points along -z.
+    t.rotation = { 0.0f, 90.0f, 0.0f };
+    CHECK(phys.moveChildBodies(static_cast<uint32_t>(ship)) == 4);
+    CHECK(at(100.0f, -2.0f) == deck);
+    CHECK(at(100.0f, -4.0f) == hatch);
+    CHECK(at(103.0f, -8.0f) == cabin);
+    CHECK(at(102.0f, 0.0f) == Entity{ entt::null });
+
+    // Nothing below, nothing to do; and no entity at all is no crash.
+    CHECK(phys.moveChildBodies(static_cast<uint32_t>(deck)) == 0);
+    CHECK(phys.moveChildBodies(99999u) == 0);
+}
+
+TEST_CASE("PhysicsWorld: a teleport takes the child colliders of the body along")
+{
+    HorizonWorld world;
+    const Entity   door   = makeBox(world, "Door", { 0.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f });
+    const uint32_t doorId = static_cast<uint32_t>(door);
+    const Entity   knob   = makeBox(world, "Knob", { 3.0f, 0.0f, 0.0f }, { 0.5f, 0.5f, 0.5f });
+    REQUIRE(world.reparentEntity(knob, door));
+    // A character on the door keeps its place in the world, its proxy with it.
+    const Entity guest = world.createEntity("Guest");
+    TransformComponent gt; gt.position = { 0.0f, 0.0f, 6.0f };
+    world.addComponent(guest, gt);
+    CharacterControllerComponent cc; cc.gravity = 0.0f;
+    world.addComponent(guest, cc);
+    RigidBodyComponent grb; grb.type = RigidBodyType::Kinematic;
+    world.addComponent(guest, grb);
+    REQUIRE(world.reparentEntity(guest, door));
+    PhysicsWorld phys;
+    phys.initialize(world);
+
+    const auto at = [&](float x, float z) {
+        const auto h = phys.raycast({ x, 50.0f, z }, { 0.0f, -1.0f, 0.0f }, 100.0f);
+        return h.hit ? static_cast<Entity>(h.entityId) : Entity{ entt::null };
+    };
+    REQUIRE(at(3.0f, 0.0f) == knob);
+    REQUIRE(phys.setPosition(doorId, { 20.0f, 0.0f, 0.0f }));
+    CHECK(at(23.0f, 0.0f) == knob);
+    CHECK(at(0.0f, 6.0f) == guest);
+    REQUIRE(phys.setTransform(doorId, { 20.0f, 0.0f, 0.0f }, glm::quat(glm::radians(glm::vec3(0.0f, 180.0f, 0.0f)))));
+    CHECK(at(17.0f, 0.0f) == knob);
+    CHECK(at(23.0f, 0.0f) == Entity{ entt::null });
+}
+
+TEST_CASE("moveChildBodies bench: what a transform write costs below" * doctest::skip())
+{
+    HorizonWorld world;
+    const Entity alone = makeBox(world, "Alone", { 0.0f, 0.0f, 0.0f }, glm::vec3(1.0f));
+    const auto parentOf = [&](bool bodies) {
+        const Entity p = world.createEntity("Parent");
+        world.addComponent(p, TransformComponent{});
+        for (int i = 0; i < 100; ++i)
+        {
+            const glm::vec3 at{ 2.0f * static_cast<float>(i), 10.0f, 0.0f };
+            const Entity e = bodies ? makeBox(world, "Part", at, glm::vec3(1.0f)) : world.createEntity("Part");
+            if (!bodies) { TransformComponent t; t.position = at; world.addComponent(e, t); }
+            REQUIRE(world.reparentEntity(e, p));
+        }
+        return p;
+    };
+    const Entity plain = parentOf(false), solid = parentOf(true);
+    PhysicsWorld phys;
+    phys.initialize(world);
+    const auto time = [&](Entity e) {
+        const auto from = std::chrono::steady_clock::now();
+        for (int i = 0; i < 10000; ++i) phys.moveChildBodies(static_cast<uint32_t>(e));
+        return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - from).count() / 10000.0;
+    };
+    MESSAGE("no children " << time(alone) << " us, 100 children without a body " << time(plain)
+            << " us, 100 with one " << time(solid) << " us");
 }

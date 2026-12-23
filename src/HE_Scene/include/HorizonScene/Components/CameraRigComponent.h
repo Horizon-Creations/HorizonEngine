@@ -19,6 +19,7 @@
 //     pivot  = targetWorldPosition + pivotOffset
 //     rot    = quat(pitch, yaw)
 //     camPos = pivot + rot * (armOffset - forward * armLength)
+//     view   = rot * roll about the line of sight
 //
 // First person is armLength == 0. There is no second branch to keep in sync.
 struct CameraRigComponent {
@@ -76,6 +77,12 @@ struct CameraRigComponent {
     // reloaded scene back to due north.
     float yaw   = 0.0f;
     float pitch = -10.0f;
+
+    // Degrees the finished view is tilted about its own line of sight, for leaning
+    // into turns. Positive tips the camera's top to its LEFT, like a Z rotation on
+    // any entity. It is laid on last: the boom, the look input and what the
+    // coupling writes to the target know nothing of it.
+    float roll  = 0.0f;
 
     float sensitivity = 0.12f;    // degrees per pixel of mouse motion
     // Right-stick look: degrees per SECOND at full deflection — a rate, where

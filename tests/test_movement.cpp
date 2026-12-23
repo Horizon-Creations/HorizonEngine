@@ -3,6 +3,8 @@
 #include <HorizonScene/MovementSystem.h>
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/EngineApi.h>
+#include <Engine/Engine.h>
+#include <Engine/Context.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/MovementComponent.h>
 #include <HorizonScene/Components/CharacterControllerComponent.h>
@@ -95,6 +97,101 @@ TEST_CASE("MovementSystem: the vertical velocity is left to the physics")
 	// After a third of a second of falling, roughly -3 m/s. The number that
 	// matters is that it ACCELERATED — a clobbered Y would sit near -0.16.
 	CHECK(lastFall < -1.0f);
+}
+
+TEST_CASE("MovementSystem: a respawn that resets the velocity does not get the fall back")
+{
+	// The system reads the vertical speed back from the component, so a reset
+	// that only reached Jolt was undone by the next tick.
+	HorizonWorld world;
+	const Entity e = makeMover(world);
+	world.registry().get<TransformComponent>(e).position = { 0.0f, 100.0f, 0.0f };
+	PhysicsWorld phys;
+	phys.initialize(world);
+	const auto id   = static_cast<uint32_t>(e);
+	const auto tick = [&] {
+		MovementSystem::update(world, &phys, PhysicsWorld::kFixedDt);
+		phys.step(world, PhysicsWorld::kFixedDt);
+	};
+	const auto fall = [&] { return world.registry().get<CharacterControllerComponent>(e).velocity.y; };
+
+	for (int i = 0; i < 60; ++i) tick();
+	REQUIRE(fall() < -8.0f);
+	REQUIRE(phys.setPosition(id, { 0.0f, 100.0f, 0.0f }, /*resetVelocity=*/true));
+	tick();
+	CHECK(fall() > -0.5f);
+
+	for (int i = 0; i < 60; ++i) tick();
+	REQUIRE(phys.setTransform(id, { 0.0f, 100.0f, 0.0f }, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), true));
+	tick();
+	CHECK(fall() > -0.5f);
+}
+
+TEST_CASE("Engine::Gameplay::Movement: the ground under a character, and a deck that carries it through the MovementSystem")
+{
+	HorizonWorld world;
+	const Entity deck = world.createEntity("Deck");
+	TransformComponent t; t.position = { 0.0f, -0.5f, 0.0f };
+	world.addComponent(deck, t);
+	RigidBodyComponent rb; rb.type = RigidBodyType::Kinematic; rb.collisionLayer = 4;
+	world.addComponent(deck, rb);
+	ColliderComponent col; col.halfExtents = { 10.0f, 0.5f, 10.0f }; col.surface = "Wood";
+	world.addComponent(deck, col);
+	const Entity e = makeMover(world);
+
+	PhysicsWorld phys;
+	phys.initialize(world);
+	HE::impl::Ctx c{ &world, &phys, nullptr };
+	const Engine::Entity figure(static_cast<uint32_t>(e));
+	const auto sail = [&](int steps) {
+		for (int i = 0; i < steps; ++i)
+		{
+			MovementSystem::update(world, &phys, PhysicsWorld::kFixedDt);
+			phys.step(world, PhysicsWorld::kFixedDt);
+		}
+	};
+	const auto apart = [&] {
+		auto& reg = world.registry();
+		return reg.get<TransformComponent>(e).position.x - reg.get<TransformComponent>(deck).position.x;
+	};
+
+	{
+		Engine::detail::CallerScope scope(c);
+		CHECK_FALSE(Engine::Gameplay::Movement::ground(figure).hit);   // still falling
+		sail(60);
+		const Engine::Physics::Query::RaycastHit g = figure.movement().ground();
+		REQUIRE(g.hit);
+		CHECK(g.entity.id() == static_cast<uint32_t>(deck));
+		CHECK(g.normal.y == doctest::Approx(1.0f));
+		CHECK(g.point.y == doctest::Approx(0.0f).epsilon(0.01));
+		CHECK(g.layer == 4);
+		CHECK(g.surface == "Wood");
+
+		// The same three fields on a query, through every layer in between.
+		const auto cast = Engine::Physics::Query::sphereCast({ 3.0f, 0.3f, 0.0f }, { 0.0f, -1.0f, 0.0f }, 0.5f, 5.0f);
+		REQUIRE(cast.hit);
+		CHECK(cast.depth == doctest::Approx(0.2f).epsilon(0.05));
+		CHECK(cast.contact.y == doctest::Approx(0.0f).epsilon(0.01));
+		CHECK(cast.surface == "Wood");
+
+		phys.setVelocity(static_cast<uint32_t>(deck), { 4.0f, 0.0f, 0.0f });
+		sail(1);
+		const float offset = apart();
+		sail(30);
+		CHECK(apart() == doctest::Approx(offset).epsilon(0.01));
+		CHECK(Engine::Gameplay::Movement::groundVelocity(figure).x == doctest::Approx(4.0f));
+		CHECK(Engine::Gameplay::Movement::speed(figure) == doctest::Approx(0.0f));   // standing is not running
+		REQUIRE(Engine::Gameplay::Locomotion::jump(figure));
+		sail(30);
+		CHECK_FALSE(Engine::Gameplay::Movement::isGrounded(figure));
+		CHECK_FALSE(figure.movement().ground().hit);
+		CHECK(figure.movement().groundVelocity().x == doctest::Approx(4.0f));
+		CHECK(apart() == doctest::Approx(offset).epsilon(0.01));
+	}
+
+	// Without a caller there is no world and no physics: neutral answers.
+	CHECK_FALSE(Engine::Gameplay::Movement::ground(figure).hit);
+	CHECK(Engine::Gameplay::Movement::groundVelocity(figure) == Engine::Vec3(0.0f));
 }
 
 TEST_CASE("EngineApi movement.*: derived from the controller, not stored twice")

@@ -1,5 +1,6 @@
 #pragma once
 #include <ParticleGraph/ParticleGraph.h>
+#include <entt/entt.hpp>
 #include <glm/glm.hpp>
 #include <random>
 #include <vector>
@@ -7,6 +8,7 @@ class HorizonWorld;
 class ContentManager;
 class PhysicsWorld;
 struct ParticleSystemComponent;
+struct ParticleEmitterModifiers;
 struct Particle;
 
 namespace ParticleSystem {
@@ -35,6 +37,17 @@ namespace ParticleSystem {
     // ParticleGraphAsset this component references (e.g. from the Particle Graph
     // Editor's live preview, or after any runtime particleAssetId re-point).
     void markConfigDirty(ParticleSystemComponent& ps);
+
+    // Change the component's modifiers, effective at once and without evaluating the
+    // graph again: cheap enough for a throttle that moves every frame.
+    void setModifiers(ParticleSystemComponent& ps, const ParticleEmitterModifiers& modifiers);
+
+    // The config this emitter's next particles are born with: resolvedConfig, its
+    // velocity and spawn area turned into the world when the component follows its
+    // entity's rotation. For update() and a burst alike; stepPool and burst below
+    // know no entity.
+    HE::ParticleEmitterConfig emissionConfig(HorizonWorld& world, entt::entity e,
+                                             const ParticleSystemComponent& ps);
 
     // The mutable half of one emitter, gathered so stepPool keeps a readable
     // signature as the state grows (it grew three members for one-shots alone).

@@ -351,7 +351,7 @@ void destroyObject(Ctx& c, uint32_t objectRef)
 float       distance(Ctx& c, Entity a, Entity b)
 {
     if (!c.world) return -1.0f;
-    return glm::length(ScriptApi::getPosition(*c.world, a) - ScriptApi::getPosition(*c.world, b));
+    return glm::length(transform::getWorldPosition(c, a) - transform::getWorldPosition(c, b));
 }
 Entity findByName(Ctx& c, const std::string& name)
 {
@@ -650,6 +650,8 @@ void applyStateJson(Ctx& c, Entity e, const SaveStateComponent& ss, const nlohma
                 // being byte-identical).
                 if (c.physics && c.physics->hasPhysics(static_cast<uint32_t>(e)))
                     teleportToLocalPose(c, e, *tc, /*withRotation=*/true, /*resetVelocity=*/true);
+                else if (c.physics)
+                    c.physics->moveChildBodies(static_cast<uint32_t>(e));   // see transform::setPosition
             }
         }
         if (auto v = j.find("visible"); v != j.end() && v->is_boolean() && ss.saveVisibility)
@@ -740,6 +742,10 @@ void setPosition(Ctx& c, Entity e, const glm::vec3& p)
     auto*      tc  = reg.valid(ent) ? reg.try_get<TransformComponent>(ent) : nullptr;
     if (tc && c.physics && c.physics->hasPhysics(static_cast<uint32_t>(e)))
         teleportToLocalPose(c, e, *tc, /*withRotation=*/false, /*resetVelocity=*/false);
+    // Nothing of its own to move, but the colliders of its parts stay where they were
+    // built unless they are told. The teleport above does this itself.
+    else if (tc && c.physics)
+        c.physics->moveChildBodies(static_cast<uint32_t>(e));
 }
 
 void setRotation(Ctx& c, Entity e, const glm::vec3& r)
@@ -764,6 +770,8 @@ void setRotation(Ctx& c, Entity e, const glm::vec3& r)
     auto*      tc  = reg.valid(ent) ? reg.try_get<TransformComponent>(ent) : nullptr;
     if (tc && c.physics && c.physics->hasPhysics(static_cast<uint32_t>(e)))
         teleportToLocalPose(c, e, *tc, /*withRotation=*/true, /*resetVelocity=*/false);
+    else if (tc && c.physics)
+        c.physics->moveChildBodies(static_cast<uint32_t>(e));   // as in setPosition
 }
 
 glm::vec3 getWorldPosition(Ctx& c, Entity e)
@@ -790,6 +798,9 @@ void setWorldPosition(Ctx& c, Entity e, const glm::vec3& p)
     ScriptApi::setPosition(*c.world, e, HE::localPositionForWorld(*c.world, ent, p));
     if (c.physics && c.physics->hasPhysics(static_cast<uint32_t>(e)))
         c.physics->setPosition(static_cast<uint32_t>(e), p);
+    // As in setPosition. The root (an empty Entity) has no transform: nothing moved.
+    else if (auto& reg = c.world->registry(); c.physics && reg.valid(ent) && reg.all_of<TransformComponent>(ent))
+        c.physics->moveChildBodies(static_cast<uint32_t>(e));
 }
 } // namespace transform
 
@@ -798,7 +809,8 @@ namespace physics {
 // The single place that knows how a PhysicsWorld hit becomes an api hit.
 static RaycastHit toApiHit(const PhysicsWorld::RaycastHit& r)
 {
-    return { r.hit, r.entityId, r.point, r.normal, r.distance, static_cast<int>(r.layer) };
+    return { r.hit, r.entityId, r.point, r.normal, r.distance, static_cast<int>(r.layer),
+             r.contact, r.depth, r.surface };
 }
 RaycastHit raycast(Ctx& c, const glm::vec3& o, const glm::vec3& d, float maxDist)
 {
@@ -1266,7 +1278,7 @@ int burst(Ctx& c, Entity e, int count)
     const glm::vec3 at = c.world ? glm::vec3(HE::worldMatrixOf(*c.world, (entt::entity)e)[3])
                                  : glm::vec3(0.0f);
     ParticleSystem::burst({ ps->particles, ps->emitAccumulator, ps->emitted, ps->rng, ps->stopping },
-                          ps->resolvedConfig, at, count);
+                          ParticleSystem::emissionConfig(*c.world, (entt::entity)e, *ps), at, count);
     // A burst on a stopped emitter is a firing, so it un-stops it — otherwise the
     // particles would appear and the pool would be declared finished around them.
     ps->playing  = true;
@@ -2939,6 +2951,7 @@ const AudioAsset* audioAsset(Ctx& c, const std::string& path)
 bool g_playbackHeld = false;   // main thread only, like every script call
 } // namespace
 void setPlaybackHeld(bool held) { g_playbackHeld = held; }
+bool playbackHeld() { return g_playbackHeld; }
 int play(Ctx& c, const std::string& path, float volume, float pitch, bool loop)
 {
     if (g_playbackHeld) return 0;
@@ -7369,8 +7382,25 @@ const std::vector<ApiFn>& registry()
                         for (const std::string& t : En::tags(ent(a, 0))) arr.items.push_back(Value::ofString(t));
                         return VV{ std::move(arr) }; });
             }
+            // The hierarchy. An empty parent is the top level, never Self; keepWorld
+            // unwired or left off = true (kDefs).
+            row("World.Entity.parent", "Entity", false, { entityIn }, { handleP("parent", "Entity") },
+                [ent, entV](Ctx&, const VV& a){ return VV{ entV(En::parent(ent(a, 0))) }; });
+            row("World.Entity.setParent", "Entity", true,
+                { entityIn, handleP("parent", "Entity"), {"keepWorld", P::Bool} }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(En::setParent(ent(a, 0), ent(a, 1), a.size() > 2 ? aB(a, 2) : true)) }; });
+            {
+                ApiParam childrenOut = handleP("children", "Entity");
+                childrenOut.isArray = true;
+                row("World.Entity.children", "Entity", false, { entityIn }, { childrenOut },
+                    [ent, entV](Ctx&, const VV& a){
+                        Value arr = Value::ofArray(P::Int);
+                        for (const ::Engine::Entity& e : En::children(ent(a, 0))) arr.items.push_back(entV(e));
+                        return VV{ std::move(arr) }; });
+            }
 
-            // Transform: LOCAL except worldPosition; the directions are world space.
+            // Transform: LOCAL except the world… rows; the directions are world space.
             auto getV3 = [&](const char* id, const char* out, ::Engine::Vec3 (*fn)(::Engine::Entity)) {
                 row(id, "Transform", false, { entityIn }, {{out, P::Vec3}},
                     [ent, fn](Ctx&, const VV& a){ return VV{ v3(fn(ent(a, 0))) }; });
@@ -7387,6 +7417,9 @@ const std::vector<ApiFn>& registry()
             setV3("World.Transform.setScale", "scale", &Tr::setScale);
             getV3("World.Transform.worldPosition", "position", &Tr::worldPosition);
             setV3("World.Transform.setWorldPosition", "position", &Tr::setWorldPosition);
+            getV3("World.Transform.worldRotation", "rotation", &Tr::worldRotation);
+            setV3("World.Transform.setWorldRotation", "rotation", &Tr::setWorldRotation);
+            setV3("World.Transform.lookAt", "target", &Tr::lookAt);
             row("World.Transform.distance", "Transform", false, { handleP("a", "Entity"), handleP("b", "Entity") },
                 {{"distance", P::Float}},
                 [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Tr::distance(ent(a, 0), ent(a, 1))) }; });
@@ -7612,12 +7645,15 @@ const std::vector<ApiFn>& registry()
             ApiParam exclIn = handleP("excluded", "Entity");
             exclIn.isArray = true;
             const ApiParam maskIn{ "layerMask", P::Int };
-            // The hit's six pins are named like Qu::RaycastHit's members.
+            // The hit's pins are named like Qu::RaycastHit's members. New ones go last: a
+            // saved node wires its results by index.
             const std::vector<ApiParam> hitOut = { {"hit", P::Bool}, handleP("entity", "Entity"), {"point", P::Vec3},
-                                                   {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int} };
+                                                   {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int},
+                                                   {"contact", P::Vec3}, {"depth", P::Float}, {"surface", P::String} };
             auto hitV = [](const Qu::RaycastHit& h) {
                 return VV{ Value::ofBool(h.hit), Value::ofInt(static_cast<int>(h.entity.id())), v3(h.point), v3(h.normal),
-                           Value::ofFloat(h.distance), Value::ofInt(h.layer) };
+                           Value::ofFloat(h.distance), Value::ofInt(h.layer),
+                           v3(h.contact), Value::ofFloat(h.depth), Value::ofString(h.surface) };
             };
             ApiParam entitiesOut = handleP("entities", "Entity");
             entitiesOut.isArray = true;
@@ -7656,17 +7692,18 @@ const std::vector<ApiFn>& registry()
                 { entitiesOut },
                 [=](Ctx&, const VV& a){ return entsV(Qu::overlapCapsule(aV3(a, 0), aF(a, 1), aF(a, 2), aV3(a, 3),
                                                                          mask(a, 4), excl(a, 5))); });
-            // Five PARALLEL lists (a graph value is a list of ONE type): index i of
+            // Six PARALLEL lists (a graph value is a list of ONE type): index i of
             // each names the same hit. A Thunk row: C++ answers one list of RaycastHit.
+            // No contacts and depths: a ray's are its points and 0.
             ApiParam pointsOut{ "points", P::Vec3 }, normalsOut{ "normals", P::Vec3 };
-            ApiParam distancesOut{ "distances", P::Float }, layersOut{ "layers", P::Int };
-            pointsOut.isArray = normalsOut.isArray = distancesOut.isArray = layersOut.isArray = true;
+            ApiParam distancesOut{ "distances", P::Float }, layersOut{ "layers", P::Int }, surfacesOut{ "surfaces", P::String };
+            pointsOut.isArray = normalsOut.isArray = distancesOut.isArray = layersOut.isArray = surfacesOut.isArray = true;
             row("Physics.Query.raycastAll", "Query", false,
                 {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}, maskIn, exclIn},
-                { entitiesOut, pointsOut, normalsOut, distancesOut, layersOut },
+                { entitiesOut, pointsOut, normalsOut, distancesOut, layersOut, surfacesOut },
                 [=](Ctx&, const VV& a){
                     Value es = Value::ofArray(P::Int), ps = Value::ofArray(P::Vec3), ns = Value::ofArray(P::Vec3);
-                    Value ds = Value::ofArray(P::Float), ls = Value::ofArray(P::Int);
+                    Value ds = Value::ofArray(P::Float), ls = Value::ofArray(P::Int), ss = Value::ofArray(P::String);
                     for (const Qu::RaycastHit& h : Qu::raycastAll(aV3(a, 0), aV3(a, 1), aF(a, 2), mask(a, 3), excl(a, 4)))
                     {
                         es.items.push_back(Value::ofInt(static_cast<int>(h.entity.id())));
@@ -7674,8 +7711,9 @@ const std::vector<ApiFn>& registry()
                         ns.items.push_back(v3(h.normal));
                         ds.items.push_back(Value::ofFloat(h.distance));
                         ls.items.push_back(Value::ofInt(h.layer));
+                        ss.items.push_back(Value::ofString(h.surface));
                     }
-                    return VV{ std::move(es), std::move(ps), std::move(ns), std::move(ds), std::move(ls) }; });
+                    return VV{ std::move(es), std::move(ps), std::move(ns), std::move(ds), std::move(ls), std::move(ss) }; });
 
             // Body: setters answer false without a body. Velocities are world axes,
             // the angular one radians per second; the AtPosition point is WORLD.
@@ -7813,6 +7851,16 @@ const std::vector<ApiFn>& registry()
                 [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Mo::isGrounded(ent(a, 0))) }; });
             row("Gameplay.Movement.velocity", "Movement", false, { entityIn }, {{"velocity", P::Vec3}},
                 [ent](Ctx&, const VV& a){ return VV{ v3(Mo::velocity(ent(a, 0))) }; });
+            // A Physics.Query hit without contact and depth: the ground's are the point and 0.
+            row("Gameplay.Movement.ground", "Movement", false, { entityIn },
+                { {"hit", P::Bool}, handleP("entity", "Entity"), {"point", P::Vec3}, {"normal", P::Vec3},
+                  {"distance", P::Float}, {"layer", P::Int}, {"surface", P::String} },
+                [ent](Ctx&, const VV& a){
+                    const ::Engine::Physics::Query::RaycastHit g = Mo::ground(ent(a, 0));
+                    return VV{ Value::ofBool(g.hit), Value::ofInt(static_cast<int>(g.entity.id())), v3(g.point), v3(g.normal),
+                               Value::ofFloat(g.distance), Value::ofInt(g.layer), Value::ofString(g.surface) }; });
+            row("Gameplay.Movement.groundVelocity", "Movement", false, { entityIn }, {{"velocity", P::Vec3}},
+                [ent](Ctx&, const VV& a){ return VV{ v3(Mo::groundVelocity(ent(a, 0))) }; });
             moF("Gameplay.Movement.forwardAmount", "amount", &Mo::forwardAmount);
             moF("Gameplay.Movement.rightAmount", "amount", &Mo::rightAmount);
 
@@ -7942,6 +7990,18 @@ const std::vector<ApiFn>& registry()
             t.push_back({ "Rendering.Camera.armLength", "Camera", false, {}, {{"length", P::Float}},
                 "Engine::Rendering::Camera::armLength",
                 [](Ctx&, const VV&){ return VV{ Value::ofFloat(Cam::armLength()) }; } });
+            t.push_back({ "Rendering.Camera.setArmOffset", "Camera", true, {{"offset", P::Vec3}}, {},
+                "Engine::Rendering::Camera::setArmOffset",
+                [](Ctx&, const VV& a){ Cam::setArmOffset(aV3(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.armOffset", "Camera", false, {}, {{"offset", P::Vec3}},
+                "Engine::Rendering::Camera::armOffset",
+                [](Ctx&, const VV&){ return VV{ v3(Cam::armOffset()) }; } });
+            t.push_back({ "Rendering.Camera.setPivotOffset", "Camera", true, {{"offset", P::Vec3}}, {},
+                "Engine::Rendering::Camera::setPivotOffset",
+                [](Ctx&, const VV& a){ Cam::setPivotOffset(aV3(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.pivotOffset", "Camera", false, {}, {{"offset", P::Vec3}},
+                "Engine::Rendering::Camera::pivotOffset",
+                [](Ctx&, const VV&){ return VV{ v3(Cam::pivotOffset()) }; } });
             t.push_back({ "Rendering.Camera.setTargetYawMode", "Camera", true, { engineEnumP<Cam::CameraTargetYawMode>("mode") }, {},
                 "Engine::Rendering::Camera::setTargetYawMode",
                 [](Ctx&, const VV& a){ Cam::setTargetYawMode(aE<Cam::CameraTargetYawMode>(a, 0)); return VV{}; } });
@@ -7957,6 +8017,12 @@ const std::vector<ApiFn>& registry()
             t.push_back({ "Rendering.Camera.addYawPitch", "Camera", true, {{"deltaYaw", P::Float}, {"deltaPitch", P::Float}}, {},
                 "Engine::Rendering::Camera::addYawPitch",
                 [](Ctx&, const VV& a){ Cam::addYawPitch(aF(a, 0), aF(a, 1)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.setRigRoll", "Camera", true, {{"degrees", P::Float}}, {},
+                "Engine::Rendering::Camera::setRigRoll",
+                [](Ctx&, const VV& a){ Cam::setRigRoll(aF(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.rigRoll", "Camera", false, {}, {{"degrees", P::Float}},
+                "Engine::Rendering::Camera::rigRoll",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Cam::rigRoll()) }; } });
             t.push_back({ "Rendering.Camera.setLagEnabled", "Camera", true, {{"enabled", P::Bool}}, {},
                 "Engine::Rendering::Camera::setLagEnabled",
                 [](Ctx&, const VV& a){ Cam::setLagEnabled(aB(a, 0)); return VV{}; } });
@@ -7990,6 +8056,19 @@ const std::vector<ApiFn>& registry()
             t.push_back({ "Rendering.Camera.isBlending", "Camera", false, {}, {{"blending", P::Bool}},
                 "Engine::Rendering::Camera::isBlending",
                 [](Ctx&, const VV&){ return VV{ Value::ofBool(Cam::isBlending()) }; } });
+            // The result pins are named like the members of ScreenPoint and ScreenRay.
+            t.push_back({ "Rendering.Camera.worldToScreen", "Camera", false, {{"position", P::Vec3}},
+                {{"position", P::Vec2}, {"isInFront", P::Bool}, {"isOnScreen", P::Bool}},
+                "Engine::Rendering::Camera::worldToScreen",
+                [](Ctx&, const VV& a){
+                    const Cam::ScreenPoint s = Cam::worldToScreen(aV3(a, 0));
+                    return VV{ Value::ofVec2(s.position), Value::ofBool(s.isInFront), Value::ofBool(s.isOnScreen) }; } });
+            t.push_back({ "Rendering.Camera.screenToRay", "Camera", false, {{"position", P::Vec2}},
+                {{"origin", P::Vec3}, {"direction", P::Vec3}},
+                "Engine::Rendering::Camera::screenToRay",
+                [](Ctx&, const VV& a){
+                    const Cam::ScreenRay r = Cam::screenToRay(aV2(a, 0));
+                    return VV{ v3(r.origin), v3(r.direction) }; } });
             t.push_back({ "Rendering.Camera.CameraShake.stop", "Camera", true, { shakeIn }, {},
                 "Engine::Rendering::Camera::CameraShake::stop",
                 [](Ctx&, const VV& a){ Cam::CameraShake::stop(static_cast<uint32_t>(aI(a, 0))); return VV{}; } });
@@ -8022,6 +8101,20 @@ const std::vector<ApiFn>& registry()
             t.push_back({ "Rendering.Effects.ParticleEmitter.isPlaying", "Effects", false, { emitterIn }, {{"playing", P::Bool}},
                 "Engine::Rendering::Effects::ParticleEmitter::isPlaying",
                 [](Ctx&, const VV& a){ return VV{ Value::ofBool(Fx::ParticleEmitter::isPlaying(static_cast<uint32_t>(aI(a, 0)))) }; } });
+            // Factors: left off or unwired = 1 = as authored (kDefs), never an effect at 0.
+            auto setFxScale = [&](const char* id, const char* cpp, void (*fn)(::Engine::ParticleEmitter, float)) {
+                t.push_back({ id, "Effects", true, { emitterIn, {"scale", P::Float} }, {}, cpp,
+                    [fn](Ctx&, const VV& a){
+                        fn(static_cast<uint32_t>(aI(a, 0)), a.size() > 1 ? aF(a, 1) : 1.0f); return VV{}; } });
+            };
+            setFxScale("Rendering.Effects.ParticleEmitter.setRateScale",
+                       "Engine::Rendering::Effects::ParticleEmitter::setRateScale", &Fx::ParticleEmitter::setRateScale);
+            setFxScale("Rendering.Effects.ParticleEmitter.setSpeedScale",
+                       "Engine::Rendering::Effects::ParticleEmitter::setSpeedScale", &Fx::ParticleEmitter::setSpeedScale);
+            setFxScale("Rendering.Effects.ParticleEmitter.setSizeScale",
+                       "Engine::Rendering::Effects::ParticleEmitter::setSizeScale", &Fx::ParticleEmitter::setSizeScale);
+            setFxScale("Rendering.Effects.ParticleEmitter.setLifetimeScale",
+                       "Engine::Rendering::Effects::ParticleEmitter::setLifetimeScale", &Fx::ParticleEmitter::setLifetimeScale);
         }
 
         // Engine::Input: the devices of this frame, the project's actions per
@@ -8151,6 +8244,20 @@ const std::vector<ApiFn>& registry()
                 [played, fOr](Ctx&, const VV& a){
                     return played(Pb::playAt(aS(a, 0), aV3(a, 1), fOr(a, 2, 1.0f), fOr(a, 3, 1.0f), aB(a, 4),
                                              fOr(a, 5, 1.0f), fOr(a, 6, 20.0f))); });
+            {
+                ApiParam layersIn = assetP("layers", HE::AssetType::Audio), soundsOut = soundIn;
+                soundsOut.name   = "sounds";
+                layersIn.isArray = soundsOut.isArray = true;
+                row("Audio.Playback.playLayers", "Playback", true,
+                    { layersIn, {"volume", P::Float}, {"loop", P::Bool} }, { soundsOut },
+                    [fOr](Ctx&, const VV& a){
+                        std::vector<std::string> layers;
+                        if (!a.empty()) for (const Value& v : a[0].items) layers.push_back(v.s);
+                        Value arr = Value::ofArray(P::Int);
+                        for (const ::Engine::Sound s : Pb::playLayers(layers, fOr(a, 1, 1.0f), aB(a, 2)))
+                            arr.items.push_back(Value::ofInt(static_cast<int>(s.id())));
+                        return VV{ std::move(arr) }; });
+            }
             row("Audio.Playback.stopAll", "Playback", true, {}, {},
                 [](Ctx&, const VV&){ Pb::stopAll(); return VV{}; });
 
@@ -8166,10 +8273,14 @@ const std::vector<ApiFn>& registry()
                 row(id, "Sound", false, { soundIn }, {{out, P::Float}},
                     [snd, fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(snd(a))) }; });
             };
-            auto setF = [&](const char* id, const char* in, void (*fn)(::Engine::Sound, float)) {
+            auto setF = [&](const char* id, const char* in, void (*fn)(::Engine::Sound, float), float def = 0.0f) {
                 row(id, "Sound", true, { soundIn, {in, P::Float} }, {},
-                    [snd, fn](Ctx&, const VV& a){ fn(snd(a), aF(a, 1)); return VV{}; });
+                    [snd, fOr, fn, def](Ctx&, const VV& a){ fn(snd(a), fOr(a, 1, def)); return VV{}; });
             };
+            // The bus is its name, a String pin typed for the project-bus dropdown
+            // (as Settings.Audio's).
+            ApiParam busIn{ "bus", P::String };
+            busIn.typeName = kAudioBusTypeName;
             act("Audio.Playback.Sound.stop", &Sn::stop);
             act("Audio.Playback.Sound.pause", &Sn::pause);
             act("Audio.Playback.Sound.resume", &Sn::resume);
@@ -8177,6 +8288,12 @@ const std::vector<ApiFn>& registry()
             askB("Audio.Playback.Sound.isPaused", "paused", &Sn::isPaused);
             setF("Audio.Playback.Sound.setVolume", "volume", &Sn::setVolume);
             askF("Audio.Playback.Sound.volume", "volume", &Sn::volume);
+            row("Audio.Playback.Sound.fadeTo", "Sound", true, { soundIn, {"volume", P::Float}, {"seconds", P::Float} }, {},
+                [snd, fOr](Ctx&, const VV& a){ Sn::fadeTo(snd(a), fOr(a, 1, 1.0f), fOr(a, 2, 1.0f)); return VV{}; });
+            setF("Audio.Playback.Sound.fadeOut", "seconds", &Sn::fadeOut, 1.0f);
+            setF("Audio.Playback.Sound.setLowPass", "hz", &Sn::setLowPass, 800.0f);
+            row("Audio.Playback.Sound.setBus", "Sound", true, { soundIn, busIn }, {},
+                [snd](Ctx&, const VV& a){ Sn::setBus(snd(a), ::Engine::Audio::AudioBus(aS(a, 1), ::Engine::Audio::AudioBus::Unchecked{})); return VV{}; });
             setF("Audio.Playback.Sound.setPitch", "pitch", &Sn::setPitch);
             askF("Audio.Playback.Sound.pitch", "pitch", &Sn::pitch);
             row("Audio.Playback.Sound.setLooping", "Sound", true, { soundIn, {"loop", P::Bool} }, {},
@@ -8190,14 +8307,13 @@ const std::vector<ApiFn>& registry()
             askF("Audio.Playback.Sound.time", "seconds", &Sn::time);
             askF("Audio.Playback.Sound.length", "seconds", &Sn::length);
 
-            // The runtime layer; the bus is its name, a String pin typed for the
-            // project-bus dropdown (as Settings.Audio's).
-            ApiParam busIn{ "bus", P::String };
-            busIn.typeName = kAudioBusTypeName;
+            // The runtime layer.
             row("Audio.Mixer.setVolume", "Mixer", true, { busIn, {"volume", P::Float} }, {},
                 [](Ctx&, const VV& a){ Mx::setVolume(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}), aF(a, 1)); return VV{}; });
             row("Audio.Mixer.volume", "Mixer", false, { busIn }, {{"volume", P::Float}},
                 [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Mx::volume(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}))) }; });
+            row("Audio.Mixer.setLowPass", "Mixer", true, { busIn, {"hz", P::Float} }, {},
+                [fOr](Ctx&, const VV& a){ Mx::setLowPass(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}), fOr(a, 1, 800.0f)); return VV{}; });
             // The handle itself (Audio.md "Additions"): built from a name (an
             // unknown one warns and stays invalid), and its name and validity.
             namespace Au = ::Engine::Audio;
@@ -8279,6 +8395,8 @@ const std::vector<ApiFn>& registry()
                 [wg, wOut](Ctx&, const VV& a){ return wOut(W::child(wg(a, 0), aS(a, 1))); });
             row("UI.Widget.element", "Widget", false, { widgetIn, {"name", P::String} }, { elementIn },
                 [wg, eOut](Ctx&, const VV& a){ return eOut(W::element(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.focusedElement", "Widget", false, { widgetIn }, { elementIn },
+                [wg, eOut](Ctx&, const VV& a){ return eOut(W::focusedElement(wg(a, 0))); });
             // A HorizonCode object (an embedded component's Get Self) → the widget it is the logic of.
             row("UI.Widget.ofScript", "Widget", false, { objectP("script") }, { handleP("widget", "Widget", P::Ref) },
                 [wOut](Ctx&, const VV& a){ return wOut(W::ofScript(aObj(a, 0))); });
@@ -8348,6 +8466,25 @@ const std::vector<ApiFn>& registry()
                 [el](Ctx&, const VV& a){ El::setText(el(a, 0), aS(a, 1)); return VV{}; });
             row("UI.WidgetElement.setVisible", "WidgetElement", true, { elementIn, {"visible", P::Bool} }, {},
                 [el](Ctx&, const VV& a){ El::setVisible(el(a, 0), aB(a, 1)); return VV{}; });
+            row("UI.WidgetElement.isEnabled", "WidgetElement", false, { elementIn }, {{"enabled", P::Bool}},
+                [el, B](Ctx&, const VV& a){ return B(El::isEnabled(el(a, 0))); });
+            row("UI.WidgetElement.setEnabled", "WidgetElement", true, { elementIn, {"enabled", P::Bool} }, {},
+                [el](Ctx&, const VV& a){ El::setEnabled(el(a, 0), aB(a, 1)); return VV{}; });
+            row("UI.WidgetElement.opacity", "WidgetElement", false, { elementIn }, {{"opacity", P::Float}},
+                [el](Ctx&, const VV& a){ return VV{ Value::ofFloat(El::opacity(el(a, 0))) }; });
+            row("UI.WidgetElement.setOpacity", "WidgetElement", true, { elementIn, {"opacity", P::Float} }, {},
+                [el](Ctx&, const VV& a){ El::setOpacity(el(a, 0), aF(a, 1)); return VV{}; });
+            row("UI.WidgetElement.setImage", "WidgetElement", true, { elementIn, assetP("texture", HE::AssetType::Texture) },
+                {{"ok", P::Bool}},
+                [el, B](Ctx&, const VV& a){ return B(El::setImage(el(a, 0), aS(a, 1))); });
+            row("UI.WidgetElement.setMaterial", "WidgetElement", true, { elementIn, assetP("material", HE::AssetType::Material) },
+                {{"ok", P::Bool}},
+                [el, B](Ctx&, const VV& a){ return B(El::setMaterial(el(a, 0), aS(a, 1))); });
+            row("UI.WidgetElement.setFont", "WidgetElement", true, { elementIn, assetP("font", HE::AssetType::Font) },
+                {{"ok", P::Bool}},
+                [el, B](Ctx&, const VV& a){ return B(El::setFont(el(a, 0), aS(a, 1))); });
+            row("UI.WidgetElement.focus", "WidgetElement", true, { elementIn }, {{"ok", P::Bool}},
+                [el, B](Ctx&, const VV& a){ return B(El::focus(el(a, 0))); });
             row("UI.WidgetElement.setItems", "WidgetElement", true,
                 { elementIn, {"items", P::String, /*isArray=*/true} }, {},
                 [el](Ctx&, const VV& a){
@@ -8416,6 +8553,14 @@ const std::vector<ApiFn>& registry()
             row("UI.Hud.setMaterialParam", "Hud", true, { entityIn, {"name", P::String}, {"value", P::Color} },
                 {{"ok", P::Bool}},
                 [ent, B](Ctx&, const VV& a){ return B(Hd::setMaterialParam(ent(a), aS(a, 1), aV4(a, 2))); });
+            row("UI.Hud.setImage", "Hud", true, { entityIn, assetP("texture", HE::AssetType::Texture) }, {{"ok", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Hd::setImage(ent(a), aS(a, 1))); });
+            row("UI.Hud.rotation", "Hud", false, { entityIn }, {{"degrees", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Hd::rotation(ent(a))) }; });
+            row("UI.Hud.setRotation", "Hud", true, { entityIn, {"degrees", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setRotation(ent(a), aF(a, 1)); return VV{}; });
+            row("UI.Hud.textSize", "Hud", false, { entityIn }, {{"size", P::Vec2}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofVec2(Hd::textSize(ent(a))) }; });
 
             // Theme: one place decides what the whole application looks like, and
             // the reader's text size beside it (one switch for the whole application).
@@ -9190,6 +9335,13 @@ const std::vector<ApiFn>& registry()
             { "Rendering.Camera.rigTarget", "Get Camera Target" },
             { "Rendering.Camera.setArmLength", "Set Camera Distance" },
             { "Rendering.Camera.armLength", "Get Camera Distance" },
+            { "Rendering.Camera.setArmOffset", "Set Camera Shoulder Offset" },
+            { "Rendering.Camera.armOffset", "Get Camera Shoulder Offset" },
+            { "Rendering.Camera.setPivotOffset", "Set Camera Pivot Offset" },
+            { "Rendering.Camera.pivotOffset", "Get Camera Pivot Offset" },
+            { "Rendering.Camera.setRigRoll", "Set Camera Roll" }, { "Rendering.Camera.rigRoll", "Get Camera Roll" },
+            { "Rendering.Camera.worldToScreen", "World To Screen" },
+            { "Rendering.Camera.screenToRay", "Screen To Ray" },
             { "Rendering.Camera.setTargetYawMode", "Set Target Rotation Mode" },
             { "Rendering.Camera.targetYawMode", "Get Target Rotation Mode" },
             { "Rendering.Camera.rigYaw", "Get Camera Yaw" },
@@ -9214,6 +9366,10 @@ const std::vector<ApiFn>& registry()
             { "Rendering.Effects.ParticleEmitter.stop", "Stop Effect" },
             { "Rendering.Effects.ParticleEmitter.burst", "Burst Particles" },
             { "Rendering.Effects.ParticleEmitter.isPlaying", "Is Effect Playing" },
+            { "Rendering.Effects.ParticleEmitter.setRateScale", "Set Effect Rate Scale" },
+            { "Rendering.Effects.ParticleEmitter.setSpeedScale", "Set Effect Speed Scale" },
+            { "Rendering.Effects.ParticleEmitter.setSizeScale", "Set Effect Size Scale" },
+            { "Rendering.Effects.ParticleEmitter.setLifetimeScale", "Set Effect Lifetime Scale" },
             { "Core.Log.info", "Log" }, { "Core.Log.warning", "Log Warning" }, { "Core.Log.error", "Log Error" },
             { "Core.String.byteLength", "String Byte Length" },
             { "Core.DateTime.utcFormat", "Format Time UTC" }, { "Core.DateTime.utcYear", "Year UTC" },
@@ -9238,6 +9394,11 @@ const std::vector<ApiFn>& registry()
             { "World.Transform.position", "Get Position" }, { "World.Transform.setPosition", "Set Position" },
             { "World.Transform.worldPosition", "Get World Position" },
             { "World.Transform.setWorldPosition", "Set World Position" },
+            { "World.Transform.worldRotation", "Get World Rotation" },
+            { "World.Transform.setWorldRotation", "Set World Rotation" },
+            { "World.Transform.lookAt", "Look At" },
+            { "World.Entity.parent", "Get Parent" }, { "World.Entity.setParent", "Set Parent" },
+            { "World.Entity.children", "Get Children" },
             { "World.Transform.rotation", "Get Rotation" }, { "World.Transform.setRotation", "Set Rotation" },
             { "World.Transform.scale", "Get Scale" },       { "World.Transform.setScale", "Set Scale" },
             { "World.Level.loadAdditive", "Load Level Additive" },
@@ -9309,6 +9470,7 @@ const std::vector<ApiFn>& registry()
             { "Animation.Sequence.isPlaying", "Is Sequence Playing" }, { "Animation.Sequence.bindSlot", "Bind Sequence Slot" },
             { "Gameplay.Movement.speed", "Get Speed" }, { "Gameplay.Movement.verticalSpeed", "Get Vertical Speed" },
             { "Gameplay.Movement.isGrounded", "Is Grounded" }, { "Gameplay.Movement.velocity", "Get Velocity" },
+            { "Gameplay.Movement.ground", "Get Ground" }, { "Gameplay.Movement.groundVelocity", "Get Ground Velocity" },
             { "Gameplay.Movement.forwardAmount", "Get Forward Amount" },
             { "Gameplay.Movement.rightAmount", "Get Right Amount" },
             { "Gameplay.Locomotion.move", "Move" }, { "Gameplay.Locomotion.look", "Look" },
@@ -9359,7 +9521,9 @@ const std::vector<ApiFn>& registry()
             { "UI.Hud.isVisible", "Get UI Visible" }, { "UI.Hud.setVisible", "Set UI Visible" },
             { "UI.Hud.position", "Get UI Position" }, { "UI.Hud.setPosition", "Set UI Position" },
             { "UI.Hud.size", "Get UI Size" },        { "UI.Hud.setSize", "Set UI Size" },
-            { "UI.Hud.setMaterialParam", "Set UI Material Param" },
+            { "UI.Hud.setMaterialParam", "Set UI Material Param" }, { "UI.Hud.setImage", "Set UI Image" },
+            { "UI.Hud.rotation", "Get UI Rotation" }, { "UI.Hud.setRotation", "Set UI Rotation" },
+            { "UI.Hud.textSize", "Get UI Text Size" },
             { "UI.Theme.set", "Set Theme" }, { "UI.Theme.setPreference", "Set Theme Mode" },
             { "UI.Theme.mode", "Get Theme Mode" }, { "UI.Theme.preference", "Get Theme Preference" },
             { "UI.Theme.setFontScale", "Set Text Size" }, { "UI.Theme.fontScale", "Get Text Size" },
@@ -9382,6 +9546,7 @@ const std::vector<ApiFn>& registry()
             { "UI.Widget.clearChildren", "Clear Widget Children" },
             { "UI.Widget.child", "Get Child Widget" },
             { "UI.Widget.element", "Get Widget Element" },
+            { "UI.Widget.focusedElement", "Get Focused Element" },
             { "UI.Widget.ofScript", "Get Widget Of Script" },
             { "UI.Widget.setListCount", "Set List Count" },
             { "UI.Widget.listCount", "Get List Count" },
@@ -9405,6 +9570,14 @@ const std::vector<ApiFn>& registry()
             { "UI.WidgetElement.text", "Get Element Text" },
             { "UI.WidgetElement.setText", "Set Element Text" },
             { "UI.WidgetElement.setVisible", "Set Element Visible" },
+            { "UI.WidgetElement.isEnabled", "Is Element Enabled" },
+            { "UI.WidgetElement.setEnabled", "Set Element Enabled" },
+            { "UI.WidgetElement.opacity", "Get Element Opacity" },
+            { "UI.WidgetElement.setOpacity", "Set Element Opacity" },
+            { "UI.WidgetElement.setImage", "Set Element Image" },
+            { "UI.WidgetElement.setMaterial", "Set Element Material" },
+            { "UI.WidgetElement.setFont", "Set Element Font" },
+            { "UI.WidgetElement.focus", "Focus Element" },
             { "UI.WidgetElement.setItems", "Set Element Items" },
             { "UI.WidgetElement.selectedIndex", "Get Selected Index" },
             { "UI.WidgetElement.selectedText", "Get Selected Text" },
@@ -9601,6 +9774,11 @@ const std::vector<ApiFn>& registry()
             { "Core.String.toNumber", "To Number" },
             { "Audio.Playback.play", "Play Sound" },  { "Audio.Playback.playAt", "Play Sound At" },
             { "Audio.Playback.stopAll", "Stop All Sounds" },
+            { "Audio.Playback.playLayers", "Play Sound Layers" },
+            { "Audio.Playback.Sound.fadeTo", "Fade Sound" }, { "Audio.Playback.Sound.fadeOut", "Fade Out Sound" },
+            { "Audio.Playback.Sound.setLowPass", "Set Sound Low Pass" },
+            { "Audio.Playback.Sound.setBus", "Set Sound Bus" },
+            { "Audio.Mixer.setLowPass", "Set Bus Low Pass (Runtime)" },
             { "Audio.Playback.Sound.stop", "Stop Sound" },
             { "Audio.Playback.Sound.pause", "Pause Sound" }, { "Audio.Playback.Sound.resume", "Resume Sound" },
             { "Audio.Playback.Sound.isPlaying", "Is Sound Playing" },
@@ -9752,6 +9930,10 @@ const std::vector<ApiFn>& registry()
                 { "Audio.Playback.playAt", "minDistance", 1.0f }, { "Audio.Playback.playAt", "maxDistance", 20.0f },
                 { "Audio.Playback.Sound.setVolume", "volume", 1.0f },
                 { "Audio.Playback.Sound.setPitch",  "pitch",  1.0f },
+                { "Audio.Playback.playLayers", "volume", 1.0f },
+                { "Audio.Playback.Sound.fadeTo",  "volume",  1.0f }, { "Audio.Playback.Sound.fadeTo", "seconds", 1.0f },
+                { "Audio.Playback.Sound.fadeOut", "seconds", 1.0f },   // 0 is a hard stop
+                { "Audio.Playback.Sound.setLowPass", "hz", 800.0f }, { "Audio.Mixer.setLowPass", "hz", 800.0f },
                 { "Audio.Mixer.setVolume", "volume", 1.0f },
                 { "Settings.Audio.setVolume",                   "volume", 1.0f },
                 { "Settings.Graphics.setRenderScale",           "scale",  1.0f },
@@ -9767,6 +9949,11 @@ const std::vector<ApiFn>& registry()
                 { "Physics.Query.overlapBox",     "layerMask", 65535.0f },
                 { "Physics.Query.overlapCapsule", "layerMask", 65535.0f },
                 { "Physics.Query.raycastAll",     "layerMask", 65535.0f },
+                { "World.Entity.setParent", "keepWorld", 1.0f },   // a Bool: ticked
+                { "Rendering.Effects.ParticleEmitter.setRateScale",     "scale", 1.0f },
+                { "Rendering.Effects.ParticleEmitter.setSpeedScale",    "scale", 1.0f },
+                { "Rendering.Effects.ParticleEmitter.setSizeScale",     "scale", 1.0f },
+                { "Rendering.Effects.ParticleEmitter.setLifetimeScale", "scale", 1.0f },
             };
             for (auto& fn : t)
                 for (const Def& d : kDefs)

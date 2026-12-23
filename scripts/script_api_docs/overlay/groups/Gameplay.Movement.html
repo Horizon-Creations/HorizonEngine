@@ -22,4 +22,14 @@
               <code>isGrounded</code> is the engine's one ground answer, the same one
               <code>Locomotion.jump</code> checks.
             </li>
+            <li>
+              <strong>Moving ground.</strong> The speeds and <code>velocity</code> are
+              relative to the ground the character stands on: standing on a sailing
+              ship reads 0. <code>groundVelocity</code> is what the ship adds, and
+              <code>velocity</code> plus <code>groundVelocity</code> the speed in the
+              world. A platform carries a character when it has a velocity
+              (<code>Physics.Body.setVelocity</code>), not when its position is set
+              every frame. A dynamic body carries only characters that are not
+              heavier than it.
+            </li>
           </ul>

@@ -1,6 +1,7 @@
 #pragma once
 #include <Types/Enums.h>
 #include <Math/Math.h>
+#include <string>
 
 using ColliderShape = HE::ColliderShape;
 
@@ -29,4 +30,8 @@ struct ColliderComponent {
     float         radius      = 0.5f;                  // Sphere / Capsule radius
     float         height      = 2.0f;                  // Capsule total height (incl. hemispheres)
     bool          isTrigger   = false;                  // sensor — no collision response
+    // What the surface is made of ("Metal", "Grass"): free text the game gives a
+    // meaning to (footsteps, sparks, dust). Every physics query and the ground
+    // under a character report it; read live, so changing it rebuilds nothing.
+    std::string   surface;
 };

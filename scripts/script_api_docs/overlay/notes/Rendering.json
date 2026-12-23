@@ -32,6 +32,15 @@
   "Rendering.Camera.blendTo": {
     "note": "The new camera is Main at once."
   },
+  "Rendering.Camera.worldToScreen": {
+    "note": "Three results in Lua (<code>local at, inFront, onScreen = …</code>), a tuple of three in Python. Multiply by the window's size for pixels."
+  },
+  "Rendering.Camera.screenToRay": {
+    "note": "Two results in Lua (<code>local origin, direction = …</code>), a tuple of two in Python."
+  },
+  "Rendering.Effects.ParticleEmitter.setRateScale": {
+    "note": "A negative factor counts as 0. It stays until set again and is not saved. A one-shot paused with 0 goes on when the rate comes back."
+  },
   "Rendering.Material.setParam": {
     "note": "Every entity with the same material changes too (see the <a href=\"#Rendering-Material\">submodule notes</a>)."
   },

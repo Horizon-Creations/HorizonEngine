@@ -100,8 +100,9 @@ struct HE_API UIWidgetTree
     UICanvasScaleMode scaleMode = UICanvasScaleMode::Stretch;
     int   nextId = 1;
     // The element the keyboard or the pad starts on (0 = none): focused when
-    // the widget is shown with nothing in it focused, and where the first
-    // arrow press lands. A menu opened with a gamepad needs one, or the first
+    // the widget is shown with nothing in it focused (shown again, the widget
+    // takes the keyboard back where it was), and where the first arrow press
+    // lands. A menu opened with a gamepad needs one, or the first
     // press only decides where the player IS.
     int   startFocus = 0;
     // RUNTIME, never saved: this instance is drawn on a plate in the world

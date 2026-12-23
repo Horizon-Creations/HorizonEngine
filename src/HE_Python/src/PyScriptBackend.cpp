@@ -1062,19 +1062,23 @@ void bootstrapEngineApi()
 	       "    def isValid(self): return _Engine._engineCall('Audio.AudioBus.isValid', self)\n"
 	       "    def setVolume(self, v): return _Engine._engineCall('Audio.Mixer.setVolume', self, v)\n"
 	       "    def volume(self): return _Engine._engineCall('Audio.Mixer.volume', self)\n"
+	       "    def setLowPass(self, hz): return _Engine._engineCall('Audio.Mixer.setLowPass', self, hz)\n"
 	       "AudioBus.AudioBus = staticmethod(lambda name: AudioBus(name))\n"
 	       "_he_path('Audio').AudioBus = AudioBus\n"
 	       "sys.modules['Engine.Audio.AudioBus'] = AudioBus\n"
 	       // A query's hit is ONE Engine.Physics.Query.RaycastHit, fields as in C++
 	       // (Physics.md), hit=False on a miss; raycastAll a list of them. The rows
-	       // keep their six pins (five lists) for HorizonCode.
+	       // keep one pin per field (six lists) for HorizonCode.
 	       "class RaycastHit:\n"
-	       "    __slots__ = ('hit', 'entity', 'point', 'normal', 'distance', 'layer')\n"
-	       "    def __init__(self, hit=False, entity=0, point=None, normal=None, distance=0.0, layer=0):\n"
+	       "    __slots__ = ('hit', 'entity', 'point', 'normal', 'distance', 'layer', 'contact', 'depth', 'surface')\n"
+	       "    def __init__(self, hit=False, entity=0, point=None, normal=None, distance=0.0, layer=0,\n"
+	       "                 contact=None, depth=0.0, surface=''):\n"
 	       "        self.hit, self.entity = bool(hit), _he_engine.Entity(int(entity))\n"
 	       "        self.point = Vec3(*point) if point is not None else Vec3()\n"
 	       "        self.normal = Vec3(*normal) if normal is not None else Vec3()\n"
 	       "        self.distance, self.layer = float(distance), int(layer)\n"
+	       "        self.contact = Vec3(*contact) if contact is not None else Vec3()\n"
+	       "        self.depth, self.surface = float(depth), str(surface)\n"
 	       "    def __repr__(self):\n"
 	       "        return 'RaycastHit(hit=%s, entity=%d, point=%r, distance=%g)' % (self.hit, self.entity, self.point, self.distance)\n"
 	       "_he_q = _he_path('Physics.Query')\n"
@@ -1083,7 +1087,9 @@ void bootstrapEngineApi()
 	       "for _n in ('raycast', 'sphereCast', 'boxCast', 'capsuleCast'):\n"
 	       "    if hasattr(_he_q, _n): setattr(_he_q, _n, _he_hit(getattr(_he_q, _n)))\n"
 	       "if hasattr(_he_q, 'raycastAll'):\n"
-	       "    _he_q.raycastAll = (lambda f: lambda *a: [RaycastHit(True, *h) for h in zip(*f(*a))])(_he_q.raycastAll)\n"
+	       // A ray's contact is its point and its depth 0, so the row has no list of them.
+	       "    _he_q.raycastAll = (lambda f: lambda *a: [RaycastHit(True, e, p, n, d, l, p, 0.0, s)\n"
+	       "                                              for e, p, n, d, l, s in zip(*f(*a))])(_he_q.raycastAll)\n"
 	       // Process.run answers ONE Engine.Platform.Process.ProcessResult, fields as
 	       // in C++ (Platform.md); the row keeps its four pins for HorizonCode.
 	       "class ProcessResult:\n"

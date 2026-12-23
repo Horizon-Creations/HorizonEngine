@@ -280,6 +280,23 @@ TEST_CASE("hc tools: an Engine Call node mirrors the registry row, and a bad id 
 	CHECK(f.graph.nodes.size() == 1);
 }
 
+TEST_CASE("hc tools: a new Engine Call node starts with the registry's defaults, each in its pin's type")
+{
+	Fixture f;
+	const std::string call = HC::nodeDisplayName(HC::NodeType::EngineCall);
+	const HC::Node& parent = *f.graph.findNode(f.addNode(call.c_str(), "World.Entity.setParent"));
+	REQUIRE(parent.pinDefaults.count(2) == 1);              // keepWorld, ticked
+	CHECK(parent.pinDefaults.at(2).type == HC::PinType::Bool);
+	CHECK(parent.pinDefaults.at(2).b);
+	CHECK(parent.pinDefaults.size() == 1);
+	const HC::Node& rate = *f.graph.findNode(f.addNode(call.c_str(), "Rendering.Effects.ParticleEmitter.setRateScale"));
+	CHECK(rate.pinDefaults.at(1).type == HC::PinType::Float);
+	CHECK(rate.pinDefaults.at(1).f == 1.0f);
+	const HC::Node& ray = *f.graph.findNode(f.addNode(call.c_str(), "Physics.Query.raycast"));
+	CHECK(ray.pinDefaults.at(3).type == HC::PinType::Int);
+	CHECK(ray.pinDefaults.at(3).i == 65535);
+}
+
 TEST_CASE("hc tools: connect by pin label resolves on the side the end needs")
 {
 	Fixture f;

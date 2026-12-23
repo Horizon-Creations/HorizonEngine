@@ -1,5 +1,10 @@
 #include "doctest.h"
+#include <Engine/Context.h>
+#include <Engine/World/Entity.h>
+#include <HorizonScene/EngineApi.h>
 #include <HorizonScene/HorizonWorld.h>
+#include <HorizonScene/PhysicsWorld.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
 #include <HorizonScene/TransformHierarchy.h>
 #include <HorizonScene/FloatingOrigin.h>
 #include <HorizonScene/SceneSerializer.h>
@@ -988,5 +993,298 @@ TEST_CASE("Transform propagation bench: the full walk against the scan and the c
 			     << recomputed << " matrices written)";
 			MESSAGE(line.str());
 		}
+	}
+}
+
+// ── The script API's world rotation, look-at and hierarchy ───────────────────
+// Engine::World::Transform and ::Entity as game code calls them: an ambient context
+// (CallerScope) and handles. The parents here are turned, moved AND scaled on purpose:
+// under a parent that is only moved, wrong rotation math passes.
+
+namespace
+{
+struct Api
+{
+	HorizonWorld  world;
+	PhysicsWorld  physics;
+	HE::impl::Ctx ctx{ &world, &physics, nullptr };
+	Engine::detail::CallerScope scope{ ctx };
+
+	Engine::Entity make(const char* name, glm::vec3 pos = {}, glm::vec3 rot = {}, glm::vec3 scale = glm::vec3(1.0f),
+	                    Engine::Entity parent = {})
+	{
+		const Entity e = world.createEntity(name);
+		TransformComponent& t = tf(world, e);
+		t.position = pos; t.rotation = rot; t.scale = scale;
+		if (parent.isValid()) world.reparentEntity(e, static_cast<Entity>(parent.id()));
+		return Engine::Entity(static_cast<uint32_t>(e));
+	}
+	glm::mat4 matrix(Engine::Entity e) { return HE::worldMatrixOf(world, static_cast<Entity>(e.id())); }
+};
+
+bool near3(const glm::vec3& a, const glm::vec3& b, float eps = 1e-3f) { return glm::length(a - b) < eps; }
+bool nearM(const glm::mat4& a, const glm::mat4& b, float eps = 1e-3f)
+{
+	for (int i = 0; i < 4; ++i)
+		if (glm::length(a[i] - b[i]) > eps) return false;
+	return true;
+}
+glm::mat3 rotationOf(const glm::vec3& eulerDegrees) { return glm::mat3_cast(glm::quat(glm::radians(eulerDegrees))); }
+} // namespace
+
+TEST_CASE("eulerDegrees: gives back the rotation at every yaw, and yaw as yaw")
+{
+	// glm::eulerAngles fails the second half: (180, 60, 180) for yaw 120.
+	for (float yaw = -180.0f; yaw <= 180.0f; yaw += 7.5f)
+		for (float pitch : { -90.0f, -35.0f, 0.0f, 60.0f, 90.0f })
+			for (float roll : { -80.0f, 0.0f, 25.0f })
+			{
+				const glm::vec3 in(pitch, yaw, roll);
+				const glm::vec3 out = HE::eulerDegrees(rotationOf(in));
+				CAPTURE(yaw); CAPTURE(pitch); CAPTURE(roll);
+				CHECK(nearM(glm::mat4(rotationOf(out)), glm::mat4(rotationOf(in)), 1e-4f));
+				if (std::abs(std::abs(yaw) - 90.0f) > 1.0f)   // at ±90 pitch and roll are one axis
+				{
+					CHECK(std::abs(std::remainder(out.y - yaw, 360.0f)) < 0.01f);
+					CHECK(std::abs(out.z - roll) < 0.05f);
+				}
+			}
+}
+
+TEST_CASE("Transform: worldRotation composes the parents, and setWorldRotation goes back through them")
+{
+	Api a;
+	const Engine::Entity top    = a.make("Top", { 1, 2, 3 }, { 10, 130, -20 });
+	const Engine::Entity parent = a.make("Parent", { 5, 0, 0 }, { 20, 90, 15 }, glm::vec3(2.0f));
+	const Engine::Entity child  = a.make("Child", { 0, 1, 0 }, { -30, 40, 0 }, glm::vec3(1.0f), parent);
+
+	// Without a parent it is the same triple, not an equivalent one.
+	CHECK(top.transform().worldRotation() == glm::vec3(10, 130, -20));
+	top.transform().setWorldRotation({ 5, 200, 0 });
+	CHECK(top.transform().rotation() == glm::vec3(5, 200, 0));
+
+	CHECK(nearM(glm::mat4(rotationOf(child.transform().worldRotation())),
+	            glm::mat4(rotationOf({ 20, 90, 15 }) * rotationOf({ -30, 40, 0 }))));
+
+	const glm::vec3 want(12, 155, -8);
+	child.transform().setWorldRotation(want);
+	CHECK(near3(child.transform().worldRotation(), want, 0.01f));
+	CHECK(near3(child.transform().forward(), rotationOf(want) * glm::vec3(0, 0, -1)));
+	CHECK(child.transform().position() == glm::vec3(0, 1, 0));   // turned, not moved
+
+	// No world, no entity: neutral, no crash.
+	CHECK(Engine::World::Transform::worldRotation(Engine::Entity(4242)) == glm::vec3(0.0f));
+	Engine::World::Transform::setWorldRotation(Engine::Entity(4242), want);
+	HE::impl::Ctx none{};
+	Engine::detail::CallerScope scope(none);
+	CHECK(child.transform().worldRotation() == glm::vec3(0.0f));
+	child.transform().setWorldRotation(want);
+	child.transform().lookAt({ 1, 1, 1 });
+	CHECK_FALSE(child.setParent(top));
+	CHECK_FALSE(child.parent().isValid());
+	CHECK(child.children().empty());
+}
+
+TEST_CASE("Transform: setWorldRotation and lookAt turn the body too, so the next step does not undo them")
+{
+	Api a;
+	const Engine::Entity parent = a.make("Parent", { 10, 0, 0 }, { 0, 90, 0 });
+	const Engine::Entity box    = a.make("Box", { 0, 5, 0 }, {}, glm::vec3(1.0f), parent);
+	RigidBodyComponent rb; rb.type = RigidBodyType::Dynamic;
+	a.world.addComponent(static_cast<Entity>(box.id()), rb);
+	a.physics.initialize(a.world);
+	REQUIRE(a.physics.hasPhysics(box.id()));
+
+	box.transform().setWorldRotation({ 25, -60, 10 });
+	a.physics.step(a.world, 1.0f / 60.0f);
+	CHECK(near3(box.transform().forward(), rotationOf({ 25, -60, 10 }) * glm::vec3(0, 0, -1), 0.01f));
+
+	const glm::vec3 target(-3, 9, 4);
+	box.transform().lookAt(target);
+	const glm::vec3 dir = glm::normalize(target - box.transform().worldPosition());
+	a.physics.step(a.world, 1.0f / 60.0f);
+	CHECK(near3(box.transform().forward(), dir, 0.01f));
+}
+
+TEST_CASE("Transform: lookAt points the forward axis at the target, level, under any parent")
+{
+	Api a;
+	const Engine::Entity parents[] = {
+		Engine::Entity(),
+		a.make("Turned", { 5, 1, -2 }, { 30, 110, -25 }, glm::vec3(3.0f)),
+		a.make("Stretched", { 0, 0, 4 }, { 0, 35, 0 }, { 4, 1, 1 }),
+	};
+	const glm::vec3 targets[] = { { 10, 0, 0 }, { -10, 0, 0 }, { 0, 0, 30 }, { 0, 0, -30 }, { 7, 12, 5 }, { -4, -20, 9 } };
+	for (const Engine::Entity& p : parents)
+	{
+		const Engine::Entity e = a.make("Eye", { 0.5f, 0.25f, 1.0f }, { 12, 34, 56 }, glm::vec3(1.0f), p);
+		for (const glm::vec3& t : targets)
+		{
+			CAPTURE(p.name()); CAPTURE(t.x); CAPTURE(t.y); CAPTURE(t.z);
+			e.transform().lookAt(t);
+			CHECK(near3(e.transform().forward(), glm::normalize(t - e.transform().worldPosition())));
+			if (p.name() == "Stretched") continue;   // a sheared child has no level
+			CHECK(std::abs(e.transform().right().y) < 1e-3f);
+			CHECK(e.transform().up().y > 0.0f);
+		}
+	}
+	// Yaw comes out as yaw, so that a rig or a Movement writing rotation.y alone goes on from it.
+	const Engine::Entity e = a.make("Walker");
+	e.transform().lookAt({ 10, 0, 10 });
+	CHECK(near3(e.transform().rotation(), { 0, -135, 0 }, 0.01f));
+
+	// Straight up and down: a clean pitch, the heading kept, and the same answer every time.
+	for (const float y : { 50.0f, -50.0f })
+	{
+		e.transform().setRotation({ 0, 30, 0 });
+		for (int i = 0; i < 3; ++i)
+		{
+			e.transform().lookAt({ 0, y, 0 });
+			CHECK(near3(e.transform().rotation(), { y > 0 ? 90.0f : -90.0f, 30, 0 }, 0.05f));
+		}
+	}
+	// On its own place, and under a parent scaled to nothing: left alone, no NaN.
+	e.transform().setRotation({ 1, 2, 3 });
+	e.transform().lookAt({ 0, 0, 0 });
+	CHECK(e.transform().rotation() == glm::vec3(1, 2, 3));
+	const Engine::Entity flat = a.make("Flat", {}, { 4, 5, 6 }, glm::vec3(1.0f), a.make("Zero", {}, {}, glm::vec3(0.0f)));
+	flat.transform().lookAt({ 3, 3, 3 });
+	CHECK(flat.transform().rotation() == glm::vec3(4, 5, 6));
+}
+
+TEST_CASE("Entity: parent, children and setParent, in place or along")
+{
+	Api a;
+	const Engine::Entity hand = a.make("Hand", { 5, 1, -2 }, { 20, 110, -25 }, glm::vec3(2.0f));
+	const Engine::Entity gun  = a.make("Gun", { 1, 2, 3 }, { 10, 70, 5 }, { 1.0f, 0.5f, 3.0f });
+	const Engine::Entity tip  = a.make("Tip", { 0, 0, -1 }, {}, glm::vec3(1.0f), gun);
+	CHECK_FALSE(gun.parent().isValid());
+	CHECK(tip.parent() == gun);
+	REQUIRE(gun.children().size() == 1u);
+	CHECK(gun.children()[0] == tip);
+
+	const glm::mat4 before = a.matrix(gun), tipBefore = a.matrix(tip);
+	CHECK(gun.setParent(hand));                      // keepWorld is the default
+	CHECK(gun.parent() == hand);
+	CHECK(hand.children().size() == 1u);
+	CHECK(nearM(a.matrix(gun), before));
+	CHECK(nearM(a.matrix(tip), tipBefore));
+	CHECK_FALSE(near3(gun.transform().position(), { 1, 2, 3 }));
+	const glm::vec3 local = gun.transform().rotation();
+	CHECK(gun.setParent(hand));                      // already there: nothing re-expressed
+	CHECK(gun.transform().rotation() == local);
+
+	// Refused, and nothing changed: itself, its own child, a dead handle.
+	CHECK_FALSE(hand.setParent(hand));
+	CHECK_FALSE(hand.setParent(tip));
+	const Engine::Entity dead = a.make("Dead");
+	dead.destroy();
+	CHECK_FALSE(gun.setParent(dead));
+	CHECK(gun.parent() == hand);
+	CHECK_FALSE(hand.parent().isValid());
+	// A parent scaled to zero has no place to keep; along with it, it may.
+	const Engine::Entity zero = a.make("Zero", {}, {}, glm::vec3(0.0f));
+	CHECK_FALSE(gun.setParent(zero));
+	CHECK(gun.parent() == hand);
+
+	// Off again, in place; then on it with the local transform kept.
+	CHECK(gun.setParent(Engine::Entity()));
+	CHECK_FALSE(gun.parent().isValid());
+	CHECK(hand.children().empty());
+	CHECK(nearM(a.matrix(gun), before));
+	gun.transform().setPosition({ 0, 0, 1 });
+	CHECK(gun.setParent(hand, false));
+	CHECK(gun.transform().position() == glm::vec3(0, 0, 1));
+	CHECK(near3(gun.transform().worldPosition(), glm::vec3(a.matrix(hand) * glm::vec4(0, 0, 1, 1))));
+
+	// The next propagate sees the new links (structureEpoch), a quiet world or not.
+	HE::propagateTransforms(a.world);
+	CHECK(nearM(tf(a.world, static_cast<Entity>(tip.id())).worldMatrix, a.matrix(tip)));
+}
+
+TEST_CASE("Entity: setParent keeps the rotation of a thing scaled to nothing, which pops up afterwards")
+{
+	Api a;
+	const Engine::Entity shelf = a.make("Shelf", { 3, 0, 1 }, { 0, 40, 10 });
+	const Engine::Entity hand  = a.make("Hand", { 5, 1, -2 }, { 20, 110, -25 }, glm::vec3(2.0f));
+	for (const glm::vec3 scale : { glm::vec3(0.0f), glm::vec3(1.0f, 0.0f, 1.0f) })
+	{
+		CAPTURE(scale.x);
+		const Engine::Entity coin = a.make("Coin", { 1, 0, 0 }, { 10, 70, 5 }, scale, shelf);
+		const glm::vec3 turned = coin.transform().worldRotation(), at = coin.transform().worldPosition();
+		CHECK(coin.setParent(hand));
+		CHECK(near3(coin.transform().worldPosition(), at));
+		CHECK(near3(coin.transform().scale(), scale * 0.5f));
+		CHECK(nearM(glm::mat4(rotationOf(coin.transform().worldRotation())), glm::mat4(rotationOf(turned))));
+	}
+}
+
+TEST_CASE("Entity: setParent leaves a body where it stands, or takes the whole subtree's bodies along")
+{
+	Api a;
+	const Engine::Entity ship = a.make("Ship", { 100, 0, 0 }, { 0, 90, 0 });
+	const Engine::Entity crate = a.make("Crate", { 0, 0, 5 });
+	const Engine::Entity lid   = a.make("Lid", { 0, 0, 3 }, {}, glm::vec3(1.0f), crate);
+	RigidBodyComponent rb; rb.type = RigidBodyType::Static;
+	a.world.addComponent(static_cast<Entity>(crate.id()), rb);
+	a.world.addComponent(static_cast<Entity>(lid.id()), rb);
+	a.physics.initialize(a.world);
+	const auto at = [&](glm::vec3 p) {
+		const auto hit = a.physics.raycast(p + glm::vec3(0, 50, 0), { 0, -1, 0 }, 100.0f);
+		return hit.hit ? Engine::Entity(hit.entityId) : Engine::Entity();
+	};
+	REQUIRE(at({ 0, 0, 5 }) == crate);
+	REQUIRE(at({ 0, 0, 8 }) == lid);
+
+	CHECK(crate.setParent(ship, true));
+	CHECK(at({ 0, 0, 5 }) == crate);
+	CHECK(at({ 0, 0, 8 }) == lid);
+	CHECK(near3(crate.transform().worldPosition(), { 0, 0, 5 }));
+
+	CHECK(crate.setParent(Engine::Entity(), true));
+	CHECK(crate.setParent(ship, false));   // local (0,0,5) under a ship turned a quarter: world +X
+	CHECK(at({ 105, 0, 0 }) == crate);
+	CHECK(at({ 108, 0, 0 }) == lid);
+	CHECK_FALSE(at({ 0, 0, 5 }).isValid());
+	CHECK_FALSE(at({ 0, 0, 8 }).isValid());
+}
+
+TEST_CASE("Entity: setParent survives the physics step, which writes a moving body's own pose back")
+{
+	for (const RigidBodyType type : { RigidBodyType::Dynamic, RigidBodyType::Kinematic })
+	{
+		CAPTURE(static_cast<int>(type));
+		Api a;
+		const Engine::Entity ship  = a.make("Ship", { 100, 0, 0 }, { 0, 90, 0 });
+		const Engine::Entity crate = a.make("Crate", { 0, 0, 5 }, { 0, 20, 0 });
+		const Engine::Entity lid   = a.make("Lid", { 0, 0, 3 }, {}, glm::vec3(1.0f), crate);
+		RigidBodyComponent rb; rb.type = type;
+		a.world.addComponent(static_cast<Entity>(crate.id()), rb);
+		a.world.addComponent(static_cast<Entity>(lid.id()), rb);
+		a.physics.initialize(a.world);
+		a.physics.setGravity(glm::vec3(0.0f));
+		const auto step = [&] { a.physics.step(a.world, 1.0f / 60.0f); };
+		const glm::vec3 lidAt = lid.transform().worldPosition();
+
+		CHECK(crate.setParent(ship, true));
+		step();
+		CHECK(near3(crate.transform().worldPosition(), { 0, 0, 5 }, 0.01f));
+		CHECK(near3(lid.transform().worldPosition(), lidAt, 0.01f));
+		CHECK(near3(crate.transform().forward(), rotationOf({ 0, 20, 0 }) * glm::vec3(0, 0, -1), 0.01f));
+
+		CHECK(crate.setParent(Engine::Entity(), true));
+		crate.transform().setRotation({ 0, 0, 0 });
+		CHECK(crate.setParent(ship, false));
+		step();
+		CHECK(near3(crate.transform().worldPosition(), { 105, 0, 0 }, 0.01f));
+		CHECK(near3(crate.transform().forward(), { -1, 0, 0 }, 0.01f));
+		CHECK(near3(crate.transform().position(), { 0, 0, 5 }, 0.01f));
+
+		// What Entity.h warns of: a dynamic body keeps its own place when the parent
+		// moves later. A kinematic one comes along (PhysicsWorld::moveChildBodies).
+		ship.transform().setPosition({ 200, 0, 0 });
+		step();
+		CHECK(near3(crate.transform().worldPosition(),
+		            { type == RigidBodyType::Dynamic ? 105.0f : 205.0f, 0, 0 }, 0.01f));
 	}
 }

@@ -1,5 +1,8 @@
 {
   "_comment": "Hand-written additions per row id of Gameplay, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Gameplay.Movement.ground": {
+    "note": "Seven results in Lua (<code>local hit, on, at, up, distance, layer, surface = e:movement():ground()</code>), a tuple of seven in Python; not a <code>RaycastHit</code>."
+  },
   "Gameplay.Locomotion.move": {
     "note": "Does nothing, silently, on an entity without a Movement component.",
     "examples": {

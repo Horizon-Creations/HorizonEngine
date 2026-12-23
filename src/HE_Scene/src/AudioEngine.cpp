@@ -149,14 +149,117 @@ static bool sameEq(const HE::AudioEq& a, const HE::AudioEq& b)
     return true;
 }
 
-// ─── Bus EQ ──────────────────────────────────────────────────────────────────
-// A mixer bus's EQ (AudioBusDef::eq) as a node of miniaudio's graph between the
-// bus's group and the endpoint: group → this → endpoint. It filters the summed
-// bus at the mixer's rate, after every voice on it has been resampled, panned
-// and mixed. Inserted only when a bus first gets a non-neutral EQ; a bus that
-// never had one keeps its group wired straight to the endpoint. Once in, it
-// stays until the bus goes; with a neutral EQ it copies its input unchanged.
-struct BusEqNode
+// ─── Runtime low pass ────────────────────────────────────────────────────────
+// The muffling a game sets on a voice, a bus or the whole mix. The cutoff glides
+// to a new value, and "off" is a glide up to where the filter passes everything,
+// so neither a change nor switching it clicks. Not one more band of the EQ above
+// for that reason: a biquad's memory belongs to its coefficients, and the output
+// steps when they change under it. This is the same 12 dB per octave (Butterworth)
+// as a state variable filter, whose memory is the signal and survives a change.
+struct LowPass
+{
+    std::atomic<float> targetHz{ 0.0f };   // set by the game thread; 0 = off
+    // 0 until init() is through: the device mixes before AudioEngine::init knows
+    // what it got.
+    std::atomic<uint32_t> channels{ 0 };
+
+    // Mixer thread only from there on.
+    struct State { double band = 0.0, low = 0.0; };
+    std::vector<State> state;              // one per channel
+    double             sampleRate = 0.0;
+    double             hz         = 0.0;   // where the glide is; 0 = bypassed
+    bool               used       = false; // something has passed through already
+    double             g = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+    static constexpr double kDamping = 1.41421356237309505;   // 1/Q, Butterworth
+
+    void init(ma_uint32 channelCount, ma_uint32 rate)
+    {
+        targetHz   = 0.0f;
+        hz         = 0.0;
+        used       = false;
+        sampleRate = rate;
+        state.assign(channelCount, State{});
+        channels   = channelCount;
+    }
+
+    void tune(double toHz)
+    {
+        hz = toHz;
+        g  = std::tan(3.14159265358979323846 * toHz / sampleRate);
+        a1 = 1.0 / (1.0 + g * (g + kDamping));
+        a2 = g * a1;
+        a3 = g * a2;
+    }
+
+    void process(float* f, uint64_t frames)
+    {
+        const uint32_t ch = channels.load();
+        if (ch == 0 || frames == 0) return;
+        const double wanted = targetHz.load();
+        const bool   first  = !used;
+        used = true;
+        if (wanted <= 0.0 && hz == 0.0) return;   // off: not a sample touched
+
+        const double open   = std::min<double>(HE::AudioEqBand::kMaxFreqHz, 0.49 * sampleRate);
+        const double target = wanted <= 0.0 ? open
+                            : std::min(std::max<double>(wanted, HE::AudioEqBand::kMinFreqHz), open);
+        // Set together with the start of a sound: muffled from its first sample.
+        if (first) tune(target);
+        else if (hz == 0.0)
+        {
+            // As if it had been running all along: settled on where the signal is
+            // and where it is heading.
+            tune(open);
+            for (uint32_t k = 0; k < ch; ++k)
+            {
+                const double slope = frames > 1 ? double(f[ch + k]) - double(f[k]) : 0.0;
+                state[k].band = slope / (2.0 * g);
+                state[k].low  = f[k] - (kDamping + g) * state[k].band;
+            }
+        }
+        constexpr uint64_t kGlideFrames = 32;    // ~0.7 ms: how often the cutoff moves
+        constexpr double   kGlideShare  = 0.1;   // of the way left, so some 35 ms for the whole range
+        for (uint64_t i = 0; i < frames;)
+        {
+            if (hz != target)
+                tune(std::fabs(std::log2(target / hz)) < 0.02 ? target
+                                                              : hz * std::pow(target / hz, kGlideShare));
+            for (const uint64_t end = std::min(i + kGlideFrames, frames); i < end; ++i)
+                for (uint32_t k = 0; k < ch; ++k)
+                {
+                    State&       s    = state[k];
+                    const double x    = f[i * ch + k] - s.low;
+                    const double band = a1 * s.band + a2 * x;
+                    const double low  = s.low + a2 * s.band + a3 * x;
+                    s.band = 2.0 * band - s.band;
+                    s.low  = 2.0 * low - s.low;
+                    f[i * ch + k] = static_cast<float>(low);
+                }
+        }
+        // Denormals, as in runEq. Written so that it catches NaN too: one bad voice
+        // would otherwise leave the filter, and with it the whole mix, silent for good.
+        for (State& s : state)
+        {
+            if (!(std::fabs(s.band) >= 1.0e-20)) s.band = 0.0;
+            if (!(std::fabs(s.low) >= 1.0e-20))  s.low  = 0.0;
+        }
+        if (wanted <= 0.0 && hz == open) hz = 0.0;
+    }
+};
+
+// ─── The stage behind a voice or a bus ───────────────────────────────────────
+// A node of miniaudio's graph every voice and every bus passes on its way out:
+//   sound → [BinauralNode] → stage → bus group → stage → endpoint
+// Wired in when the voice or the bus is made, because putting a node into a path
+// that is playing can cost it a mixer block; at rest it copies its input. It runs
+//   * a bus's EQ (AudioBusDef::eq), on the summed bus at the mixer's rate, after
+//     every voice on it has been resampled, panned and mixed;
+//   * the runtime low pass of a voice or a bus;
+//   * a voice's fade, a gain behind the voice's own volume. miniaudio's fader
+//     would need two stores for a fade-in from volume 0 (volume up, fader down),
+//     and a mixer block between them plays at full level; it also hard-clips
+//     every gain above 1.
+struct StageNode
 {
     ma_node_base                   base;     // first: miniaudio hands &base back
     bool                           nodeOk   = false;
@@ -165,15 +268,98 @@ struct BusEqNode
     // `pending` in with try_lock and never frees a chain itself.
     std::shared_ptr<const EqChain> eq;
     std::shared_ptr<const EqChain> pending;
-    std::mutex                     pendingMutex;
+    std::mutex                     pendingMutex;   // for `pending` and `fade`
     std::atomic<bool>              hasPending{ false };
-    std::vector<HE::BiquadState>   state;
+    std::vector<HE::BiquadState>   state;          // sized with the first EQ
+
+    LowPass lowPass;
+
+    // The fade. `sound` is the voice's; a bus has none and never fades.
+    const ma_sound* sound = nullptr;
+    struct Fade
+    {
+        float    to      = 1.0f;
+        uint64_t frames  = 0;       // 0 = now (over the click guard's few frames)
+        float    from    = 1.0f;    // where it starts, with hasFrom; else where the gain is
+        bool     hasFrom = false;
+    };
+    Fade                  fade;     // the game thread's order, until hasFade drops
+    std::atomic<bool>     hasFade{ false };
+    // The gain is to drop to 0 first (fadeSound, for a voice at volume 0). Not part
+    // of the order: a block that finds the order locked must know this all the same.
+    std::atomic<bool>     fromSilence{ false };
+    std::atomic<float>    gain{ 1.0f };      // written by the mixer thread …
+    std::atomic<uint64_t> fadeLeft{ 0 };     // … in frames
+    float                 fadeTo   = 1.0f;   // mixer thread only
+    float                 fadeStep = 0.0f;
+
+    ~StageNode() { if (nodeOk) ma_node_uninit(&base, nullptr); }
+
+    // ── Game thread ──
+    void orderFade(float to, uint64_t frames)
+    {
+        if (!std::isfinite(to)) return;   // the next fade would start from it, NaN to the end
+        std::lock_guard<std::mutex> lock(pendingMutex);
+        // A volume the mixer has not taken yet is where this one starts: volume 0
+        // and a fade to 1 in one frame fade in from silence.
+        if (!hasFade.load())       fade.hasFrom = false;
+        else if (fade.frames == 0) { fade.from = fade.to; fade.hasFrom = true; }
+        fade.to     = to;
+        fade.frames = frames;
+        hasFade.store(true);
+    }
+    float currentGain() const
+    {
+        if (hasFade.load() && fade.frames == 0) return fade.to;
+        if (hasFade.load() && fade.hasFrom)     return fade.from;
+        return fromSilence.load() ? 0.0f : gain.load();
+    }
+    bool fadeDone() const { return !hasFade.load() && fadeLeft.load() == 0; }
+
+    // ── Mixer thread ──
+    void applyFade(float* f, uint64_t frames)
+    {
+        // Paused, or not started yet: the fade waits with its voice. Not at its end,
+        // where a Steam Audio voice still rings (reapFinished) and fades on.
+        const bool running = ma_sound_is_playing(sound) == MA_TRUE || ma_sound_at_end(sound) == MA_TRUE;
+        float      g       = gain.load();
+        uint64_t   left    = fadeLeft.load();
+        if (fromSilence.load())
+        {
+            g = 0.0f;
+            gain.store(g);
+            fromSilence.store(false);
+        }
+        if (hasFade.load())
+        {
+            std::unique_lock<std::mutex> lock(pendingMutex, std::try_to_lock);
+            if (lock.owns_lock())
+            {
+                if (fade.hasFrom) g = fade.from;
+                fadeTo = fade.to;
+                if (fade.frames == 0 && !running) { g = fadeTo; left = 0; }
+                else left = std::max(fade.frames, uint64_t{ HE::AudioEnvelope::kRampFrames });
+                fadeStep = left > 0 ? (fadeTo - g) / static_cast<float>(left) : 0.0f;
+                gain.store(g);
+                fadeLeft.store(left);
+                hasFade.store(false);
+            }
+        }
+        if (left == 0 && g == 1.0f) return;
+        for (uint64_t i = 0; i < frames; ++i)
+        {
+            if (running && left > 0) g = fadeTo - fadeStep * static_cast<float>(--left);
+            for (ma_uint32 k = 0; k < channels; ++k) f[i * channels + k] *= g;
+        }
+        gain.store(g);
+        fadeLeft.store(left);
+    }
 };
 
-static void busEqProcess(ma_node* node, const float** in, ma_uint32* /*inCount*/,
+static void stageProcess(ma_node* node, const float** in, ma_uint32* /*inCount*/,
                          float** out, ma_uint32* outCount)
 {
-    BusEqNode& n = *reinterpret_cast<BusEqNode*>(node);
+    StageNode& n = *reinterpret_cast<StageNode*>(node);
     if (n.hasPending.load(std::memory_order_acquire))
     {
         std::unique_lock<std::mutex> lock(n.pendingMutex, std::try_to_lock);
@@ -187,14 +373,32 @@ static void busEqProcess(ma_node* node, const float** in, ma_uint32* /*inCount*/
     const ma_uint32 frames = *outCount;
     std::memcpy(out[0], in[0], sizeof(float) * frames * n.channels);
     if (n.eq) runEq(*n.eq, n.state, out[0], frames, n.channels);
+    n.lowPass.process(out[0], frames);
+    if (n.sound) n.applyFade(out[0], frames);
 }
 
-static ma_node_vtable g_busEqVtable = {
-    busEqProcess,
+static ma_node_vtable g_stageVtable = {
+    stageProcess,
     nullptr,   // same rate in and out: no input-count callback
-    1, 1,      // one bus in (the group), one out (to the endpoint)
+    1, 1,      // one bus in, one out
     0
 };
+
+// A stage attached to nothing yet; null when miniaudio cannot make the node.
+static std::unique_ptr<StageNode> makeStage(ma_engine& engine)
+{
+    auto stage = std::make_unique<StageNode>();
+    stage->channels = ma_engine_get_channels(&engine);
+    stage->lowPass.init(stage->channels, ma_engine_get_sample_rate(&engine));
+    ma_node_config cfg = ma_node_config_init();
+    cfg.vtable          = &g_stageVtable;
+    cfg.pInputChannels  = &stage->channels;
+    cfg.pOutputChannels = &stage->channels;
+    if (ma_node_init(ma_engine_get_node_graph(&engine), &cfg, nullptr, &stage->base) != MA_SUCCESS)
+        return nullptr;
+    stage->nodeOk = true;
+    return stage;
+}
 
 struct EnvelopeSource;
 struct EnvelopeNode
@@ -550,15 +754,36 @@ struct ActiveSound
     // the voice was started under that backend.
     std::unique_ptr<BinauralNode> bin;
 
+    // The last node before the bus: fade and low pass (StageNode).
+    std::unique_ptr<StageNode> stage;
+    // Once a voice has been faded, the stage carries its volume and miniaudio's
+    // own stays what it was: one value to change, so never half a change to hear.
+    bool                 faded     = false;
+    bool                 fadingOut = false;   // fadeOutSound(): gone when the fade is over
+    // Engine time until which an ended Steam Audio voice still rings (reapFinished).
+    uint64_t             tailEnd   = 0;
+
     ma_data_source* voiceSource() { return env ? &env->node.base : source; }
 
-    // Order matters: the sound reads from the curve stage, the curve stage from
-    // the data source, so they go in that order.
+    bool fadedOut() const { return fadingOut && stage->fadeDone(); }
+    // Nothing more to come, ever: at its end and stopped by the mixer (one period
+    // after its last frame), or faded out. A paused, a looping and a voice that
+    // waits for its start time are not at their end, however little they play.
+    bool finished() const
+    {
+        return fadedOut() || (ma_sound_at_end(&sound) == MA_TRUE &&
+                              ma_node_get_state(&sound) == ma_node_state_stopped);
+    }
+
+    // Order matters: out of the mix first, then from the sound down to what it
+    // reads: the curve stage reads from the data source, so that goes last.
     void release()
     {
+        if (stage)     ma_node_detach_output_bus(&stage->base, 0);
         if (soundOk)   { ma_sound_stop(&sound); ma_sound_uninit(&sound); soundOk = false; }
         // The node after the sound that feeds it, its effect before the node is gone.
         if (bin)       { if (bin->nodeOk) ma_node_uninit(&bin->base, nullptr); bin->fx.reset(); bin.reset(); }
+        stage.reset();
         env.reset();
         if (bufferOk)  { ma_audio_buffer_uninit(&buffer); bufferOk = false; }
         if (decoderOk) { ma_decoder_uninit(&decoder);     decoderOk = false; }
@@ -586,17 +811,16 @@ struct BusData
     float          effective() const { return muted ? 0.0f : volume * playerGain * runtimeGain; }
     // The bus's EQ as last set (setBusEq compares against it, so the mixer
     // re-applying the project every frame costs a compare), whether it is
-    // filtering, and the node that runs it once there has been one.
+    // filtering, and the node that runs it and the runtime low pass.
     HE::AudioEq                eq;
     bool                       eqActive = false;
-    std::unique_ptr<BusEqNode> eqNode;
+    std::unique_ptr<StageNode> stage;
 
     // Group first — it is what feeds the node — then the node.
     void release()
     {
         if (groupOk) { ma_sound_group_uninit(&group); groupOk = false; }
-        if (eqNode && eqNode->nodeOk) { ma_node_uninit(&eqNode->base, nullptr); eqNode->nodeOk = false; }
-        eqNode.reset();
+        stage.reset();
     }
 };
 
@@ -614,6 +838,9 @@ struct AudioEngine::Impl
     float masterRuntimeGain = 1.0f;  // the game's runtime master, as BusData::runtimeGain
     float masterEffective() const
     { return masterMuted ? 0.0f : masterVolume * masterPlayerGain * masterRuntimeGain; }
+    // The runtime low pass of the master. The master is no node of the graph, so
+    // it runs over the finished mix (ma_engine_config::onProcess, see init).
+    LowPass masterLowPass;
 
     // The optional Steam Audio spatialiser (SteamAudio.h). `spatialRequested` is
     // what the project/UI asked for, `spatialActive` what is really running: they
@@ -643,6 +870,9 @@ bool AudioEngine::init(bool noDevice)
         cfg.channels   = 2;
         cfg.sampleRate = 48000;
     }
+    cfg.onProcess = [](void* lowPass, float* mix, ma_uint64 frames)
+    { static_cast<LowPass*>(lowPass)->process(mix, frames); };
+    cfg.pProcessUserData = &m_impl->masterLowPass;
 
     const ma_result rc = ma_engine_init(&cfg, &m_impl->engine);
     if (rc != MA_SUCCESS)
@@ -657,6 +887,8 @@ bool AudioEngine::init(bool noDevice)
     m_impl->engineOk     = true;
     m_impl->masterVolume = 1.0f;   // a fresh engine, whatever the last one was left at
     m_impl->masterMuted  = false;
+    m_impl->masterLowPass.init(ma_engine_get_channels(&m_impl->engine),
+                               ma_engine_get_sample_rate(&m_impl->engine));
     m_initialized        = true;
     HE_LOG_INFO(Audio, "Audio engine ready: %u Hz, %u channel(s)%s",
                 ma_engine_get_sample_rate(&m_impl->engine),
@@ -691,6 +923,7 @@ void AudioEngine::shutdown()
     m_impl->spatialActive = HE::AudioSpatialBackend::Miniaudio;
     m_impl->spatialStatus = "miniaudio";
     ma_engine_uninit(&m_impl->engine);
+    m_impl->masterLowPass.channels = 0;
     m_impl->engineOk  = false;
     m_initialized     = false;
 }
@@ -702,13 +935,18 @@ bool AudioEngine::createBus(const std::string& name, float volume)
     if (m_impl->buses.count(name)) return true; // idempotent
 
     auto bus = std::make_unique<BusData>();
-    if (ma_sound_group_init(&m_impl->engine, 0, nullptr, &bus->group) != MA_SUCCESS)
+    bus->stage = makeStage(m_impl->engine);
+    if (!bus->stage || ma_sound_group_init(&m_impl->engine, MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT,
+                                           nullptr, &bus->group) != MA_SUCCESS)
     {
         HE_LOG_ERROR(Audio, "Failed to create audio bus '%s' — sounds routed to it "
                             "will fall back to the master bus", name.c_str());
         return false;
     }
     bus->groupOk = true;
+    // Downstream first, so the group is never attached to a node that leads nowhere.
+    ma_node_attach_output_bus(&bus->stage->base, 0, ma_engine_get_endpoint(&m_impl->engine), 0);
+    ma_node_attach_output_bus(&bus->group, 0, &bus->stage->base, 0);
     bus->volume  = volume < 0.0f ? 0.0f : volume;
     ma_sound_group_set_volume(&bus->group, bus->volume);
     m_impl->buses.emplace(name, std::move(bus));
@@ -779,12 +1017,27 @@ float AudioEngine::getMasterRuntimeGain() const
     return m_initialized ? m_impl->masterRuntimeGain : 1.0f;
 }
 
+void AudioEngine::setBusRuntimeLowPass(const std::string& name, float hz)
+{
+    auto it = m_impl->buses.find(name);
+    if (it != m_impl->buses.end()) it->second->stage->lowPass.targetHz = hz > 0.0f ? hz : 0.0f;
+}
+
+void AudioEngine::setMasterRuntimeLowPass(float hz)
+{
+    if (m_initialized) m_impl->masterLowPass.targetHz = hz > 0.0f ? hz : 0.0f;
+}
+
 void AudioEngine::resetRuntimeGains()
 {
     if (!m_initialized) return;
     for (auto& [name, bus] : m_impl->buses)
+    {
         if (bus->groupOk) { bus->runtimeGain = 1.0f; ma_sound_group_set_volume(&bus->group, bus->effective()); }
+        setBusRuntimeLowPass(name, 0.0f);
+    }
     setMasterRuntimeGain(1.0f);
+    setMasterRuntimeLowPass(0.0f);
 }
 
 float AudioEngine::getBusVolume(const std::string& name) const
@@ -995,33 +1248,8 @@ bool AudioEngine::setBusEq(const std::string& name, const HE::AudioEq& eq)
     std::shared_ptr<const EqChain> chain =
         makeEqChain(eq, static_cast<double>(ma_engine_get_sample_rate(&m_impl->engine)));
     bus.eqActive = chain != nullptr;
-    if (!bus.eqNode)
-    {
-        if (!chain) return true;   // neutral, and never filtered: the group stays wired as it is
-        auto node = std::make_unique<BusEqNode>();
-        node->channels = ma_engine_get_channels(&m_impl->engine);
-        node->state.assign(HE::AudioEq::kMaxBands * node->channels, HE::BiquadState{});
-        node->eq = chain;   // no thread sees the node yet
-        ma_node_config ncfg = ma_node_config_init();
-        ncfg.vtable          = &g_busEqVtable;
-        ncfg.pInputChannels  = &node->channels;
-        ncfg.pOutputChannels = &node->channels;
-        if (ma_node_init(ma_engine_get_node_graph(&m_impl->engine), &ncfg, nullptr, &node->base) != MA_SUCCESS)
-        {
-            bus.eqActive = false;
-            HE_LOG_ERROR(Audio, "Could not set up the EQ of bus '%s' — it plays unfiltered", name.c_str());
-            return false;
-        }
-        node->nodeOk = true;
-        // Downstream first, so the group is never attached to a node that leads
-        // nowhere; re-attaching the group's output detaches it from the endpoint.
-        ma_node_attach_output_bus(&node->base, 0, ma_engine_get_endpoint(&m_impl->engine), 0);
-        ma_node_attach_output_bus(&bus.group, 0, &node->base, 0);
-        bus.eqNode = std::move(node);
-        HE_LOG_DEBUG(Audio, "Bus '%s' now runs through an EQ", name.c_str());
-        return true;
-    }
-    BusEqNode& n = *bus.eqNode;
+    StageNode& n = *bus.stage;
+    if (n.state.empty()) n.state.assign(HE::AudioEq::kMaxBands * n.channels, HE::BiquadState{});
     std::lock_guard<std::mutex> lock(n.pendingMutex);
     n.pending = std::move(chain);
     n.hasPending.store(true, std::memory_order_release);
@@ -1083,8 +1311,10 @@ uint64_t AudioEngine::startSound(const std::vector<uint8_t>& bytes, AudioEncodin
                                   const HE::AudioTrim* trim,
                                   const HE::AudioEnvelope* envelope,
                                   uint64_t envelopeOffset,
-                                  const HE::AudioEq* eq)
+                                  const HE::AudioEq* eq,
+                                  bool start)
 {
+    reapFinished();
     if (!m_initialized)
     {
         HE_LOG_THROTTLE(Audio, Warning, 5.0, "%s",
@@ -1265,27 +1495,30 @@ uint64_t AudioEngine::startSound(const std::vector<uint8_t>& bytes, AudioEncodin
         }
     }
 
-    ma_uint32 flags = spatial && !snd->bin ? 0u : MA_SOUND_FLAG_NO_SPATIALIZATION;
-    if (snd->bin) flags |= MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT;
-    if (ma_sound_init_from_data_source(&m_impl->engine,
-                                        snd->voiceSource(),
-                                        flags, snd->bin ? nullptr : busGroup,
-                                        &snd->sound) != MA_SUCCESS)
+    snd->stage = makeStage(m_impl->engine);
+    ma_uint32 flags = MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT;
+    if (!spatial || snd->bin) flags |= MA_SOUND_FLAG_NO_SPATIALIZATION;
+    if (!snd->stage ||
+        ma_sound_init_from_data_source(&m_impl->engine, snd->voiceSource(), flags, nullptr,
+                                       &snd->sound) != MA_SUCCESS)
     {
         HE_LOG_ERROR(Audio, "%s", "Sound init from data source failed");
         snd->release();
         return 0;
     }
     snd->soundOk = true;
+    snd->stage->sound = &snd->sound;
+    // Downstream first, as for a bus: a node leads somewhere before anything feeds it.
+    ma_node* next = busGroup ? reinterpret_cast<ma_node*>(busGroup)
+                             : ma_engine_get_endpoint(&m_impl->engine);
+    ma_node_attach_output_bus(&snd->stage->base, 0, next, 0);
+    next = &snd->stage->base;
     if (snd->bin)
     {
-        // Downstream first, as for the bus EQ: the node leads somewhere before
-        // anything feeds it.
-        ma_node* downstream = busGroup ? reinterpret_cast<ma_node*>(busGroup)
-                                       : ma_engine_get_endpoint(&m_impl->engine);
-        ma_node_attach_output_bus(&snd->bin->base, 0, downstream, 0);
-        ma_node_attach_output_bus(&snd->sound, 0, &snd->bin->base, 0);
+        ma_node_attach_output_bus(&snd->bin->base, 0, next, 0);
+        next = &snd->bin->base;
     }
+    ma_node_attach_output_bus(&snd->sound, 0, next, 0);
 
     ma_sound_set_volume(&snd->sound, volume);
     ma_sound_set_pitch(&snd->sound, pitch);
@@ -1298,7 +1531,7 @@ uint64_t AudioEngine::startSound(const std::vector<uint8_t>& bytes, AudioEncodin
                          spatial->minDist, spatial->maxDist, spatial->rolloff);
     }
 
-    if (ma_sound_start(&snd->sound) != MA_SUCCESS)
+    if (start && ma_sound_start(&snd->sound) != MA_SUCCESS)
     {
         HE_LOG_ERROR(Audio, "%s", "ma_sound_start failed — sound will not be audible");
         snd->release();
@@ -1428,6 +1661,113 @@ bool AudioEngine::hasSoundEnvelope(uint64_t handle) const
     return it != m_impl->sounds.end() && it->second->env != nullptr;
 }
 
+std::vector<uint64_t> AudioEngine::playLayers(const std::vector<const AudioAsset*>& clips,
+                                              float volume, bool loop)
+{
+    std::vector<uint64_t> handles;
+    for (const AudioAsset* clip : clips)
+        handles.push_back(!clip ? 0
+            : startSound(clip->audioData, clip->encoding, clip->sampleRate, clip->channels,
+                         volume, 1.0f, loop, routeAsset(*this, {}, *clip), nullptr, &clip->edit.trim,
+                         clip->edit.envelope.empty() ? nullptr : &clip->edit.envelope, 0,
+                         clip->edit.eq.isNeutral() ? nullptr : &clip->edit.eq, /*start=*/false));
+    if (!m_initialized) return handles;
+
+    // One moment for all of them, 50 ms ahead: started "now", a mixer block that
+    // falls between two of the calls below would set the layers apart for good.
+    const ma_uint64 at = ma_engine_get_time_in_pcm_frames(&m_impl->engine) +
+                         ma_engine_get_sample_rate(&m_impl->engine) / 20;
+    for (const uint64_t h : handles)
+    {
+        auto it = m_impl->sounds.find(h);
+        if (it == m_impl->sounds.end()) continue;
+        ma_sound_set_start_time_in_pcm_frames(&it->second->sound, at);
+        ma_sound_start(&it->second->sound);
+    }
+    return handles;
+}
+
+void AudioEngine::reapFinished()
+{
+    if (!m_initialized) return;
+    const uint64_t now  = ma_engine_get_time_in_pcm_frames(&m_impl->engine);
+    const uint64_t rate = ma_engine_get_sample_rate(&m_impl->engine);
+    for (auto it = m_impl->sounds.begin(); it != m_impl->sounds.end();)
+    {
+        ActiveSound& snd = *it->second;
+        bool gone = snd.finished();
+        if (gone && snd.bin && !snd.fadedOut())
+        {
+            // The Steam Audio stage runs a block behind, and with reflections the
+            // room rings on: 4 s is the longest reverb setRoomReverb lets through.
+            if (snd.tailEnd == 0)
+                snd.tailEnd = now + 2 * kSteamFrameSize + (snd.bin->reflections ? 4 * rate : 0);
+            gone = now >= snd.tailEnd;
+        }
+        if (gone) it = m_impl->sounds.erase(it);
+        else      ++it;
+    }
+}
+
+bool AudioEngine::setSoundBus(uint64_t handle, const std::string& bus)
+{
+    auto it = m_impl->sounds.find(handle);
+    if (it == m_impl->sounds.end()) return false;
+    ActiveSound& snd = *it->second;
+    ma_node* next = ma_engine_get_endpoint(&m_impl->engine);
+    if (!bus.empty())
+    {
+        auto b = m_impl->buses.find(bus);
+        if (b == m_impl->buses.end()) return false;
+        next = &b->second->group;
+    }
+    if (snd.busName == bus) return true;
+    // Detached first and by itself: miniaudio's re-attach waits for the mixer on
+    // the new input only, and it may still be reading this voice for the old one.
+    // shortcut: a mixer block that falls between the two calls misses the voice,
+    // give it a short fade around the move if that is ever heard.
+    ma_node_detach_output_bus(&snd.stage->base, 0);
+    ma_node_attach_output_bus(&snd.stage->base, 0, next, 0);
+    snd.busName = bus;
+    return true;
+}
+
+void AudioEngine::setSoundLowPass(uint64_t handle, float hz)
+{
+    auto it = m_impl->sounds.find(handle);
+    if (it != m_impl->sounds.end()) it->second->stage->lowPass.targetHz = hz > 0.0f ? hz : 0.0f;
+}
+
+void AudioEngine::fadeSound(uint64_t handle, float volume, float seconds)
+{
+    if (!(seconds > 0.0f)) { setSoundVolume(handle, volume); return; }
+    auto it = m_impl->sounds.find(handle);
+    if (it == m_impl->sounds.end() || it->second->fadedOut()) return;
+    ActiveSound& snd = *it->second;
+    // A day is more than any fade and keeps the cast in range.
+    const uint64_t frames = static_cast<uint64_t>(std::min(seconds, 86400.0f) *
+                                                  static_cast<float>(outputSampleRate()));
+    if (!(ma_sound_get_volume(&snd.sound) > 1.0e-6f))   // also for one that is no number
+    {
+        // The stage multiplies the voice's own volume, so that must not stay 0. The
+        // stage goes silent first: the mixer reads the volume and then the stage, so
+        // it never plays the one without the other.
+        snd.stage->fromSilence = true;
+        ma_sound_set_volume(&snd.sound, 1.0f);
+    }
+    snd.stage->orderFade(std::max(volume, 0.0f) / ma_sound_get_volume(&snd.sound), frames);
+    snd.faded     = true;
+    snd.fadingOut = false;
+}
+
+void AudioEngine::fadeOutSound(uint64_t handle, float seconds)
+{
+    if (!(seconds > 0.0f)) { stop(handle); return; }
+    fadeSound(handle, 0.0f, seconds);
+    auto it = m_impl->sounds.find(handle);
+    if (it != m_impl->sounds.end()) it->second->fadingOut = true;
+}
+
 void AudioEngine::stop(uint64_t handle)
 {
     auto it = m_impl->sounds.find(handle);
@@ -1517,7 +1857,9 @@ bool AudioEngine::isPlaying(uint64_t handle) const
 {
     auto it = m_impl->sounds.find(handle);
     if (it == m_impl->sounds.end()) return false;
-    return ma_sound_is_playing(&it->second->sound) == MA_TRUE;
+    // The state and not ma_sound_is_playing, which says no to a layer that waits
+    // for its start time (playLayers): it has started for everybody but the mixer.
+    return ma_node_get_state(&it->second->sound) == ma_node_state_started && !it->second->fadedOut();
 }
 
 uint64_t AudioEngine::getSoundCursorFrames(uint64_t handle) const
@@ -1557,8 +1899,7 @@ void AudioEngine::pauseSound(uint64_t handle)
     // to hold; marking it paused would make isPaused() claim a finished sound
     // is merely waiting. at_end covers the one mixer period between the last
     // frame and miniaudio actually flipping the node to stopped.
-    if (ma_sound_is_playing(&it->second->sound) == MA_FALSE ||
-        ma_sound_at_end(&it->second->sound) == MA_TRUE) return;
+    if (!isPlaying(handle) || ma_sound_at_end(&it->second->sound) == MA_TRUE) return;
     // ma_sound_stop only halts playback — the voice, its buffer and its cursor
     // all stay put, which is what makes resumeSound() free.
     ma_sound_stop(&it->second->sound);
@@ -1568,7 +1909,8 @@ void AudioEngine::pauseSound(uint64_t handle)
 void AudioEngine::resumeSound(uint64_t handle)
 {
     auto it = m_impl->sounds.find(handle);
-    if (it == m_impl->sounds.end() || !it->second->soundOk) return;
+    // Only a paused voice: ma_sound_start on one that has run out plays it again.
+    if (it == m_impl->sounds.end() || !it->second->paused) return;
     ma_sound_start(&it->second->sound);
     it->second->paused = false;
 }
@@ -1606,8 +1948,11 @@ bool AudioEngine::getSoundPosition(uint64_t handle, float& x, float& y, float& z
 void AudioEngine::setSoundVolume(uint64_t handle, float volume)
 {
     auto it = m_impl->sounds.find(handle);
-    if (it == m_impl->sounds.end() || !it->second->soundOk) return;
-    ma_sound_set_volume(&it->second->sound, volume);
+    if (it == m_impl->sounds.end() || !it->second->soundOk || it->second->fadedOut()) return;
+    ActiveSound& snd = *it->second;
+    snd.fadingOut = false;
+    if (snd.faded) snd.stage->orderFade(volume / ma_sound_get_volume(&snd.sound), 0);
+    else           ma_sound_set_volume(&snd.sound, volume);
 }
 
 void AudioEngine::setSoundPitch(uint64_t handle, float pitch)
@@ -1621,7 +1966,7 @@ float AudioEngine::getSoundVolume(uint64_t handle) const
 {
     auto it = m_impl->sounds.find(handle);
     if (it == m_impl->sounds.end() || !it->second->soundOk) return 0.0f;
-    return ma_sound_get_volume(&it->second->sound);
+    return ma_sound_get_volume(&it->second->sound) * it->second->stage->currentGain();
 }
 
 float AudioEngine::getSoundPitch(uint64_t handle) const

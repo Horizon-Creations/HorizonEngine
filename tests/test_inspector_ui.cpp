@@ -28,6 +28,10 @@
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
 #include <HorizonScene/Components/WeatherComponent.h>
+#include <HorizonScene/Components/UICanvasComponent.h>
+#include <HorizonScene/Components/UIImageComponent.h>
+#include <HorizonScene/Components/UITextComponent.h>
+#include <UIWidget/UIWidgetTree.h>   // UICanvasScaleMode
 
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/DefaultAssets.h>
@@ -1241,6 +1245,100 @@ TEST_CASE("inspector ui: the Rigid Body section's water rows opt a body out and 
     CHECK(undo.undoDepth() == 1);                            // the undo of the checkbox was taken; this is the only entry
     REQUIRE(undo.undo());
     CHECK(body().density == 0.0f);                           // back to "from mass"
+}
+
+TEST_CASE("inspector ui: the HUD sections offer the canvas's scale mode and a text's shadow, each one undo step")
+{
+    Harness harness;
+    constexpr int TW = 420, TH = 1300;
+    ImGui::GetIO().DisplaySize = ImVec2(float(TW), float(TH));
+
+    HorizonWorld world;
+    EditorUndo   undo;
+    undo.setWorld(&world);
+    auto& reg = world.registry();
+    Entity hud = world.createEntity("Hud");
+    reg.emplace<UICanvasComponent>(hud);
+    reg.emplace<UITextComponent>(hud);
+    reg.emplace<UIImageComponent>(hud);
+
+    ContextBits bits;
+    AppContext ctx = bits.make(world, undo);
+    ImGuiID scaleCombo = 0, shadowBox = 0;
+    auto frame = [&](bool left, he_ui::Image* shot = nullptr) -> ImGuiID {
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, left);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f));
+        ImGui::SetNextWindowSize(ImVec2(float(TW) - 20.0f, float(TH) - 20.0f));
+        ImGui::Begin("Details");
+        shadowBox = ImGui::GetID("Shadow##txt");
+        ImGui::PushID("Scale Mode##cv");
+        scaleCombo = ImGui::GetID("##v");
+        ImGui::PopID();
+        InspectorPanel::renderFor(ctx, world, hud, &undo);
+        ImGui::End();
+        EditorWidgets::drawQueuedHelp();
+        const ImGuiID hovered = ImGui::GetHoveredID();
+        ImGui::Render();
+        if (shot) *shot = he_ui::rasterize(ImGui::GetDrawData(), TW, TH);
+        return hovered;
+    };
+    auto idAtP = [&](float x, float y) {
+        ImGui::GetIO().AddMousePosEvent(x, y);
+        frame(false);
+        return frame(false);
+    };
+    auto click = [&](float x, float y) {
+        ImGui::GetIO().AddMousePosEvent(x, y);
+        frame(false); frame(false); frame(true); frame(false); frame(false);
+    };
+    auto locate = [&](ImGuiID want, float x) {
+        for (float y = 12.0f; y < float(TH) - 12.0f; y += 2.0f)
+            if (idAtP(x, y) == want) return y + 3.0f;
+        return -1.0f;
+    };
+    auto restore = [&] {                                     // undo remaps handles
+        REQUIRE(undo.undoDepth() == 1);
+        REQUIRE(undo.undo());
+        hud = reg.view<UICanvasComponent>().front();
+    };
+    const float x = 10.0f + ImGui::GetStyle().WindowPadding.x + 180.0f;
+
+    // ── Scale Mode: the list's second entry is Fit Inside ──
+    for (int i = 0; i < 4; ++i) frame(false);
+    const float yCombo = locate(scaleCombo, x);
+    REQUIRE_MESSAGE(yCombo > 0.0f, "the UI Canvas section has no Scale Mode row on the panel");
+    click(x, yCombo);
+    REQUIRE(popupOpen());
+    std::vector<ImGuiID> entries;
+    float yFit = -1.0f;
+    for (float y = yCombo + 14.0f; y < yCombo + 160.0f && yFit < 0.0f; y += 2.0f)
+        if (const ImGuiID id = idAtP(x, y); id && (entries.empty() || entries.back() != id))
+        {
+            entries.push_back(id);
+            if (entries.size() == 2) yFit = y + 4.0f;
+        }
+    REQUIRE(yFit > 0.0f);
+    click(x, yFit);
+    CHECK(reg.get<UICanvasComponent>(hud).scaleMode == HE::UICanvasScaleMode::FitInside);
+    restore();
+    CHECK(reg.get<UICanvasComponent>(hud).scaleMode == HE::UICanvasScaleMode::Stretch);
+
+    // ── Shadow ──
+    const float yShadow = locate(shadowBox, x);
+    REQUIRE_MESSAGE(yShadow > 0.0f, "the UI Text section has no Shadow row on the panel");
+    click(x, yShadow);
+    CHECK(reg.get<UITextComponent>(hud).shadow);
+    // Every row of the three sections on one picture, the conditional ones too.
+    reg.get<UITextComponent>(hud).outlineWidth = 1.5f;
+    ImGui::GetIO().AddMousePosEvent(float(TW) - 2.0f, float(TH) - 2.0f);
+    he_ui::Image img;
+    for (int i = 0; i < 3; ++i) frame(false, i == 2 ? &img : nullptr);
+    REQUIRE(img.valid());
+    if (const char* dir = std::getenv("HE_UI_DUMP_DIR"); dir && *dir)
+        he_ui::writeBmp(img, std::string(dir) + "/inspector-hud.bmp");
+    restore();
+    CHECK_FALSE(reg.get<UITextComponent>(hud).shadow);
 }
 
 TEST_CASE("inspector ui: the Foliage section adds a detail level and gives it the cross card, each one undo step")

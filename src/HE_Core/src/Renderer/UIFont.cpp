@@ -1224,6 +1224,7 @@ void emitUITextGlyphs(const BakedUIFont& font, std::uint32_t atlasKey,
 {
     if (!font.ok || text.empty() || sizePx <= 0.0f) return;
 
+    const std::size_t first = out.size();
     const float scale = sizePx / font.bakePx;
     const std::vector<std::string> lines =
         layoutUITextLines(font, text, sizePx, rectSize.x, opts.wrap);
@@ -1268,6 +1269,36 @@ void emitUITextGlyphs(const BakedUIFont& font, std::uint32_t atlasKey,
             penX += g.xadvance * scale;
         }
     }
+    uiAddTextEffects(out, first, opts);
+}
+
+void uiAddTextEffects(std::vector<UIRenderObject>& out, std::size_t first, const UITextLayout& opts)
+{
+    const bool outline = opts.outlineWidth > 0.0f;
+    if ((!opts.shadow && !outline) || first >= out.size()) return;
+
+    const std::vector<UIRenderObject> run(out.begin() + static_cast<std::ptrdiff_t>(first), out.end());
+    out.resize(first);
+    auto again = [&](const glm::vec2& by, const glm::vec4& color)
+    {
+        for (UIRenderObject q : run)
+        {
+            q.position += by;
+            q.color = glm::vec4(glm::vec3(color), color.a * q.color.a);
+            out.push_back(q);
+        }
+    };
+    if (opts.shadow) again(opts.shadowOffset, opts.shadowColor);
+    if (outline)
+    {
+        // shortcut: eight copies. A see-through outline is denser where they overlap
+        // and one wider than the strokes shows gaps; a distance-field atlas fixes both.
+        const float w = opts.outlineWidth, d = w * 0.70710678f;
+        const glm::vec2 ring[8] = { { -w, 0.0f }, { w, 0.0f }, { 0.0f, -w }, { 0.0f, w },
+                                    { -d, -d }, { d, -d }, { -d, d }, { d, d } };
+        for (const glm::vec2& by : ring) again(by, opts.outlineColor);
+    }
+    out.insert(out.end(), run.begin(), run.end());
 }
 
 void emitUITextGlyphs(const BakedUIFont& font, std::uint32_t atlasKey,

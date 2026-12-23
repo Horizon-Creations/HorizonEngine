@@ -10,10 +10,13 @@
 #include "EngineImpl.h"
 #include "HorizonScene/CellRuntime.h"
 #include "HorizonScene/HorizonWorld.h"
+#include "HorizonScene/PhysicsWorld.h"
 #include "HorizonScene/TransformHierarchy.h"
+#include "HorizonScene/Components/HierarchyComponent.h"
 #include "HorizonScene/Components/TransformComponent.h"
 #include <ContentManager/ContentManager.h>
 #include <algorithm>
+#include <cmath>
 
 namespace Engine {
 
@@ -104,6 +107,65 @@ void destroyObject(const ::Engine::Object& object) { en::destroyObject(detail::c
 bool isValid(::Engine::Entity entity) { return entity.isValid(); }
 void setVisible(::Engine::Entity entity, bool visible) { en::setVisible(detail::ctx(), entity.id(), visible); }
 bool isVisible(::Engine::Entity entity) { return en::getVisible(detail::ctx(), entity.id()); }
+
+namespace {
+const HierarchyComponent* linksOf(::Engine::Entity e)
+{
+    return e.isValid() ? detail::ctx().world->registry().try_get<HierarchyComponent>(static_cast<entt::entity>(e.id()))
+                       : nullptr;
+}
+// Every body on `e` and under it to where its transform stands now. Physics holds
+// WORLD poses: left alone, the next step would write the old place back.
+void moveBodies(HE::impl::Ctx& c, entt::entity e)
+{
+    const auto id = static_cast<uint32_t>(e);
+    if (c.physics->hasPhysics(id))
+        HE::impl::transform::setRotation(c, id, HE::impl::transform::getRotation(c, id));
+    if (const auto* h = c.world->registry().try_get<HierarchyComponent>(e))
+        for (const entt::entity child : h->children) moveBodies(c, child);
+}
+} // namespace
+
+::Engine::Entity parent(::Engine::Entity entity)
+{
+    const HierarchyComponent* h = linksOf(entity);
+    // Everything hangs on the world root; to game code that is "no parent".
+    if (!h || h->parent == entt::null || h->parent == detail::ctx().world->rootEntity()) return {};
+    return ::Engine::Entity(static_cast<uint32_t>(h->parent));
+}
+bool setParent(::Engine::Entity entity, ::Engine::Entity newParent, bool keepWorld)
+{
+    if (!entity.isValid() || (newParent.id() != 0 && !newParent.isValid())) return false;
+    if (parent(entity).id() == newParent.id()) return true;
+    HE::impl::Ctx& c = detail::ctx();
+    const auto e  = static_cast<entt::entity>(entity.id());
+    const auto to = newParent.id() != 0 ? static_cast<entt::entity>(newParent.id()) : c.world->rootEntity();
+    const glm::mat4 before = HE::worldMatrixOf(*c.world, e);
+    const glm::quat turned = HE::worldRotationOf(*c.world, e);
+    // Nothing under a parent scaled to zero stands anywhere but in it.
+    if (keepWorld && glm::determinant(glm::mat3(HE::worldMatrixOf(*c.world, to))) == 0.0f) return false;
+    if (!c.world->reparentEntity(e, to)) return false;
+    // Kept in place, the bodies are where they belong already.
+    if (keepWorld)
+    {
+        HE::keepWorldPose(*c.world, e, before);
+        // A matrix with a zero scale has no rotation to read, and a thing that is about
+        // to pop up in the hand has one.
+        auto* t = c.world->registry().try_get<TransformComponent>(e);
+        if (t && (t->scale.x == 0.0f || t->scale.y == 0.0f || t->scale.z == 0.0f))
+            t->rotation = HE::localRotationForWorld(*c.world, e, turned);
+    }
+    else if (c.physics) moveBodies(c, e);
+    return true;
+}
+std::vector<::Engine::Entity> children(::Engine::Entity entity)
+{
+    std::vector<::Engine::Entity> out;
+    if (const HierarchyComponent* h = linksOf(entity))
+        for (const entt::entity c : h->children) out.emplace_back(static_cast<uint32_t>(c));
+    return out;
+}
+
 bool hasTag(::Engine::Entity entity, const std::string& tag) { return en::hasTag(detail::ctx(), entity.id(), tag); }
 void addTag(::Engine::Entity entity, const std::string& tag) { en::addTag(detail::ctx(), entity.id(), tag); }
 void removeTag(::Engine::Entity entity, const std::string& tag) { en::removeTag(detail::ctx(), entity.id(), tag); }
@@ -178,6 +240,43 @@ Vec3 scale(::Engine::Entity e) { return tf::getScale(detail::ctx(), e.id()); }
 void setScale(::Engine::Entity e, Vec3 s) { tf::setScale(detail::ctx(), e.id(), s); }
 Vec3 worldPosition(::Engine::Entity e) { return tf::getWorldPosition(detail::ctx(), e.id()); }
 void setWorldPosition(::Engine::Entity e, Vec3 p) { tf::setWorldPosition(detail::ctx(), e.id(), p); }
+// At the top level local IS world, and the triple stays spelt as it was set.
+Vec3 worldRotation(::Engine::Entity e)
+{
+    if (!Entity::parent(e).isValid()) return rotation(e);
+    return HE::eulerDegrees(glm::mat3_cast(
+        HE::worldRotationOf(*detail::ctx().world, static_cast<entt::entity>(e.id()))));
+}
+void setWorldRotation(::Engine::Entity e, Vec3 r)
+{
+    if (Entity::parent(e).isValid())
+        r = HE::localRotationForWorld(*detail::ctx().world, static_cast<entt::entity>(e.id()),
+                                      glm::quat(glm::radians(r)));
+    setRotation(e, r);   // moves the body along
+}
+void lookAt(::Engine::Entity e, Vec3 target)
+{
+    if (!e.isValid()) return;
+    // Solved in the parent's space: the forward axis then ends on the target even
+    // under a stretched parent, which a world rotation cannot promise. (Entity 0,
+    // "no parent", is the root: the identity.)
+    const glm::mat3 toLocal = glm::inverse(glm::mat3(HE::worldMatrixOf(
+        *detail::ctx().world, static_cast<entt::entity>(Entity::parent(e).id()))));
+    const Vec3  dir = toLocal * (target - worldPosition(e));
+    const float len = glm::length(dir);
+    if (!(len > 1e-6f) || !std::isfinite(len)) return;   // on the spot, or a parent scaled to zero
+    const Vec3 back = -dir / len;
+    Vec3 right = glm::cross(glm::normalize(toLocal * Vec3(0.0f, 1.0f, 0.0f)), back);
+    if (glm::length(right) < 1e-4f)
+    {
+        // Straight up or down says nothing about the heading: keep the present one.
+        const glm::mat3 now = glm::mat3_cast(glm::quat(glm::radians(rotation(e))));
+        right = now[0] - back * glm::dot(now[0], back);
+        if (glm::length(right) < 1e-4f) right = now[2] - back * glm::dot(now[2], back);
+    }
+    right = glm::normalize(right);
+    setRotation(e, HE::eulerDegrees(glm::mat3(right, glm::cross(back, right), back)));
+}
 // Entity 0 is the world root to HE::impl, but "no entity" here: -1 for it too.
 float distance(::Engine::Entity a, ::Engine::Entity b)
 {
@@ -200,6 +299,9 @@ Vec3 EntityTransform::scale() const                 { return Transform::scale(m_
 void EntityTransform::setScale(Vec3 s) const           { Transform::setScale(m_entity, s); }
 Vec3 EntityTransform::worldPosition() const         { return Transform::worldPosition(m_entity); }
 void EntityTransform::setWorldPosition(Vec3 p) const   { Transform::setWorldPosition(m_entity, p); }
+Vec3 EntityTransform::worldRotation() const         { return Transform::worldRotation(m_entity); }
+void EntityTransform::setWorldRotation(Vec3 r) const   { Transform::setWorldRotation(m_entity, r); }
+void EntityTransform::lookAt(Vec3 t) const             { Transform::lookAt(m_entity, t); }
 float EntityTransform::distance(const ::Engine::Entity& o) const { return Transform::distance(m_entity, o); }
 Vec3 EntityTransform::forward() const { return Transform::forward(::Engine::Entity(m_entity)); }
 Vec3 EntityTransform::right() const   { return Transform::right(::Engine::Entity(m_entity)); }

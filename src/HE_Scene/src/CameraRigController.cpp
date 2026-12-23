@@ -234,11 +234,20 @@ namespace {
 
         // Shake goes on the ANGLES the rig holds, and the quaternion is rebuilt
         // from them, so a blend slerps exactly what a non-blending frame writes.
-        // Roll (z) is otherwise always zero — this is the one thing that uses it.
         p.eulerDegrees = glm::vec3(rig.pitch, rig.yaw, 0.0f) + shake.rotationDegrees;
         p.rotation     = (shake.rotationDegrees == glm::vec3(0.0f))
                        ? lookRot
                        : glm::quat(glm::radians(p.eulerDegrees));
+
+        // ── Roll ─────────────────────────────────────────────────────────────
+        // About the line of sight, so on the quaternion's right-hand side. Added to
+        // the angles instead it would turn about the WORLD's Z (localMatrix applies Z
+        // last), which is a roll only while the camera looks along that axis.
+        if (rig.roll != 0.0f)
+        {
+            p.rotation     = p.rotation * glm::angleAxis(glm::radians(rig.roll), glm::vec3(0.0f, 0.0f, 1.0f));
+            p.eulerDegrees = HE::eulerDegrees(glm::mat3_cast(p.rotation));
+        }
 
         // ── FOV ──────────────────────────────────────────────────────────────
         // Base plus kick. The base stays untouched in the component; the sum

@@ -54,13 +54,19 @@ HE_ENGINE_ENUM(WidgetProperty, "UI",
     FocusedGlow, FocusedSheen, FocusedDesaturate, DisabledGlow, DisabledSheen, DisabledDesaturate,
     StartAngle, Thickness, Overscan, ValueLow, Duration, Fade,
     ArrowSize, DotSize, DotColor, ActiveDotColor,
-    PaddingLeft, PaddingTop, PaddingRight, PaddingBottom)
+    PaddingLeft, PaddingTop, PaddingRight, PaddingBottom,
+    TextShadowOffset, TextShadowColor, OutlineWidth, OutlineColor)
 
 } // namespace Engine::UI
 
 namespace Engine {
 
-namespace Content { using WidgetAsset = Asset<AssetKind::Widget>; }
+namespace Content {
+using WidgetAsset   = Asset<AssetKind::Widget>;
+using TextureAsset  = Asset<AssetKind::Texture>;
+using MaterialAsset = Asset<AssetKind::Material>;
+using FontAsset     = Asset<AssetKind::Font>;
+}
 
 class WidgetElement;
 
@@ -87,6 +93,7 @@ public:
     int  clearChildren(const std::string& parent) const;
     Widget child(const std::string& element) const;
     WidgetElement element(const std::string& name) const;
+    WidgetElement focusedElement() const;
     bool setListCount(const std::string& list, int count) const;
     int  listCount(const std::string& list) const;
     Widget listRow(const std::string& list, int index) const;
@@ -128,6 +135,14 @@ public:
     std::string text() const;
     void setText(const std::string& text) const;
     void setVisible(bool visible) const;
+    bool isEnabled() const;
+    void setEnabled(bool enabled) const;
+    float opacity() const;
+    void setOpacity(float opacity) const;
+    bool setImage(const Content::TextureAsset& texture) const;
+    bool setMaterial(const Content::MaterialAsset& material) const;
+    bool setFont(const Content::FontAsset& font) const;
+    bool focus() const;
     void setItems(const std::vector<std::string>& items) const;
     int  selectedIndex() const;
     std::string selectedText() const;
@@ -172,6 +187,27 @@ std::string text(::Engine::WidgetElement element);
 void setText(::Engine::WidgetElement element, const std::string& text);
 // Hiding a container hides what is in it.
 void setVisible(::Engine::WidgetElement element, bool visible);
+// The element's own Enabled. Off, it and everything in it is drawn dimmed and
+// takes no clicks, keys or focus; a disabled parent does that to it as well.
+bool isEnabled(::Engine::WidgetElement element);
+void setEnabled(::Engine::WidgetElement element, bool enabled);
+// Render Opacity, 0..1, for the element and everything in it. Setting it stops
+// a tween running on it. An element drawn with a material ignores it.
+float opacity(::Engine::WidgetElement element);
+void  setOpacity(::Engine::WidgetElement element, float opacity);
+// The picture of an Image, Panel or Button, its material, or the font of an
+// element with text (a Button's caption is an element of its own). An empty
+// asset clears it. A material covers the picture. False, and nothing changes,
+// when the element has no such slot or the asset does not load.
+bool setImage(::Engine::WidgetElement element, const Content::TextureAsset& texture);
+bool setMaterial(::Engine::WidgetElement element, const Content::MaterialAsset& material);
+bool setFont(::Engine::WidgetElement element, const Content::FontAsset& font);
+// Puts the keyboard and gamepad on it, as walking there with the arrows would.
+// Call it after show, showModal or openPopup: the last two start with nothing
+// focused. False when it cannot take them: disabled, hidden, at opacity 0,
+// scrolled out of its list, nothing to press, its widget not shown, or another
+// modal or popup open above it.
+bool focus(::Engine::WidgetElement element);
 // A ComboBox's options. The selection stays when it still fits, else it clears.
 // A ListView holds a count, not items: Widget::setListCount there.
 void setItems(::Engine::WidgetElement element, const std::vector<std::string>& items);
@@ -238,6 +274,9 @@ public:
     static ::Engine::Widget child(::Engine::Widget widget, const std::string& element);
     // The element called `name`; invalid when there is none.
     static ::Engine::WidgetElement element(::Engine::Widget widget, const std::string& name);
+    // The element the keyboard and gamepad are on; invalid when they are in
+    // another widget or nowhere, or this widget is hidden.
+    static ::Engine::WidgetElement focusedElement(::Engine::Widget widget);
     // The widget a HorizonCode object is the logic of (an embedded component's
     // self is the page it sits in); invalid for any other object.
     static ::Engine::Widget ofScript(const ::Engine::Object& script);
@@ -342,6 +381,7 @@ inline bool Widget::removeChild(const Widget& c) const { return UI::Widget::remo
 inline int  Widget::clearChildren(const std::string& p) const { return UI::Widget::clearChildren(*this, p); }
 inline Widget Widget::child(const std::string& e) const { return UI::Widget::child(*this, e); }
 inline WidgetElement Widget::element(const std::string& n) const { return UI::Widget::element(*this, n); }
+inline WidgetElement Widget::focusedElement() const { return UI::Widget::focusedElement(*this); }
 inline bool Widget::setListCount(const std::string& l, int c) const { return UI::Widget::setListCount(*this, l, c); }
 inline int  Widget::listCount(const std::string& l) const { return UI::Widget::listCount(*this, l); }
 inline Widget Widget::listRow(const std::string& l, int i) const { return UI::Widget::listRow(*this, l, i); }
@@ -365,6 +405,14 @@ inline WidgetElement WidgetElement::parent() const { return UI::WidgetElement::p
 inline std::string WidgetElement::text() const { return UI::WidgetElement::text(*this); }
 inline void WidgetElement::setText(const std::string& t) const { UI::WidgetElement::setText(*this, t); }
 inline void WidgetElement::setVisible(bool v) const { UI::WidgetElement::setVisible(*this, v); }
+inline bool WidgetElement::isEnabled() const { return UI::WidgetElement::isEnabled(*this); }
+inline void WidgetElement::setEnabled(bool v) const { UI::WidgetElement::setEnabled(*this, v); }
+inline float WidgetElement::opacity() const { return UI::WidgetElement::opacity(*this); }
+inline void WidgetElement::setOpacity(float v) const { UI::WidgetElement::setOpacity(*this, v); }
+inline bool WidgetElement::setImage(const Content::TextureAsset& t) const { return UI::WidgetElement::setImage(*this, t); }
+inline bool WidgetElement::setMaterial(const Content::MaterialAsset& m) const { return UI::WidgetElement::setMaterial(*this, m); }
+inline bool WidgetElement::setFont(const Content::FontAsset& f) const { return UI::WidgetElement::setFont(*this, f); }
+inline bool WidgetElement::focus() const { return UI::WidgetElement::focus(*this); }
 inline void WidgetElement::setItems(const std::vector<std::string>& i) const { UI::WidgetElement::setItems(*this, i); }
 inline int  WidgetElement::selectedIndex() const { return UI::WidgetElement::selectedIndex(*this); }
 inline std::string WidgetElement::selectedText() const { return UI::WidgetElement::selectedText(*this); }

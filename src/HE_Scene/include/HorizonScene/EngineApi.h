@@ -409,6 +409,11 @@ namespace physics {
         // index into the project's collision layers. Appended last, so a script
         // that never asked for it is unaffected.
         int       layer = 0;
+        // The touching point, the starting depth and the collider's surface text:
+        // PhysicsWorld::RaycastHit says what each means.
+        glm::vec3   contact{0.0f};
+        float       depth = 0.0f;
+        std::string surface;
     };
     RaycastHit raycast(Ctx&, const glm::vec3& origin, const glm::vec3& dir, float maxDist);
     // A sphere is what a ray is not: it has width, so it does not slip through
@@ -1572,6 +1577,7 @@ namespace audio {
     // it for as long as an application's live preview runs: the preview plays
     // no sound (every edit re-runs its OnInit).
     void setPlaybackHeld(bool held);
+    bool playbackHeld();
 
     // ── Per-instance transport, on the handle play()/playAt() returned ────────
     // Everything here is a no-op (or the neutral value) for a handle that is

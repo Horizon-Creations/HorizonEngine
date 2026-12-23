@@ -28,7 +28,9 @@
             </li>
             <li>
               <code>setVelocity</code> addresses the character controller when
-              there is one, otherwise the rigid body. On a character with a
+              there is one, otherwise the rigid body. A character's velocity is
+              relative to the ground it stands on, here and in
+              <code>velocity</code>. On a character with a
               Movement component the next frame overwrites the horizontal part with
               whatever <code>Locomotion.move</code> asked for (nothing = standing
               still), so use <code>setVelocity</code> on characters only without one.

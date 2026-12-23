@@ -15,13 +15,14 @@ struct Particle {
 // Per-instance changes on top of the particle asset's own values, applied every time the
 // config is resolved (ParticleSystem::resolveConfig): how a system that PLACES emitters
 // (the landscape water's spray at a fall) tunes each one — how strong,
-// how long, which way, how wide — while the look stays the asset's. The graph's own frame
+// how long, which way, how wide — while the look stays the asset's, and how a script
+// throttles a running one (Rendering::Effects). The graph's own frame
 // is "forward = +X, up = +Y, across = +Z"; `heading` turns it to a world direction.
 // Identity (the default) leaves the asset's config exactly as it is. Runtime, never saved:
 // whoever sets them sets them again.
 struct ParticleEmitterModifiers {
-    float     rateScale     = 1.0f;   // emit rate (and the pool's room with it)
-    float     lifetimeScale = 1.0f;   // lifetime min/max (and the pool's room with it)
+    float     rateScale     = 1.0f;   // emit rate (a looping pool grows with it)
+    float     lifetimeScale = 1.0f;   // lifetime min/max (a looping pool grows with it)
     float     sizeScale     = 1.0f;   // start/end size
     float     alphaScale    = 1.0f;   // start/end alpha (clamped to 1)
     float     spreadScale   = 1.0f;   // velocity spread (radians)
@@ -41,10 +42,16 @@ struct ParticleSystemComponent {
     // long to wait before destroying it by hand. Ignored while looping — an
     // emitter that never finishes would never be cleaned up either.
     bool     destroyWhenFinished = false;
+    // The initial velocity, its spread cone and the spawn area turn with the
+    // entity's world rotation (a thruster's flame). Off = they are world axes,
+    // whichever way the entity faces. Gravity stays the world's either way, and
+    // a particle already out keeps its path.
+    bool     followRotation = false;
     HE::UUID particleAssetId;   // references a ParticleGraphAsset authored in the
                                  // Particle Graph Editor — {} plays HE::ParticleGraph's
                                  // defaults (same values the old inline fields used).
-    // Runtime (never serialized): see ParticleEmitterModifiers. Set it, then markConfigDirty.
+    // Runtime (never serialized): see ParticleEmitterModifiers. Set it through
+    // ParticleSystem::setModifiers, or write it and call markConfigDirty.
     ParticleEmitterModifiers modifiers;
 
     // ── Runtime state (never serialized) ────────────────────────────────────────
@@ -69,6 +76,9 @@ struct ParticleSystemComponent {
     // ParticleSystem::markConfigDirty(component) after editing the referenced
     // asset's graph to force a re-resolve. RenderExtractor also reads from here.
     HE::ParticleEmitterConfig resolvedConfig;
+    // The same before `modifiers`, so that a throttle moving every frame scales what
+    // the graph once answered instead of rolling its random nodes again.
+    HE::ParticleEmitterConfig authoredConfig;
     HE::UUID                  resolvedFromAssetId;
     bool                       configDirty = true;
 

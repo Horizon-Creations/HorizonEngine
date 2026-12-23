@@ -9,6 +9,10 @@
 #include <Engine/World/Entity.h>
 #include "EngineImpl.h"
 #include "HorizonScene/HorizonWorld.h"
+#include "HorizonScene/UISystem.h"
+#include "HorizonScene/Components/UIElementComponent.h"
+#include "HorizonScene/Components/UIImageComponent.h"
+#include "ContentManager/ContentManager.h"
 #include "UIWidget/WidgetManager.h"
 #include "HorizonScene/ScriptContext.h"
 #include <cctype>
@@ -85,6 +89,16 @@ bool tween(::Engine::WidgetElement e, UI::WidgetProperty p, const HE::UIPropValu
                                                static_cast<HE::UIEase>(ease));
 }
 
+bool setAsset(::Engine::WidgetElement e, const char* prop, HE::AssetType type, const std::string& path)
+{
+    ElementKey k;
+    const HE::UIElement* el = live(e, k);
+    if (!el || !has(*el, prop, HE::UIPropType::String)) return false;
+    ContentManager* content = detail::ctx().content;
+    if (!path.empty() && (!content || content->assetType(content->loadAsset(path)) != type)) return false;
+    return manager()->setElementProp(static_cast<int>(k.widget), k.elem, prop, HE::UIPropValue::ofString(path));
+}
+
 } // namespace
 
 namespace detail {
@@ -149,6 +163,13 @@ int  Widget::clearChildren(::Engine::Widget x, const std::string& p) { return wi
     for (const auto& el : t->elements)
         if (el && el->name == name) return intern(x.id(), el->id);
     return {};
+}
+::Engine::WidgetElement Widget::focusedElement(::Engine::Widget x)
+{
+    WidgetManager* m = manager();
+    // A hidden widget keeps the focus for when it is shown again, but no key reaches it.
+    const int elem = m && m->isVisible(w(x)) && m->focusedWidget() == w(x) ? m->focusedElement() : 0;
+    return elem ? intern(x.id(), elem) : ::Engine::WidgetElement{};
 }
 
 ::Engine::Widget Widget::ofScript(const ::Engine::Object& script)
@@ -234,6 +255,39 @@ void setVisible(::Engine::WidgetElement e, bool v)
 {
     ElementKey k;
     if (live(e, k)) manager()->setElementProp(static_cast<int>(k.widget), k.elem, "Visible", HE::UIPropValue::ofBool(v));
+}
+bool isEnabled(::Engine::WidgetElement e)
+{
+    ElementKey k;
+    const HE::UIElement* el = live(e, k);
+    return el && el->enabled;
+}
+void setEnabled(::Engine::WidgetElement e, bool v)
+{
+    ElementKey k;
+    if (live(e, k)) manager()->setElementProp(static_cast<int>(k.widget), k.elem, "Enabled", HE::UIPropValue::ofBool(v));
+}
+float opacity(::Engine::WidgetElement e)
+{
+    ElementKey k;
+    const HE::UIElement* el = live(e, k);
+    return el ? el->renderOpacity : 0.0f;
+}
+void setOpacity(::Engine::WidgetElement e, float v)
+{
+    ElementKey k;
+    if (!live(e, k)) return;
+    // Or a fade still running would write over it on the next tick.
+    manager()->stopAnimations(static_cast<int>(k.widget), k.elem, "Render Opacity");
+    manager()->setElementProp(static_cast<int>(k.widget), k.elem, "Render Opacity", HE::UIPropValue::ofFloat(v));
+}
+bool setImage(::Engine::WidgetElement e, const Content::TextureAsset& t)     { return setAsset(e, "Texture", HE::AssetType::Texture, t.path()); }
+bool setMaterial(::Engine::WidgetElement e, const Content::MaterialAsset& m) { return setAsset(e, "Material", HE::AssetType::Material, m.path()); }
+bool setFont(::Engine::WidgetElement e, const Content::FontAsset& f)         { return setAsset(e, "Font", HE::AssetType::Font, f.path()); }
+bool focus(::Engine::WidgetElement e)
+{
+    ElementKey k;
+    return live(e, k) && manager()->focusIfUsable(static_cast<int>(k.widget), k.elem);
 }
 void setItems(::Engine::WidgetElement e, const std::vector<std::string>& items)
 {
@@ -327,6 +381,39 @@ Vec2 size(const ::Engine::Entity& e)                   { return HE::impl::ui::ge
 void setSize(const ::Engine::Entity& e, Vec2 s)        { HE::impl::ui::setSize(detail::ctx(), id(e), s); }
 bool setMaterialParam(const ::Engine::Entity& e, const std::string& n, Color v)
 { return HE::impl::ui::setMaterialParam(detail::ctx(), id(e), n, v); }
+namespace {
+// The entity's component, or null (gone entity, no world, none on it).
+template <typename T> T* component(const ::Engine::Entity& e)
+{
+    return e.isValid() ? detail::ctx().world->registry().try_get<T>(static_cast<entt::entity>(e.id())) : nullptr;
+}
+} // namespace
+bool setImage(const ::Engine::Entity& e, const Content::TextureAsset& t)
+{
+    auto* img = component<UIImageComponent>(e);
+    if (!img) return false;
+    HE::UUID texture;
+    if (t.isValid())
+    {
+        ContentManager* content = detail::ctx().content;
+        texture = content ? content->loadAsset(t.path()) : HE::UUID{};
+        if (texture == HE::UUID{} || !content->getTexture(texture)) return false;
+    }
+    img->textureAssetId = texture;
+    return true;
+}
+float rotation(const ::Engine::Entity& e)
+{
+    const auto* el = component<UIElementComponent>(e);
+    return el ? el->rotation : 0.0f;
+}
+void setRotation(const ::Engine::Entity& e, float degrees)
+{ if (auto* el = component<UIElementComponent>(e)) el->rotation = degrees; }
+Vec2 textSize(const ::Engine::Entity& e)
+{
+    HE::impl::Ctx& c = detail::ctx();
+    return c.world ? UISystem::textSize(*c.world, static_cast<entt::entity>(e.id()), c.content) : Vec2(0.0f);
+}
 } // namespace Hud
 
 EntityHud::EntityHud(const ::Engine::Entity& e) : m_entity(e.id()) {}
@@ -341,6 +428,10 @@ void EntityHud::setPosition(Vec2 p) const { Hud::setPosition(m_entity, p); }
 Vec2 EntityHud::size() const { return Hud::size(m_entity); }
 void EntityHud::setSize(Vec2 s) const { Hud::setSize(m_entity, s); }
 bool EntityHud::setMaterialParam(const std::string& n, Color v) const { return Hud::setMaterialParam(m_entity, n, v); }
+bool EntityHud::setImage(const Content::TextureAsset& t) const { return Hud::setImage(m_entity, t); }
+float EntityHud::rotation() const { return Hud::rotation(m_entity); }
+void  EntityHud::setRotation(float d) const { Hud::setRotation(m_entity, d); }
+Vec2 EntityHud::textSize() const { return Hud::textSize(m_entity); }
 
 namespace Theme {
 // The preference is kept by NAME in the engine (and its save files); the enum's

@@ -1,6 +1,7 @@
 #include "doctest.h"
 #include <HorizonScene/AudioEngine.h>
 #include <HorizonScene/AudioSystem.h>
+#include <HorizonScene/EngineApi.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <ContentManager/ContentManager.h>
 #include <Audio/AudioBusConfig.h>
@@ -424,6 +425,179 @@ TEST_CASE("AudioEngine: a bus EQ is live, and neutral is bit-identical whether o
 	CHECK(engine.removeBus("Music"));
 	CHECK_FALSE(engine.isPlaying(h2));
 	CHECK_FALSE(engine.setBusEq("Music", cut));     // gone
+	engine.shutdown();
+}
+
+// ─── The runtime low pass ────────────────────────────────────────────────────
+// What a game sets on a voice, a bus or the whole mix, over the project's EQ.
+
+namespace
+{
+	enum class Where { Voice, Bus, Master };
+
+	void setLowPass(AudioEngine& engine, Where where, uint64_t voice, float hz)
+	{
+		switch (where)
+		{
+		case Where::Voice:  engine.setSoundLowPass(voice, hz); break;
+		case Where::Bus:    engine.setBusRuntimeLowPass("Music", hz); break;
+		case Where::Master: engine.setMasterRuntimeLowPass(hz); break;
+		}
+	}
+
+	HE::AudioEq lowPassAt(float hz)
+	{
+		HE::AudioEq eq;
+		eq.bands = { band(HE::AudioEqBandType::LowPass, hz, 0.0f, 0.7071f) };
+		return eq;
+	}
+}
+
+TEST_CASE("AudioEngine: a low pass on a voice, a bus or the whole mix muffles it, and off is off bit for bit")
+{
+	for (const Where where : { Where::Voice, Where::Bus, Where::Master })
+	{
+		CAPTURE(static_cast<int>(where));
+		for (const int f : { 100, 600, 3000 })
+		{
+			CAPTURE(f);
+			AudioEngine engine;
+			REQUIRE(engine.init(true));
+			REQUIRE(engine.createBus("Music"));
+			const uint64_t h = engine.play(sineClip(48000, 48000, f), 1.0f, 1.0f, true, "Music");
+			REQUIRE(h != 0);
+			const std::vector<float> plain = pull(engine, 48000);   // one whole lap of the clip
+
+			setLowPass(engine, where, h, 600.0f);
+			pull(engine, 24000);
+			const double got = 20.0 * std::log10(rmsOf(pull(engine, 24000), 0, 24000) / rmsOf(plain, 24000, 48000));
+			CHECK(std::fabs(got - lowPassAt(600.0f).responseDb(f, 48000.0)) < 0.2);
+
+			setLowPass(engine, where, h, 0.0f);
+			pull(engine, 48000);
+			const std::vector<float> after = pull(engine, 48000);
+			// From frame 2 on: voice and bus delay by a frame each, and at the very
+			// start there is no lap before this one to fill them.
+			CHECK(std::equal(after.begin() + 4, after.end(), plain.begin() + 4));
+			engine.shutdown();
+		}
+	}
+}
+
+TEST_CASE("Engine::Audio: the low pass rows muffle a sound, a bus and the whole mix, at 800 Hz when left off")
+{
+	using HorizonCode::Value;
+	AudioEngine engine;
+	REQUIRE(engine.init(true));
+	REQUIRE(engine.createBus("Music"));
+	const uint64_t h = engine.play(sineClip(48000, 48000, 3000), 1.0f, 1.0f, true, "Music");
+	REQUIRE(h != 0);
+	HE::impl::Ctx c{};
+	c.audio = &engine;
+	auto level = [&] { pull(engine, 24000); return rmsOf(pull(engine, 24000), 0, 24000); };
+	const double plain = level();
+	const struct { const char* row; Value who; } rows[] = {
+		{ "Audio.Playback.Sound.setLowPass", Value::ofInt(static_cast<int>(h)) },
+		{ "Audio.Mixer.setLowPass", Value::ofString("Music") },
+		{ "Audio.Mixer.setLowPass", Value::ofString("Master") },
+	};
+	for (const auto& r : rows)
+	{
+		CAPTURE(std::string(r.row) + " " + r.who.s);
+		const HE::impl::ApiFn* fn = HE::impl::find(r.row);
+		REQUIRE(fn != nullptr);
+		fn->invoke(c, { r.who });
+		CHECK(std::fabs(20.0 * std::log10(level() / plain) - lowPassAt(800.0f).responseDb(3000.0, 48000.0)) < 0.2);
+		fn->invoke(c, { r.who, Value::ofFloat(0.0f) });
+		CHECK(level() == doctest::Approx(plain).epsilon(0.001));
+	}
+	engine.shutdown();
+}
+
+TEST_CASE("AudioEngine: switching and sweeping a low pass does not click")
+{
+	for (const Where where : { Where::Voice, Where::Bus, Where::Master })
+	{
+		CAPTURE(static_cast<int>(where));
+		AudioEngine engine;
+		REQUIRE(engine.init(true));
+		REQUIRE(engine.createBus("Music"));
+		// 100 Hz, well below every cutoff used here: nothing to hear but a click.
+		const uint64_t h = engine.play(sineClip(48000, 48000, 100), 1.0f, 1.0f, true, "Music");
+		REQUIRE(h != 0);
+		pull(engine, 100);   // the clip's own start out of silence
+
+		std::vector<float> mix = pull(engine, 4800);
+		for (const float hz : { 800.0f, 5000.0f, 1000.0f, 0.0f, 800.0f, 0.0f })
+		{
+			setLowPass(engine, where, h, hz);
+			const std::vector<float> part = pull(engine, 3111);
+			mix.insert(mix.end(), part.begin(), part.end());
+		}
+		// Every frame, a script's own ramp.
+		for (int i = 0; i < 60; ++i)
+		{
+			setLowPass(engine, where, h, 6000.0f - 80.0f * i);
+			const std::vector<float> part = pull(engine, 800);
+			mix.insert(mix.end(), part.begin(), part.end());
+		}
+		// A click is a bend in the line, the second difference: 4e-5 for this sine,
+		// 0.03 for a cutoff that jumps instead of gliding.
+		double worst = 0.0;
+		for (size_t i = 2; i < mix.size() / 2; ++i)
+			worst = std::max(worst, std::fabs(double(mix[i * 2]) - 2.0 * mix[(i - 1) * 2] + mix[(i - 2) * 2]));
+		CHECK(worst < 0.002);
+		engine.shutdown();
+	}
+}
+
+TEST_CASE("AudioEngine: a low pass set together with the start muffles the sound from its first sample")
+{
+	auto attack = [](bool muffled) {
+		AudioEngine engine;
+		REQUIRE(engine.init(true));
+		const uint64_t h = engine.play(sineClip(48000, 48000, 6000), 1.0f, 1.0f, true);
+		if (muffled) engine.setSoundLowPass(h, 300.0f);
+		const double level = rmsOf(pull(engine, 480), 0, 480);   // 10 ms
+		engine.shutdown();
+		return level;
+	};
+	CHECK(attack(true) < 0.02 * attack(false));
+}
+
+TEST_CASE("AudioEngine: a bus's runtime low pass sits on top of the project's EQ and is reset with the gains")
+{
+	AudioEngine engine;
+	REQUIRE(engine.init(true));
+	HE::AudioBusConfig cfg;
+	cfg.add("Music");
+	cfg.buses[0].eq.bands = { band(HE::AudioEqBandType::Peak, 1000.0f, -12.0f, 1.0f) };
+	engine.applyBusConfig(cfg);
+	const uint64_t h = engine.play(sineClip(48000, 48000, 1000), 1.0f, 1.0f, true, "Music");
+	REQUIRE(h != 0);
+	pull(engine, 24000);
+	const double eqOnly = rmsOf(pull(engine, 24000), 0, 24000);
+
+	engine.setBusRuntimeLowPass("Music", 500.0f);
+	engine.applyBusConfig(cfg);   // the mixer panel re-applies the project every frame
+	pull(engine, 24000);
+	const double both = rmsOf(pull(engine, 24000), 0, 24000);
+	CHECK(20.0 * std::log10(both / eqOnly) == doctest::Approx(lowPassAt(500.0f).responseDb(1000.0, 48000.0)).epsilon(0.02));
+
+	// And without the EQ only the low pass is left: neither is part of the other.
+	REQUIRE(engine.setBusEq("Music", HE::AudioEq{}));
+	CHECK_FALSE(engine.hasBusEq("Music"));
+	pull(engine, 24000);
+	CHECK(20.0 * std::log10(rmsOf(pull(engine, 24000), 0, 24000) / both) == doctest::Approx(12.0).epsilon(0.02));
+	REQUIRE(engine.setBusEq("Music", cfg.buses[0].eq));
+
+	engine.setMasterRuntimeLowPass(300.0f);
+	engine.resetRuntimeGains();
+	pull(engine, 24000);
+	CHECK(rmsOf(pull(engine, 24000), 0, 24000) == doctest::Approx(eqOnly).epsilon(0.001));
+	CHECK(engine.hasBusEq("Music"));
+	engine.setBusRuntimeLowPass("Nope", 500.0f);   // unknown: nothing, and no new bus
+	CHECK_FALSE(engine.hasBus("Nope"));
 	engine.shutdown();
 }
 

@@ -16,6 +16,8 @@
 #include <UIWidget/WidgetManager.h>
 #include <UIWidget/UIShortcut.h>
 #include <HorizonScene/EngineApi.h>
+#include <Engine/Context.h>
+#include <Engine/UI/Widget.h>
 #include <HorizonScene/WorldWidgetSystem.h>
 #include <HorizonRendering/WorldWidgetPlates.h>
 #include <HorizonRendering/RenderExtractor.h>
@@ -194,7 +196,12 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Selectable", UIPropType::Bool },
             { "Selection Color", UIPropType::Color },
             { "Align H", UIPropType::Int },
-            { "Align V", UIPropType::Int } } },
+            { "Align V", UIPropType::Int },
+            { "Text Shadow", UIPropType::Bool },
+            { "Text Shadow Offset", UIPropType::Vec2 },
+            { "Text Shadow Color", UIPropType::Color },
+            { "Outline Width", UIPropType::Float },
+            { "Outline Color", UIPropType::Color } } },
         // Three state colours and nothing else: a Button is a surface, and its
         // caption is a child element (Text/FontSize/Text Color went with it).
         { UIWidgetType::Button, {
@@ -12230,6 +12237,523 @@ TEST_CASE("Start Focus: shown with it focused; uiNavTarget is the walk the arrow
     REQUIRE(hud != 0);
     wm.showWidget(hud);
     CHECK(wm.focusedElement() == a);
+}
+
+namespace
+{
+    // A page of buttons at (0, 0), (0, 100), …, each 200 x 50, on a 400 x 400
+    // canvas drawn one to one.
+    HE::UIWidgetTree buttonPage(int count)
+    {
+        HE::UIWidgetTree t;
+        t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+        t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+        for (int i = 0; i < count; ++i)
+        {
+            HE::UIElement& e = *t.find(t.add(HE::UIWidgetType::Button));
+            HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+            e.posX = 0.0f; e.posY = 100.0f * i; e.sizeX = 200.0f; e.sizeY = 50.0f;
+            e.name = "B" + std::to_string(i);
+        }
+        return t;
+    }
+    HE::UUID registerNamedTexture(ContentManager& cm, const char* path)
+    {
+        TextureAsset a;
+        a.type = HE::AssetType::Texture; a.name = path; a.path = path;
+        a.width = a.height = 1; a.channels = 4;
+        a.data = { 255, 255, 255, 255 };
+        return cm.registerTexture(std::move(a));
+    }
+    bool drawsWith(WidgetManager& wm, HE::UUID UIRenderObject::*slot, const HE::UUID& id)
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        return std::any_of(out.begin(), out.end(), [&](const UIRenderObject& o) { return o.*slot == id; });
+    }
+}
+
+// The path is what a script writes; the picture is the asset it names. Writing
+// one without looking up the other left the old picture on screen for good.
+TEST_CASE("A texture or material set at run time is what the element draws with, from C++ and from a graph")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    const HE::UUID red  = registerNamedTexture(cm, "mem://tex/red.hasset");
+    const HE::UUID blue = registerNamedTexture(cm, "mem://tex/blue.hasset");
+    MaterialAsset m;
+    m.type = HE::AssetType::Material; m.name = "Glass"; m.path = "mem://mats/glass.hasset";
+    m.customShaderFragGlsl = "// shader";
+    const HE::UUID glass = cm.registerMaterial(std::move(m));
+
+    HE::UIWidgetTree t = buttonPage(1);
+    const int btn = t.elements[0]->id;
+    const int img = t.add(HE::UIWidgetType::Image);
+    HE::UIElement& e = *t.find(img);
+    HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+    e.posX = 0.0f; e.posY = 200.0f;
+    e.texture = "mem://tex/red.hasset";
+
+    // Clicking the button writes the blue one, the way a Set Property node does.
+    HorizonCode::Graph g;
+    HorizonCode::Node ev; ev.type = NodeType::Event; ev.s = "OnClicked"; ev.elem = btn;
+    const int evId = g.addNode(ev);
+    HorizonCode::Node lit; lit.type = NodeType::ConstString; lit.s = "mem://tex/blue.hasset";
+    const int litId = g.addNode(lit);
+    HorizonCode::Node set; set.type = NodeType::SetProperty; set.elem = img; set.s = "Texture"; set.propType = PinType::String;
+    const int setId = g.addNode(set);
+    REQUIRE(g.connect(evId, 0, setId, 0));
+    REQUIRE(g.connect(litId, 0, setId, 2));
+    registerWidget(cm, t, &g);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    REQUIRE(drawsWith(wm, &UIRenderObject::textureAssetId, red));
+
+    clickAt(wm, 50.0f, 25.0f);
+    CHECK(drawsWith(wm, &UIRenderObject::textureAssetId, blue));
+    CHECK_FALSE(drawsWith(wm, &UIRenderObject::textureAssetId, red));
+
+    REQUIRE(wm.setElementProp(id, img, "Texture", HE::UIPropValue::ofString("mem://tex/red.hasset")));
+    CHECK(drawsWith(wm, &UIRenderObject::textureAssetId, red));
+
+    REQUIRE(wm.setElementProp(id, img, "Material", HE::UIPropValue::ofString("mem://mats/glass.hasset")));
+    CHECK(drawsWith(wm, &UIRenderObject::materialAssetId, glass));
+    REQUIRE(wm.setElementProp(id, img, "Material", HE::UIPropValue::ofString("")));
+    CHECK_FALSE(drawsWith(wm, &UIRenderObject::materialAssetId, glass));
+
+    // A glow is a material the engine makes: Animate Color over zero seconds is
+    // how a script sets a colour, and it has to reach that one too.
+    const auto anyMaterial = [&]
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        return std::any_of(out.begin(), out.end(),
+                           [](const UIRenderObject& o) { return o.materialAssetId != HE::UUID{}; });
+    };
+    REQUIRE_FALSE(anyMaterial());
+    REQUIRE(wm.animate(id, btn, "Hovered Glow", HE::UIPropValue::ofColor({ 1.0f, 0.5f, 0.0f, 1.0f }), 0.0f));
+    CHECK(anyMaterial());
+}
+
+TEST_CASE("Focus: a menu put up again gets the keyboard back on the element it already had")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    const HE::UIWidgetTree t = buttonPage(2);
+    const int first = t.elements[0]->id;
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int menu    = createShown(wm, cm, "mem://w.hasset");
+    const int options = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(menu != 0);
+    REQUIRE(options != 0);
+    REQUIRE(wm.setFocus(menu, first));
+    REQUIRE(wm.setFocus(options, first));
+    REQUIRE(wm.focusedWidget() == options);
+    // Back to the menu, whose own element never lost the focus within it.
+    CHECK(wm.setFocus(menu, first));
+    CHECK(wm.focusedWidget() == menu);
+}
+
+TEST_CASE("Focus: Enter on a hidden widget's button presses nothing")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    const HE::UIWidgetTree t = buttonPage(1);
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int menu = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(menu != 0);
+    REQUIRE(wm.setFocus(menu, t.elements[0]->id));
+    REQUIRE(wm.activateFocused());
+    // The game runs now, and its jump button is the same key.
+    wm.hideWidget(menu);
+    CHECK_FALSE(wm.activateFocused());
+    wm.showWidget(menu);
+    CHECK(wm.activateFocused());
+}
+
+TEST_CASE("Focus: a hidden widget's text field takes no keys until it is back")
+{
+    TextFieldFixture f;
+    REQUIRE(f.wm.isEditingText());
+    f.wm.hideWidget(f.widget);
+    CHECK_FALSE(f.wm.isEditingText());      // or the game never gets its keys back
+    f.wm.inputText("x");
+    CHECK(f.text().empty());
+    f.wm.showWidget(f.widget);
+    f.wm.inputText("y");
+    CHECK(f.text() == "y");
+}
+
+TEST_CASE("Focus: clicking what a widget already had focused takes the keyboard back from another widget")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    registerWidget(cm, buttonPage(1), nullptr, "mem://menu.hasset");
+    HE::UIWidgetTree t = buttonPage(0);
+    const auto place = [&](HE::UIWidgetType type, float y) -> HE::UIElement&
+    {
+        HE::UIElement& e = *t.find(t.add(type));
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 200.0f; e.sizeY = 50.0f;
+        return e;
+    };
+    place(HE::UIWidgetType::TextInput, 0.0f);
+    auto& label = static_cast<HE::UIText&>(place(HE::UIWidgetType::Text, 100.0f));
+    label.selectable = true;
+    label.text = "Some text to copy";
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int chat = createShown(wm, cm, "mem://w.hasset");
+    const int menu = wm.createWidget(cm, "mem://menu.hasset");
+    REQUIRE(chat != 0);
+    REQUIRE(menu != 0);
+    // A menu that is opened, focused by its script, and closed again.
+    const auto menuInBetween = [&]
+    {
+        wm.showWidget(menu);
+        REQUIRE(wm.setFocus(menu, wm.tree(menu)->elements[0]->id));
+        wm.hideWidget(menu);
+    };
+    clickAt(wm, 50.0f, 25.0f);
+    REQUIRE(wm.isEditingText());
+    menuInBetween();
+    clickAt(wm, 50.0f, 25.0f);
+    CHECK(wm.isEditingText());
+
+    clickAt(wm, 20.0f, 125.0f);
+    REQUIRE(wm.isSelectingText());
+    menuInBetween();
+    clickAt(wm, 20.0f, 125.0f);
+    CHECK(wm.isSelectingText());
+    wm.hideWidget(chat);
+    CHECK_FALSE(wm.isSelectingText());      // the arrow keys are the game's again
+}
+
+TEST_CASE("Start Focus: a menu shown again after another one gets the keyboard back")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t = buttonPage(1);
+    t.startFocus = t.elements[0]->id;
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int menu    = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(wm.focusedWidget() == menu);
+    wm.hideWidget(menu);
+    const int options = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(wm.focusedWidget() == options);
+    wm.hideWidget(options);
+    wm.showWidget(menu);
+    CHECK(wm.focusedWidget() == menu);
+    CHECK(wm.activateFocused());
+    // Showing what is on screen anyway takes the keyboard from nobody.
+    wm.showWidget(options);
+    REQUIRE(wm.focusedWidget() == options);
+    wm.showWidget(menu);
+    CHECK(wm.focusedWidget() == options);
+}
+
+TEST_CASE("Focus: an OnUnfocused handler may create widgets, or put the focus somewhere itself")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    const HE::UIWidgetTree t = buttonPage(3);
+    const int b0 = t.elements[0]->id, b1 = t.elements[1]->id, b2 = t.elements[2]->id;
+    registerWidget(cm, t);
+
+    SUBCASE("creating widgets moves every widget the manager holds")
+    {
+        WidgetManager wm;
+        const int menu = createShown(wm, cm, "mem://w.hasset");
+        REQUIRE(wm.setFocus(menu, b0));
+        wm.setScriptEventSink([&](int, uint32_t, const char* event, const HorizonCode::Value&)
+        {
+            if (std::string(event) == "OnUnfocused")
+                for (int i = 0; i < 40; ++i) wm.createWidget(cm, "mem://w.hasset");
+        });
+        CHECK(wm.setFocus(menu, b1));
+        CHECK(wm.focusedElement() == b1);
+        CHECK(wm.setFocus(menu, 0));
+        CHECK(wm.focusedElement() == 0);
+    }
+    SUBCASE("back to the first button: heard once, and its choice stands")
+    {
+        WidgetManager wm;
+        const int menu = createShown(wm, cm, "mem://w.hasset");
+        REQUIRE(wm.setFocus(menu, b1));
+        int heard = 0;
+        wm.setScriptEventSink([&](int, uint32_t, const char* event, const HorizonCode::Value&)
+        { if (std::string(event) == "OnUnfocused" && ++heard < 10) wm.setFocus(menu, b0); });
+        CHECK_FALSE(wm.setFocus(menu, b2));
+        CHECK(heard == 1);
+        CHECK(wm.focusedElement() == b0);
+    }
+    SUBCASE("back to whatever just lost it: the focus stays put, without going round")
+    {
+        WidgetManager wm;
+        const int menu = createShown(wm, cm, "mem://w.hasset");
+        REQUIRE(wm.setFocus(menu, b1));
+        std::vector<std::pair<std::string, int>> heard;
+        wm.setScriptEventSink([&](int, uint32_t element, const char* event, const HorizonCode::Value&)
+        {
+            int widget = 0, elem = 0;
+            WidgetManager::elementOfHandle(element, widget, elem);
+            heard.emplace_back(event, elem);
+            if (heard.back().first == "OnUnfocused" && heard.size() < 10) wm.setFocus(widget, elem);
+        });
+        CHECK_FALSE(wm.setFocus(menu, b2));
+        CHECK(wm.focusedElement() == b1);
+        // b2 was only passed through and hears neither of the two.
+        CHECK(heard == std::vector<std::pair<std::string, int>>{ { "OnUnfocused", b1 }, { "OnFocused", b1 } });
+    }
+    SUBCASE("a dialog it opens keeps the keyboard, and gives it back when it closes")
+    {
+        WidgetManager wm;
+        const int menu   = createShown(wm, cm, "mem://w.hasset");
+        const int dialog = wm.createWidget(cm, "mem://w.hasset");
+        REQUIRE(wm.setFocus(menu, b0));
+        wm.setScriptEventSink([&](int widget, uint32_t, const char* event, const HorizonCode::Value&)
+        { if (widget == menu && std::string(event) == "OnUnfocused") wm.showModal(dialog); });
+        CHECK_FALSE(wm.setFocus(menu, b1));
+        CHECK(wm.focusedWidget() == dialog);
+        CHECK_FALSE(wm.activateFocused());
+        REQUIRE(wm.closeTopLayer());
+        CHECK(wm.focusedWidget() == menu);
+        CHECK(wm.focusedElement() == b1);
+    }
+    SUBCASE("so does another widget it moves the focus to")
+    {
+        WidgetManager wm;
+        const int menu  = createShown(wm, cm, "mem://w.hasset");
+        const int other = createShown(wm, cm, "mem://w.hasset");
+        REQUIRE(wm.setFocus(menu, b0));
+        wm.setScriptEventSink([&](int widget, uint32_t, const char* event, const HorizonCode::Value&)
+        { if (widget == menu && std::string(event) == "OnUnfocused") wm.setFocus(other, b2); });
+        CHECK_FALSE(wm.setFocus(menu, b1));
+        CHECK(wm.focusedWidget() == other);
+        CHECK(wm.focusedElement() == b2);
+    }
+}
+
+TEST_CASE("Engine::UI::WidgetElement: picture, material, font, enabled, opacity and focus from a script")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    const HE::UUID red = registerNamedTexture(cm, "mem://tex/red.hasset");
+    MaterialAsset m;
+    m.type = HE::AssetType::Material; m.name = "Glass"; m.path = "mem://mats/glass.hasset";
+    m.customShaderFragGlsl = "// shader";
+    const HE::UUID glass = cm.registerMaterial(std::move(m));
+
+    HE::UIWidgetTree t = buttonPage(2);
+    const auto addNamed = [&](HE::UIWidgetType type, const char* name)
+    {
+        HE::UIElement& e = *t.find(t.add(type));
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = 200.0f;
+        e.name = name;
+        return e.id;
+    };
+    addNamed(HE::UIWidgetType::Image, "Pic");
+    const int label = addNamed(HE::UIWidgetType::Text, "Label");
+    registerWidget(cm, t);
+
+    HorizonWorld world;
+    HE::impl::Ctx c{ &world, nullptr, &cm };
+    Engine::detail::CallerScope scope(c);
+    WidgetManager& wm = world.widgets();
+    const Engine::Widget w = Engine::UI::Widget::create("mem://w.hasset");
+    REQUIRE(w.isValid());
+    const int wid = static_cast<int>(w.id());
+    const Engine::WidgetElement b0 = w.element("B0"), b1 = w.element("B1"),
+                                pic = w.element("Pic"), text = w.element("Label");
+
+    // ── Focus ── a hidden menu does not take the keyboard, a shown one does.
+    CHECK_FALSE(b0.focus());
+    w.show();
+    CHECK_FALSE(w.focusedElement().isValid());
+    CHECK(b0.focus());
+    CHECK(w.focusedElement() == b0);
+    CHECK_FALSE(text.focus());                    // nothing to press on a label
+    CHECK(w.focusedElement() == b0);
+    CHECK_FALSE(Engine::WidgetElement{}.focus());
+    w.hide();
+    CHECK_FALSE(w.focusedElement().isValid());
+    w.show();
+    CHECK(w.focusedElement() == b0);
+
+    // ── Enabled ── dimmed, and no click, key or focus.
+    int clicks = 0;
+    wm.setScriptEventSink([&](int, uint32_t, const char* event, const HorizonCode::Value&)
+    { if (std::string(event) == "OnClicked") ++clicks; });
+    const auto colourOfB0 = [&]
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        for (const UIRenderObject& o : out)
+            if (o.position.x == 0.0f && o.position.y == 0.0f && o.size.x == 200.0f) return o.color;
+        return glm::vec4(-1.0f);
+    };
+    CHECK(b0.isEnabled());
+    clickAt(wm, 50.0f, 25.0f);
+    CHECK(clicks == 1);
+    const float usable = colourOfB0().r;
+    REQUIRE(usable > 0.0f);
+    b0.setEnabled(false);
+    CHECK_FALSE(b0.isEnabled());
+    CHECK(colourOfB0().r == doctest::Approx(usable * HE::kUIDisabledDim));
+    clickAt(wm, 50.0f, 25.0f);
+    CHECK_FALSE(wm.activateFocused());
+    CHECK(clicks == 1);
+    CHECK(b1.focus());
+    CHECK_FALSE(b0.focus());
+    b0.setEnabled(true);
+    clickAt(wm, 50.0f, 25.0f);
+    CHECK(clicks == 2);
+
+    // ── A dialog above holds the input ── the page behind cannot take it.
+    const Engine::Widget dialog = Engine::UI::Widget::create("mem://w.hasset");
+    dialog.showModal();
+    CHECK_FALSE(b0.focus());
+    CHECK(dialog.element("B0").focus());
+    CHECK(dialog.focusedElement() == dialog.element("B0"));
+    CHECK_FALSE(w.focusedElement().isValid());    // one keyboard, one place
+    dialog.destroy();
+
+    // ── Opacity ── clamped, and a fade under way does not write over it.
+    CHECK(b0.opacity() == doctest::Approx(1.0f));
+    REQUIRE(b0.animate(Engine::UI::WidgetProperty::RenderOpacity, 0.0f, 1.0f));
+    b0.setOpacity(0.5f);
+    wm.tick(0.5f);
+    CHECK(b0.opacity() == doctest::Approx(0.5f));
+    CHECK(colourOfB0().a == doctest::Approx(0.5f));
+    b0.setOpacity(3.0f);
+    CHECK(b0.opacity() == doctest::Approx(1.0f));
+
+    // ── Picture, material, font ── only where there is a slot for one.
+    CHECK(pic.setImage("mem://tex/red.hasset"));
+    CHECK(drawsWith(wm, &UIRenderObject::textureAssetId, red));
+    CHECK(pic.setMaterial("mem://mats/glass.hasset"));
+    CHECK(drawsWith(wm, &UIRenderObject::materialAssetId, glass));
+    CHECK(pic.setMaterial(""));
+    CHECK_FALSE(pic.setImage("mem://tex/none.hasset"));   // the old picture stays
+    CHECK(drawsWith(wm, &UIRenderObject::textureAssetId, red));
+    CHECK(pic.setImage(""));
+    CHECK_FALSE(drawsWith(wm, &UIRenderObject::textureAssetId, red));
+    CHECK_FALSE(text.setImage("mem://tex/red.hasset"));
+    CHECK_FALSE(text.setMaterial("mem://mats/glass.hasset"));
+    CHECK(wm.tree(wid)->find(label)->texture.empty());
+    CHECK_FALSE(text.setFont("mem://fonts/none.hasset"));
+    CHECK(wm.tree(wid)->find(label)->font.empty());
+    CHECK(text.setFont(""));
+    CHECK_FALSE(b0.setFont(""));                  // the caption is an element of its own
+    // An asset that loads but is another kind of thing changes nothing either.
+    REQUIRE(pic.setImage("mem://tex/red.hasset"));
+    CHECK_FALSE(pic.setImage("mem://mats/glass.hasset"));
+    CHECK_FALSE(pic.setMaterial("mem://tex/red.hasset"));
+    CHECK_FALSE(text.setFont("mem://tex/red.hasset"));
+    CHECK(drawsWith(wm, &UIRenderObject::textureAssetId, red));
+    CHECK(wm.tree(wid)->find(label)->font.empty());
+    {
+        std::ifstream ttf(std::string(HE_EDITOR_DEPS_DIR) + "/Fonts/Roboto_Condensed-Bold.ttf", std::ios::binary);
+        FontAsset font;
+        font.type = HE::AssetType::Font; font.name = "label_font"; font.path = "label_font.hasset"; font.size = 32;
+        font.fontData.assign(std::istreambuf_iterator<char>(ttf), std::istreambuf_iterator<char>());
+        REQUIRE_FALSE(font.fontData.empty());
+        REQUIRE(cm.saveAsset(font));
+    }
+    REQUIRE(wm.tree(wid)->find(label)->fontAtlasKey == 0);
+    CHECK(text.setFont("label_font.hasset"));
+    CHECK(wm.tree(wid)->find(label)->fontAtlasKey != 0);
+    CHECK(text.setFont(""));
+    CHECK(wm.tree(wid)->find(label)->fontAtlasKey == 0);
+
+    // A handle to nothing is harmless.
+    const Engine::WidgetElement none;
+    none.setEnabled(true); none.setOpacity(1.0f);
+    CHECK_FALSE(none.isEnabled());
+    CHECK_FALSE(none.setImage("mem://tex/red.hasset"));
+}
+
+TEST_CASE("Text: shadow and outline sit behind the letters, however the label draws, and are saved only once touched")
+{
+    enum Way { Plain, Rich, Selectable };
+    for (const Way way : { Plain, Rich, Selectable })
+    {
+        INFO("way " << static_cast<int>(way));
+        HE::UIText t;
+        t.text = "Hi";
+        t.color = { 1.0f, 1.0f, 1.0f, 0.5f };
+        t.richText   = way == Rich;
+        t.selectable = way == Selectable;
+        const auto draw = [&]
+        {
+            std::vector<UIRenderObject> out;
+            // Twice the canvas' size on screen, so canvas units show as doubled.
+            t.render({ 10.0f, 10.0f, 200.0f, 60.0f }, HE::UIElementRenderState{}, HE::UUID{}, 2.0f, out);
+            return out;
+        };
+        const std::vector<UIRenderObject> bare = draw();
+        REQUIRE(bare.size() == 2);
+
+        t.setPropAny("Text Shadow", HE::UIPropValue::ofBool(true));
+        t.setPropAny("Text Shadow Offset", HE::UIPropValue::ofVec2({ 3.0f, 1.0f }));
+        t.setPropAny("Text Shadow Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 0.0f, 0.5f }));
+        std::vector<UIRenderObject> out = draw();
+        REQUIRE(out.size() == 4);
+        CHECK(out[0].position.x == doctest::Approx(bare[0].position.x + 6.0f));
+        CHECK(out[0].position.y == doctest::Approx(bare[0].position.y + 2.0f));
+        CHECK(out[0].color == glm::vec4(1.0f, 0.0f, 0.0f, 0.25f));   // fades with the letters
+        CHECK(out[2].position == bare[0].position);                  // the letters, last
+        CHECK(out[3].color == bare[1].color);
+
+        t.setPropAny("Outline Width", HE::UIPropValue::ofFloat(1.0f));
+        CHECK(draw().size() == 2 + 2 + 8 * 2);
+        t.setPropAny("Text Shadow", HE::UIPropValue::ofBool(false));
+        out = draw();
+        REQUIRE(out.size() == 8 * 2 + 2);
+        CHECK(out[0].position.x == doctest::Approx(bare[0].position.x - 2.0f));
+        CHECK(out[16].position == bare[0].position);
+    }
+
+    HE::UIWidgetTree tree;
+    const int id = tree.add(HE::UIWidgetType::Text);
+    const std::string untouched = HE::uiWidgetTreeToJson(tree);
+    CHECK(untouched.find("textShadow") == std::string::npos);
+    CHECK(untouched.find("outline") == std::string::npos);
+    {
+        // A widget saved before the fields existed: it loads without either effect.
+        HE::UIWidgetTree old;
+        REQUIRE(HE::uiWidgetTreeFromJson(untouched, old));
+        const auto& o = static_cast<const HE::UIText&>(*old.find(id));
+        CHECK_FALSE(o.textShadow);
+        CHECK(o.textShadowOffset == glm::vec2(2.0f, 2.0f));
+        CHECK(o.textShadowColor == glm::vec4(0.0f, 0.0f, 0.0f, 0.6f));
+        CHECK(o.outlineWidth == 0.0f);
+        CHECK(o.outlineColor == glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+    }
+    auto& t = static_cast<HE::UIText&>(*tree.find(id));
+    t.textShadow = true;
+    t.textShadowOffset = { -1.0f, 4.0f };
+    t.textShadowColor = { 0.1f, 0.2f, 0.3f, 0.4f };
+    t.outlineWidth = 1.5f;
+    t.outlineColor = { 0.5f, 0.6f, 0.7f, 0.8f };
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(tree), back));
+    const auto& r = static_cast<const HE::UIText&>(*back.find(id));
+    CHECK(r.textShadow);
+    CHECK(r.textShadowOffset == t.textShadowOffset);
+    CHECK(r.textShadowColor == t.textShadowColor);
+    CHECK(r.outlineWidth == t.outlineWidth);
+    CHECK(r.outlineColor == t.outlineColor);
 }
 
 TEST_CASE("Variable bindings: a bound property follows the graph's variable every tick, with no node")

@@ -89,8 +89,9 @@ std::vector<Docs::Page> shippingPages()
 				  "A torch crackles from the moment the scene loads." },
 			}),
 			note("Something has to be listening", {
-				para("Add Component -> Audio Listener belongs on the camera. Without "
-				     "one there is no position to be spatial relative to."),
+				para("Without an Audio Listener the main camera hears. Add Component -> "
+				     "Audio Listener on another entity, the player for example, moves "
+				     "the ears there."),
 			}),
 		}));
 

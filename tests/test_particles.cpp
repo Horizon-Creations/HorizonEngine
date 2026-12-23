@@ -3,6 +3,9 @@
 #include <ContentManager/Assets.h>
 #include <ContentManager/DefaultAssets.h>
 #include <ParticleGraph/ParticleGraph.h>
+#include <Engine/Context.h>
+#include <Engine/World/Entity.h>
+#include <HorizonScene/EngineApi.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/ParticleSystem.h>
 #include <HorizonScene/PhysicsWorld.h>
@@ -729,6 +732,225 @@ TEST_CASE("ParticleSystem: a spawn strip spreads the births across it, a point e
     CHECK(lo >= -1.0001f);
     CHECK(hi <= 1.0001f);
     CHECK(xMax < 1e-4f);                  // only along the strip
+}
+
+TEST_CASE("ParticleSystem: followRotation turns the velocity and the spawn area with the entity, the live ones keep their path")
+{
+    ContentManager cm{ "." };
+    HE::ParticleEmitterConfig c;
+    c.emitRate = 200.0f; c.lifetimeMin = c.lifetimeMax = 50.0f; c.maxParticles = 4000;
+    c.initialVelocity[0] = 0.0f; c.initialVelocity[1] = 0.0f; c.initialVelocity[2] = 3.0f;   // out of the back
+    c.velocitySpread = 0.0f;
+    c.gravity[1] = 0.0f;
+    c.spawnHalfA[0] = 0.5f;              // a slit across the entity
+    const auto run = [&](bool follow, glm::vec3 parentRot, glm::vec3 rot, auto&& check) {
+        HorizonWorld world;
+        auto& reg = world.registry();
+        const auto parent = world.createEntity("ship");
+        const auto e      = world.createEntity("nozzle");
+        TransformComponent pt; pt.rotation = parentRot;
+        reg.emplace<TransformComponent>(parent, pt);
+        TransformComponent t;  t.rotation = rot;
+        reg.emplace<TransformComponent>(e, t);
+        world.reparentEntity(e, parent);
+        ParticleSystemComponent ps;
+        ps.configDirty    = false;
+        ps.resolvedConfig = c;
+        ps.followRotation = follow;
+        reg.emplace<ParticleSystemComponent>(e, ps);
+        ParticleSystem::update(world, cm, 0.1f);
+        check(world, e, reg.get<ParticleSystemComponent>(e));
+    };
+    const glm::quat q = glm::quat(glm::radians(glm::vec3(0.0f, 90.0f, 0.0f)))
+                      * glm::quat(glm::radians(glm::vec3(90.0f, 0.0f, 0.0f)));
+    run(true, { 0, 90, 0 }, { 90, 0, 0 }, [&](HorizonWorld& world, Entity e, ParticleSystemComponent& ps) {
+        REQUIRE(ps.particles.size() >= 15u);
+        const glm::vec3 vel = q * glm::vec3(0.0f, 0.0f, 3.0f), slit = q * glm::vec3(1.0f, 0.0f, 0.0f);
+        float along = 0.0f;
+        for (const Particle& p : ps.particles)
+        {
+            CHECK(glm::length(p.velocity - vel) < 1e-4f);
+            const float s = glm::dot(p.position, slit);
+            CHECK(glm::length(p.position - slit * s) < 1e-4f);
+            along = std::max(along, std::abs(s));
+        }
+        CHECK(along > 0.2f);
+        CHECK(ps.resolvedConfig.initialVelocity[2] == 3.0f);   // what is turned is a copy
+
+        // The nozzle swings: what is out flies on as it did, what comes now goes the new way.
+        const size_t old = ps.particles.size();
+        world.registry().get<TransformComponent>(e).rotation = {};
+        ParticleSystem::update(world, cm, 0.1f);
+        REQUIRE(ps.particles.size() > old);
+        CHECK(glm::length(ps.particles[0].velocity - vel) < 1e-4f);
+        CHECK(glm::length(ps.particles.back().velocity - glm::vec3(3.0f, 0.0f, 0.0f)) < 1e-4f);
+
+        // A burst goes the same way (EngineApi's particle::burst hands this config in).
+        std::vector<Particle> pool;
+        float acc = 0.0f; int emitted = 0; std::mt19937 rng{ 1 };
+        ParticleSystem::burst({ pool, acc, emitted, rng }, ParticleSystem::emissionConfig(world, e, ps), {}, 3);
+        REQUIRE(pool.size() == 3u);
+        CHECK(glm::length(pool[0].velocity - glm::vec3(3.0f, 0.0f, 0.0f)) < 1e-4f);
+    });
+    // Off, a turned entity emits what an unturned one does, number for number.
+    std::vector<Particle> plain;
+    run(false, {}, {}, [&](HorizonWorld&, Entity, ParticleSystemComponent& ps) { plain = ps.particles; });
+    run(false, { 0, 90, 0 }, { 90, 0, 0 }, [&](HorizonWorld&, Entity, ParticleSystemComponent& ps) {
+        REQUIRE(ps.particles.size() == plain.size());
+        for (size_t i = 0; i < plain.size(); ++i)
+        {
+            CHECK(ps.particles[i].velocity == plain[i].velocity);
+            CHECK(ps.particles[i].position == plain[i].position);
+        }
+    });
+}
+
+TEST_CASE("Effects: a script throttles one running emitter, and the authored effect comes back at 1")
+{
+    ContentManager cm;
+    HorizonWorld world;
+    auto& reg = world.registry();
+    const auto e = world.createEntity("thruster");
+    reg.emplace<TransformComponent>(e, TransformComponent{});
+    ParticleSystemComponent init;
+    init.particleAssetId = makeConfiguredParticleAsset(cm, /*emitRate*/100.0f, /*ltMin*/1.0f, /*ltMax*/1.0f,
+        /*maxP*/120, /*vel*/{0,2,0}, /*spread*/0.0f, /*gravity*/{0,0,0});
+    {   // The start size is rolled by the graph: a throttle must not roll it again.
+        HE::ParticleGraph g;
+        ParticleGraphAsset* asset = cm.getParticleGraphMutable(init.particleAssetId);
+        REQUIRE(asset);
+        REQUIRE(HE::particleGraphFromJson(asset->nodeGraphJson, g));
+        const int r = g.addNode(HE::ParticleNodeType::RandomRange);
+        g.findNode(r)->p[0] = 0.1f; g.findNode(r)->p[1] = 0.9f;
+        int out = 0;
+        for (const auto& n : g.nodes) if (n.type == HE::ParticleNodeType::EmitterOutput) out = n.id;
+        REQUIRE(g.connect(r, 0, out, 3));
+        asset->nodeGraphJson = HE::particleGraphToJson(g);
+    }
+    reg.emplace<ParticleSystemComponent>(e, init);
+    auto& ps = reg.get<ParticleSystemComponent>(e);
+
+    HE::impl::Ctx ctx{ &world, nullptr, &cm };
+    Engine::detail::CallerScope scope(ctx);
+    const Engine::ParticleEmitter fx = Engine::Entity(static_cast<uint32_t>(e)).particleEmitter();
+    const auto seconds = [&](float s) {
+        for (int i = 0, n = static_cast<int>(std::lround(s * 60.0f)); i < n; ++i)
+            ParticleSystem::update(world, cm, 1.0f / 60.0f);
+    };
+    fx.setSpeedScale(2.0f);                  // before the first update: kept until the config is there
+    seconds(2.0f);
+    const float size = ps.resolvedConfig.startSize;
+    CHECK(size >= 0.1f);
+    CHECK(ps.particles.back().velocity.y == doctest::Approx(4.0f));
+    CHECK(ps.particles.size() == doctest::Approx(100).epsilon(0.05));
+
+    fx.setSizeScale(3.0f);
+    CHECK(ps.resolvedConfig.startSize == doctest::Approx(size * 3.0f));
+    fx.setSizeScale(1.0f);
+    CHECK(ps.resolvedConfig.startSize == size);
+    fx.setSpeedScale(1.0f);
+    seconds(0.1f);
+    CHECK(ps.particles.back().velocity.y == doctest::Approx(2.0f));
+
+    // Throttled down, the flame thins out from the nozzle on; it does not stop until
+    // the old particles are gone (which is what a pool shrunk with the rate did).
+    fx.setRateScale(0.3f);
+    seconds(0.2f);
+    CHECK(ps.particles.back().lifetime > 0.9f);
+    seconds(2.0f);
+    CHECK(ps.particles.size() == doctest::Approx(30).epsilon(0.1));
+
+    // Shut for a while and opened again: the rate, not a pool's worth in one frame.
+    fx.setRateScale(0.0f);
+    seconds(5.0f);
+    CHECK(ps.particles.empty());
+    CHECK(ps.playing);
+    fx.setRateScale(1.0f);
+    seconds(1.0f / 60.0f);
+    CHECK(ps.particles.size() <= 3u);
+    seconds(2.0f);
+    CHECK(ps.particles.size() == doctest::Approx(100).epsilon(0.05));
+
+    // Longer lives and a higher rate find room; a refreshed config keeps the factors.
+    fx.setLifetimeScale(3.0f);
+    fx.setRateScale(2.0f);
+    ParticleSystem::markConfigDirty(ps);
+    seconds(4.0f);
+    CHECK(ps.particles.size() == doctest::Approx(600).epsilon(0.05));
+
+    // Nonsense is 0, not a pool of 2^31.
+    fx.setRateScale(-1.0f);
+    CHECK(ps.resolvedConfig.emitRate == 0.0f);
+    fx.setRateScale(std::numeric_limits<float>::infinity());
+    CHECK(ps.resolvedConfig.emitRate == 0.0f);
+    Engine::ParticleEmitter(4242u).setRateScale(2.0f);   // no such emitter: nothing happens
+}
+
+TEST_CASE("Effects: a boost that ends leaves no gap at the nozzle, and the authored pool comes back")
+{
+    // Back from a factor ABOVE 1 the pool holds more than the authored one may. The
+    // second emitter is authored to run at its cap, which has to hold again as well.
+    for (const bool byLifetime : { false, true })
+        for (const int authoredMax : { 120, 60 })
+        {
+            CAPTURE(byLifetime); CAPTURE(authoredMax);
+            ContentManager cm;
+            HorizonWorld world;
+            const auto e = world.createEntity("thruster");
+            world.registry().emplace<TransformComponent>(e, TransformComponent{});
+            ParticleSystemComponent init;
+            init.particleAssetId = makeConfiguredParticleAsset(cm, 100.0f, 1.0f, 1.0f, authoredMax, {0,2,0}, 0.0f, {0,0,0});
+            world.registry().emplace<ParticleSystemComponent>(e, init);
+            auto& ps = world.registry().get<ParticleSystemComponent>(e);
+            HE::impl::Ctx ctx{ &world, nullptr, &cm };
+            Engine::detail::CallerScope scope(ctx);
+            const Engine::ParticleEmitter fx(static_cast<uint32_t>(e));
+            const auto boost = [&](float f) { byLifetime ? fx.setLifetimeScale(f) : fx.setRateScale(f); };
+
+            boost(3.0f);
+            for (int i = 0; i < 240; ++i) ParticleSystem::update(world, cm, 1.0f / 60.0f);
+            REQUIRE(ps.particles.size() > static_cast<size_t>(authoredMax) * 2);
+
+            boost(1.0f);
+            float oldestNewborn = 1.0f;
+            for (int i = 0; i < 60; ++i)
+            {
+                ParticleSystem::update(world, cm, 1.0f / 60.0f);
+                if (i >= 5) oldestNewborn = std::min(oldestNewborn, ps.particles.back().lifetime);
+            }
+            // At its cap an emitter fills up and then waits for deaths, boosted or not:
+            // 60 at 100 a second is 0.6 s of births and 0.4 s of nothing, as authored.
+            CHECK(oldestNewborn > (authoredMax < 100 ? 0.6f : 0.9f));
+            CHECK(ps.particles.back().maxLifetime == doctest::Approx(1.0f));
+            for (int i = 0; i < 180; ++i) ParticleSystem::update(world, cm, 1.0f / 60.0f);
+            CHECK(ps.particles.size() == doctest::Approx(std::min(100, authoredMax)).epsilon(0.05));
+        }
+}
+
+TEST_CASE("Effects: a one-shot throttled to 0 waits, and its burst stays as large as authored")
+{
+    ContentManager cm;
+    HorizonWorld world;
+    auto& reg = world.registry();
+    const auto e = world.createEntity("puff");
+    reg.emplace<TransformComponent>(e, TransformComponent{});
+    ParticleSystemComponent init;
+    init.particleAssetId = makeConfiguredParticleAsset(cm, 60.0f, 0.2f, 0.2f, 6, {0,2,0}, 0.0f, {0,0,0}, /*looping*/false);
+    init.destroyWhenFinished = true;
+    reg.emplace<ParticleSystemComponent>(e, init);
+    HE::impl::Ctx ctx{ &world, nullptr, &cm };
+    Engine::detail::CallerScope scope(ctx);
+    const Engine::ParticleEmitter fx(static_cast<uint32_t>(e));
+
+    fx.setRateScale(0.0f);
+    for (int i = 0; i < 60; ++i) ParticleSystem::update(world, cm, 1.0f / 60.0f);
+    REQUIRE(reg.valid(e));
+    CHECK(fx.isPlaying());
+    fx.setRateScale(2.0f);
+    for (int i = 0; i < 6; ++i) ParticleSystem::update(world, cm, 1.0f / 60.0f);
+    CHECK(reg.get<ParticleSystemComponent>(e).emitted == 6);
+    for (int i = 0; i < 60; ++i) ParticleSystem::update(world, cm, 1.0f / 60.0f);
+    CHECK_FALSE(reg.valid(e));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

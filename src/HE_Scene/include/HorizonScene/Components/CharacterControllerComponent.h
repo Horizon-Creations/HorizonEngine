@@ -39,7 +39,19 @@ struct CharacterControllerComponent {
     uint8_t   collisionLayer = 3;
 
     // Runtime state — written back by PhysicsWorld::step()
-    glm::vec3 velocity    = {};      // current velocity (m/s), writable
+    //
+    // The character's OWN velocity (m/s), relative to the ground it stands on:
+    // standing on a moving ship reads zero, and so does riding a lift. In the
+    // air the vertical part is the real one. Its velocity in the world is always
+    // velocity + groundVelocity.
+    glm::vec3 velocity    = {};
+    // What the ground adds: the velocity of the body under the feet, and after a
+    // jump off it the horizontal part of it, kept until the next landing. Apart
+    // from `velocity` because every mover (MovementSystem, navigation, root
+    // motion) rewrites that one each frame, in the air as well. A body that is
+    // teleported from step to step has no velocity and carries nobody; nor does a
+    // dynamic one lighter than `mass`, which the character kicks about itself.
+    glm::vec3 groundVelocity = {};
     bool      isGrounded  = false;
     // Seconds of simulated time since the feet last left the ground, and at the
     // same time the COYOTE CREDIT a jump spends: PhysicsWorld::jumpCharacter()

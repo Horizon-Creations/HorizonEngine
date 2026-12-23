@@ -3497,9 +3497,11 @@ void drawDetails(State& st, AppContext& ctx)
 		{
 			for (const UIPropDesc& pd : n->allProperties())
 			{
-				// A list has no single value to bind, and a property that names
-				// an asset is resolved when it is set, not every frame.
-				if (pd.type == UIPropType::StringList || HE::uiPropChangesAssets(pd.name)) continue;
+				// A list has no single value to bind, and a property that decides
+				// the material may build a shader for every new value. A picture is
+				// only looked up.
+				if (pd.type == UIPropType::StringList ||
+				    (HE::uiPropChangesAssets(pd.name) && pd.name != "Texture")) continue;
 				if (!ImGui::BeginMenu(pd.name.c_str())) continue;
 				for (const HorizonCode::Variable& v : st.graph.variables)
 				{

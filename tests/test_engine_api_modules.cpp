@@ -391,6 +391,49 @@ TEST_CASE("Engine::Rendering::Camera: enums for the rig, a CameraShake handle fo
     CHECK(HE::impl::cpp::callExpr(*play, "api", { "p" }) ==
           "Engine::Rendering::Camera::playShake(static_cast<::Engine::Rendering::Camera::ShakePreset>(p))");
 
+    // Shoulder, pivot, roll, and the way into the picture and back, by row and by Lua.
+    {
+        auto row = [&](const char* id, std::vector<Value> a = {}) { return HE::impl::find(id)->invoke(c, a); };
+        const auto& rig = world.registry().get<CameraRigComponent>(cam);
+        row("Rendering.Camera.setArmOffset", { Value::ofVec3({ -0.5f, 0.25f, 0.0f }) });
+        CHECK(rig.armOffset == glm::vec3(-0.5f, 0.25f, 0.0f));
+        CHECK(row("Rendering.Camera.armOffset")[0].v3 == rig.armOffset);
+        row("Rendering.Camera.setPivotOffset", { Value::ofVec3({ 0.0f, 1.0f, 0.0f }) });
+        CHECK(rig.pivotOffset == glm::vec3(0.0f, 1.0f, 0.0f));
+        CHECK(row("Rendering.Camera.pivotOffset")[0].v3 == rig.pivotOffset);
+        row("Rendering.Camera.setRigRoll", { Value::ofFloat(12.5f) });
+        CHECK(rig.roll == 12.5f);
+        CHECK(row("Rendering.Camera.rigRoll")[0].f == 12.5f);
+
+        // The camera is at the origin, looking down -Z.
+        const auto at = row("Rendering.Camera.worldToScreen", { Value::ofVec3({ 1.0f, 1.0f, -5.0f }) });
+        REQUIRE(at.size() == 3);
+        CHECK((at[0].v2.x > 0.5f && at[0].v2.x < 1.0f));   // right
+        CHECK((at[0].v2.y < 0.5f && at[0].v2.y > 0.0f));   // and up
+        CHECK(at[1].b);
+        CHECK(at[2].b);
+        const auto ray = row("Rendering.Camera.screenToRay", { at[0] });
+        REQUIRE(ray.size() == 2);
+        CHECK(ray[0].v3 == glm::vec3(0.0f));
+        CHECK(glm::length(ray[1].v3 - glm::normalize(glm::vec3(1.0f, 1.0f, -5.0f))) < 1e-4f);
+
+        ScriptContext ctx(world);
+        const bool ran = ctx.engine().exec(
+            "local C = Engine.Rendering.Camera\n"
+            "C.setRigRoll(C.rigRoll() * 2)\n"
+            "C.setArmOffset(Engine.Vec3(-C.armOffset().x, 0, 0))\n"
+            "local at, front, on = C.worldToScreen(Engine.Vec3(0, 0, 5))\n"
+            "_G._behind = (at.x == 0.5 and not front and not on) and 1 or 0\n"
+            "local from, dir = C.screenToRay(Engine.Vec2(0.5, 0.5))\n"
+            "_G._z = dir.z\n");
+        INFO("lua said: " << ctx.engine().lastError());
+        REQUIRE(ran);
+        CHECK(rig.roll == 25.0f);
+        CHECK(rig.armOffset == glm::vec3(0.5f, 0.0f, 0.0f));
+        CHECK(ctx.engine().getGlobalNumber("_behind") == 1.0);
+        CHECK(ctx.engine().getGlobalNumber("_z") == doctest::Approx(-1.0));
+    }
+
     // Without a rig: nothing shakes, and the handle says so.
     HorizonWorld bare;
     mainCamera(bare, false);
@@ -543,10 +586,17 @@ TEST_CASE("Engine::Rendering::Effects and Material: the entity's emitter and mat
         "_G._n = em:burst(4)\n"
         "_G._playing = em:isPlaying() and 1 or 0\n"
         "_G._same = (em.id == e.id) and 1 or 0\n"
+        "em:setRateScale(0.5); em:setSpeedScale(2); em:setSizeScale(3); em:setLifetimeScale(4)\n"
+        "em:setRateScale()\n"                                            // left off = as authored
         "_G._ok = e:material():setParam('Tint', 1, 0, 0, 1) and 1 or 0\n"));
     CHECK(engine.getGlobalNumber("_n") == doctest::Approx(4.0));
     CHECK(engine.getGlobalNumber("_playing") == doctest::Approx(1.0));
     CHECK(engine.getGlobalNumber("_same") == doctest::Approx(1.0));
+    const ParticleEmitterModifiers& m = world.registry().get<ParticleSystemComponent>(fx).modifiers;
+    CHECK(m.rateScale == 1.0f);
+    CHECK(m.velocityScale == glm::vec3(2.0f));
+    CHECK(m.sizeScale == 3.0f);
+    CHECK(m.lifetimeScale == 4.0f);
     CHECK(engine.getGlobalNumber("_ok") == doctest::Approx(0.0));   // no material on it
     // No e:effects() view and no e:camera(): accessors are members, Camera takes no handle.
     REQUIRE(engine.exec("local e = Engine.World.Entity.findByName('Fx')\n"
@@ -580,6 +630,20 @@ TEST_CASE("Engine API handles in HorizonCode: an emitter wire does not land on a
     k.type = HorizonCode::NodeType::ConstInt;
     const int konst = g.addNode(k);
     CHECK(g.connect(konst, 0, valid, 0));
+
+    // A list of asset pins takes any text list, and a list of handles goes through
+    // For Each to a row of that handle. Exec rows: in 0, out 1, then the data pins.
+    const int texts  = g.addNode(engineNode("Input.Actions.rebindConflicts"));   // pure: player 0, actions 1
+    const int layers = g.addNode(engineNode("Audio.Playback.playLayers"));       // layers 2 … sounds 5
+    const int fade   = g.addNode(engineNode("Audio.Playback.Sound.fadeTo"));
+    HorizonCode::Node loop;
+    loop.type = HorizonCode::NodeType::ForEach;
+    const int each = g.addNode(loop);
+    CHECK(g.connect(texts, 1, layers, 2));
+    HorizonCode::adoptForEachElementType(g, layers, 5, each, 3);
+    CHECK(g.connect(layers, 5, each, 3));
+    CHECK(g.connect(each, 4, fade, 2));
+    CHECK_FALSE(g.connect(layers, 5, fade, 2));   // the list is no Sound
 }
 
 TEST_CASE("Engine::Core::String: UTF-8 characters, not bytes, from C++ and the registry")
@@ -748,7 +812,7 @@ TEST_CASE("Engine::World::Entity and Transform: free functions, members and view
     // Lua: methods on the handle, the transform as a view.
     ScriptContext ctx(world);
     auto& engine = ctx.engine();
-    REQUIRE(engine.exec(
+    const bool ran = engine.exec(
         "local e = Engine.World.Entity.findByName('Hero')\n"
         "_G._name = e:name()\n"
         "e:transform():setPosition(Engine.Vec3(7, 0, 0))\n"
@@ -757,7 +821,36 @@ TEST_CASE("Engine::World::Entity and Transform: free functions, members and view
         "local s = Engine.World.Entity.spawn(e, 'Kid')\n"
         "_G._kid = s:isValid() and 1 or 0\n"
         "s:destroy()\n"
-        "_G._gone = s:isValid() and 1 or 0\n"));
+        "_G._gone = s:isValid() and 1 or 0\n"
+        // The hierarchy and the world rotation: Hero at (7, 0, 0) turned 90, Other at (3, 4, 0).
+        "local o = Engine.World.Entity.findByName('Other')\n"
+        "_G._set = o:setParent(e) and 1 or 0\n"                        // Keep World left off = on
+        "_G._stays = o:transform():worldPosition().x\n"
+        "_G._up = o:parent().id == e.id and 1 or 0\n"
+        "_G._first = Engine.Entity.new(e:children()[1]):name()\n"      // a list of ids
+        "e:transform():setRotation(0, 180, 0)\n"
+        "_G._yaw = o:transform():worldRotation().y\n"
+        "o:transform():setWorldRotation(Engine.Vec3(0, 30, 0))\n"
+        "_G._local = o:transform():rotation().y\n"
+        "o:transform():lookAt(o:transform():worldPosition() + Engine.Vec3(4, 0, 0))\n"
+        "_G._fx = o:transform():forward().x\n"
+        "_G._cycle = e:setParent(o) and 1 or 0\n"
+        "_G._free = (o:setParent(0) and not o:parent():isValid()) and 1 or 0\n"
+        "_G._kept = o:transform():position().z\n"
+        "_G._back = o:setParent(e, false) and o:transform():worldPosition().z or 0\n");
+    INFO("lua said: " << engine.lastError());
+    REQUIRE(ran);
+    CHECK(engine.getGlobalNumber("_set") == 1.0);
+    CHECK(engine.getGlobalNumber("_stays") == doctest::Approx(3.0));
+    CHECK(engine.getGlobalNumber("_up") == 1.0);
+    CHECK(engine.getGlobalString("_first") == "Other");
+    CHECK(engine.getGlobalNumber("_yaw") == doctest::Approx(90.0));    // Hero turned another 90
+    CHECK(engine.getGlobalNumber("_local") == doctest::Approx(-150.0));
+    CHECK(engine.getGlobalNumber("_fx") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_cycle") == 0.0);
+    CHECK(engine.getGlobalNumber("_free") == 1.0);
+    CHECK(engine.getGlobalNumber("_kept") == doctest::Approx(4.0));    // swung round with Hero to (7, 4, 4)
+    CHECK(engine.getGlobalNumber("_back") == doctest::Approx(-4.0));   // (7, 4, 4) as the offset now, under yaw 180
     CHECK(engine.getGlobalString("_name") == "Hero");
     CHECK(engine.getGlobalNumber("_x") == doctest::Approx(7.0));
     CHECK(engine.getGlobalNumber("_d") == doctest::Approx(std::sqrt(32.0)));   // (7,0,0) to (3,4,0)
@@ -879,7 +972,7 @@ TEST_CASE("Engine::Physics: a query skips its excluded entities in C++, the regi
     excl.items.push_back(Value::ofInt(static_cast<int>(top)));
     auto out = HE::impl::find("Physics.Query.raycast")->invoke(c,
         { Value::ofVec3({ 0, 10, 0 }), Value::ofVec3({ 0, -1, 0 }), Value::ofFloat(100.0f), Value::ofInt(65535), excl });
-    REQUIRE(out.size() == 6);
+    REQUIRE(out.size() == 9);
     CHECK(out[1].i == static_cast<int>(bottom));
     out = HE::impl::find("Physics.Query.raycast")->invoke(c, { Value::ofVec3({ 0, 10, 0 }), Value::ofVec3({ 0, -1, 0 }) });
     CHECK(out[0].b);
@@ -1133,6 +1226,25 @@ TEST_CASE("Engine::Audio: play answers a Sound and success, the Mixer is its own
     CHECK(ctx.engine().getGlobalNumber("_loop") == 1.0);
     CHECK(ctx.engine().getGlobalNumber("_vol") == doctest::Approx(0.5));
     CHECK(ctx.engine().getGlobalNumber("_after") == 0.0);
+
+    // Layers: a list of paths in, a list of ids out, each made a Sound by hand.
+    const bool layered = ctx.engine().exec(
+        "local l = Engine.Audio.Playback.playLayers({ '" + clip + "', 'Sounds/NotThere.hasset' }, 0, true)\n"
+        "assert(#l == 2 and l[1] ~= 0 and l[2] == 0)\n"
+        "_G.music = Engine.Sound.new(l[1])\n"
+        "assert(music:isLooping() and music:volume() == 0)\n"
+        "music:fadeTo(0.5, 0)\n"
+        "assert(music:volume() == 0.5)\n"
+        "music:setLowPass(500)\n"
+        "music:setBus('Music')\n"
+        "Engine.Audio.Mixer.setLowPass('Music', 500)\n"
+        "_G._layer = l[1]\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(layered);
+    const auto layer = static_cast<uint64_t>(ctx.engine().getGlobalNumber("_layer"));
+    CHECK(engine.getSoundBus(layer) == "Music");
+    REQUIRE(ctx.engine().exec("music:fadeOut()\nassert(music:isPlaying())\n"   // left off: a second
+                              "music:fadeOut(0)\nassert(not music:isPlaying())\n"));
     engine.shutdown();
 }
 
@@ -1231,7 +1343,7 @@ TEST_CASE("Engine::UI: WidgetProperty is every animatable designer property, one
 TEST_CASE("Engine::UI: Widget and WidgetElement handles from C++, the registry and Lua")
 {
     ContentManager cm;
-    int title = 0, box = 0, slider = 0, combo = 0, list = 0;
+    int title = 0, box = 0, slider = 0, combo = 0, list = 0, pic = 0;
     {
         HE::UIWidgetTree tree;
         box    = tree.add(HE::UIWidgetType::VerticalBox);
@@ -1239,16 +1351,28 @@ TEST_CASE("Engine::UI: Widget and WidgetElement handles from C++, the registry a
         slider = tree.add(HE::UIWidgetType::Slider);
         combo  = tree.add(HE::UIWidgetType::ComboBox);
         list   = tree.add(HE::UIWidgetType::ListView);
+        pic    = tree.add(HE::UIWidgetType::Image);
         tree.find(box)->name = "Box";
         tree.find(title)->name = "Title";
         tree.find(title)->parentId = box;
         tree.find(slider)->name = "Volume";
         tree.find(combo)->name = "Mode";
         tree.find(list)->name = "Items";
+        tree.find(pic)->name = "Pic";
+        tree.find(tree.add(HE::UIWidgetType::Button))->name = "Go";
         UIWidgetAsset a;
         a.treeJson = HE::uiWidgetTreeToJson(tree);
         a.path     = "mem://ui_module.hasset";
         cm.registerWidget(std::move(a));
+
+        TextureAsset tex;
+        tex.type = HE::AssetType::Texture; tex.name = "Pic"; tex.path = "mem://ui_module_tex.hasset";
+        tex.width = tex.height = 1; tex.channels = 4;
+        tex.data.assign(4, 255);
+        cm.registerTexture(std::move(tex));
+        MaterialAsset mat;
+        mat.type = HE::AssetType::Material; mat.name = "Glass"; mat.path = "mem://ui_module_mat.hasset";
+        cm.registerMaterial(std::move(mat));
     }
     HorizonWorld world;
     HE::impl::Ctx c{ &world, nullptr, &cm };
@@ -1311,6 +1435,46 @@ TEST_CASE("Engine::UI: Widget and WidgetElement handles from C++, the registry a
     CHECK(HE::impl::find("widget.animate") == nullptr);
     CHECK(HE::impl::replacementHint("widget.animate") == "now UI.WidgetElement.animate");
 
+    // Picture, material, font, enabled, opacity and focus by row.
+    {
+        auto call = [&](const char* id, std::vector<Value> args) {
+            const auto* row = HE::impl::find(id);
+            REQUIRE(row != nullptr);
+            return row->invoke(c, args);
+        };
+        const Value self  = Value::ofRef(w.id());
+        const Value picEl = call("UI.Widget.element", { self, Value::ofString("Pic") })[0];
+        const Value go    = call("UI.Widget.element", { self, Value::ofString("Go") })[0];
+        const auto live = [&] { return world.widgets().tree(static_cast<int>(w.id()))->find(pic); };
+        CHECK(std::string(HE::impl::find("UI.WidgetElement.setImage")->params[1].typeName) == "asset:Texture");
+        CHECK(std::string(HE::impl::find("UI.WidgetElement.setMaterial")->params[1].typeName) == "asset:Material");
+        CHECK(std::string(HE::impl::find("UI.WidgetElement.setFont")->params[1].typeName) == "asset:Font");
+
+        CHECK(call("UI.WidgetElement.setImage", { picEl, Value::ofString("mem://ui_module_tex.hasset") })[0].b);
+        CHECK(live()->texture == "mem://ui_module_tex.hasset");
+        CHECK_FALSE(call("UI.WidgetElement.setImage", { picEl, Value::ofString("mem://none.hasset") })[0].b);
+        CHECK(live()->texture == "mem://ui_module_tex.hasset");
+        CHECK(call("UI.WidgetElement.setMaterial", { picEl, Value::ofString("mem://ui_module_mat.hasset") })[0].b);
+        CHECK(live()->material == "mem://ui_module_mat.hasset");
+        CHECK_FALSE(call("UI.WidgetElement.setFont", { picEl, Value::ofString("") })[0].b);   // no text, no font
+        CHECK(call("UI.WidgetElement.setFont", { el[0], Value::ofString("") })[0].b);
+
+        CHECK(call("UI.WidgetElement.setOpacity", { go, Value::ofFloat(0.5f) }).empty());
+        CHECK(call("UI.WidgetElement.opacity", { go })[0].f == doctest::Approx(0.5f));
+
+        // Unwired, the Widget pin of Get Focused Element is the graph's own widget.
+        CHECK(HE::impl::find("UI.Widget.focusedElement")->params[0].selfDefault);
+        CHECK(call("UI.Widget.focusedElement", { self })[0].i == 0);
+        CHECK(call("UI.WidgetElement.focus", { go })[0].b);
+        CHECK(call("UI.Widget.focusedElement", { self })[0].i == go.i);
+        CHECK_FALSE(call("UI.WidgetElement.focus", { el[0] })[0].b);      // a label
+
+        CHECK(call("UI.WidgetElement.isEnabled", { go })[0].b);
+        CHECK(call("UI.WidgetElement.setEnabled", { go, Value::ofBool(false) }).empty());
+        CHECK_FALSE(call("UI.WidgetElement.isEnabled", { go })[0].b);
+        CHECK_FALSE(call("UI.WidgetElement.focus", { go })[0].b);
+    }
+
     // A widget event's sender, as the native adapter makes it: the caller's own element.
     {
         HE::impl::Ctx self = c;
@@ -1328,9 +1492,25 @@ TEST_CASE("Engine::UI: Widget and WidgetElement handles from C++, the registry a
         "t:setText('from lua')\n"
         "_G._txt = t:text()\n"
         "_G._name = t:parent():name()\n"
-        "_G._vis = w:isVisible() and 1 or 0\n");
+        "_G._vis = w:isVisible() and 1 or 0\n"
+        "w:show()\n"
+        "local go, pic = w:element('Go'), w:element('Pic')\n"
+        "_G._focus = go:focus() and w:focusedElement():name() or 'refused'\n"
+        "go:setOpacity(go:opacity() - 0.75)\n"
+        "_G._opacity = go:opacity()\n"
+        "go:setEnabled(false)\n"
+        "_G._enabled = go:isEnabled() and 1 or 0\n"
+        "_G._image = pic:setImage('mem://ui_module_tex.hasset') and 1 or 0\n"
+        "_G._material = pic:setMaterial('mem://ui_module_mat.hasset') and 1 or 0\n"
+        "_G._font = t:setFont('mem://none.hasset') and 1 or 0\n");
     INFO("lua said: " << ctx.engine().lastError());
     REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalString("_focus") == "Go");
+    CHECK(ctx.engine().getGlobalNumber("_opacity") == doctest::Approx(0.25));
+    CHECK(ctx.engine().getGlobalNumber("_enabled") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_image") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_material") == 1.0);
+    CHECK(ctx.engine().getGlobalNumber("_font") == 0.0);
     CHECK(ctx.engine().getGlobalString("_txt") == "from lua");
     CHECK(ctx.engine().getGlobalString("_name") == "Box");
     CHECK(ctx.engine().getGlobalNumber("_vis") == 0.0);
@@ -1699,6 +1879,63 @@ TEST_CASE("Engine::UI: Hud on the entity, Theme and Cursor by enum and Lua, Mess
     HE::impl::Ctx c2{ &world, nullptr, nullptr };
     Engine::detail::CallerScope scope(c2);
     CHECK(Engine::UI::Theme::preference() == Engine::UI::ThemePreference::Dark);
+}
+
+#include <HorizonScene/Components/UIImageComponent.h>
+TEST_CASE("Engine::UI::Hud: picture, rotation and text size by registry row and by Lua")
+{
+    HorizonWorld world;
+    const Entity icon = world.createEntity("Icon");
+    world.addComponent(icon, UIElementComponent{});
+    world.addComponent(icon, UIImageComponent{});
+    world.addComponent(icon, UITextComponent{});
+    ContentManager cm(std::filesystem::temp_directory_path().string());
+    TextureAsset tex;
+    tex.type = HE::AssetType::Texture;
+    tex.name = "icon"; tex.path = "icon.hasset";
+    tex.width = tex.height = 1; tex.channels = 4;
+    tex.data.assign(4, 255);
+    const HE::UUID texture = cm.registerTexture(std::move(tex));
+
+    HE::impl::Ctx c{ &world, nullptr, &cm };
+    Engine::detail::CallerScope scope(c);
+    using V = HorizonCode::Value;
+    auto call = [&](const char* id, std::vector<V> args) {
+        const auto* row = HE::impl::find(id);
+        REQUIRE(row != nullptr);
+        CHECK(row->params[0].selfDefault);
+        args.insert(args.begin(), V::ofInt(static_cast<int>(icon)));
+        return row->invoke(c, args);
+    };
+    CHECK(std::string(HE::impl::find("UI.Hud.setImage")->params[1].typeName) == "asset:Texture");
+    const auto image = [&] { return world.registry().get<UIImageComponent>(icon).textureAssetId; };
+
+    CHECK(call("UI.Hud.setImage", { V::ofString("icon.hasset") })[0].b);
+    CHECK(image() == texture);
+    CHECK_FALSE(call("UI.Hud.setImage", { V::ofString("missing.hasset") })[0].b);
+    CHECK(image() == texture);
+    CHECK(call("UI.Hud.setRotation", { V::ofFloat(30.0f) }).empty());
+    CHECK(call("UI.Hud.rotation", {})[0].f == doctest::Approx(30.0f));
+    const glm::vec2 size = call("UI.Hud.textSize", {})[0].v2;
+    CHECK(size.x > 0.0f);
+    CHECK(size.y == doctest::Approx(UITextComponent{}.fontSize));
+
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    const bool ran = ctx.engine().exec(
+        "local h = Engine.Entity.new(" + std::to_string(static_cast<uint32_t>(icon)) + "):hud()\n"
+        "h:setRotation(h:rotation() + 15)\n"
+        "_G._deg = h:rotation()\n"
+        "_G._w = h:textSize().x\n"
+        "_G._missing = h:setImage('missing.hasset') and 1 or 0\n"
+        "_G._off = h:setImage('') and 1 or 0\n");
+    INFO("lua said: " << ctx.engine().lastError());
+    REQUIRE(ran);
+    CHECK(ctx.engine().getGlobalNumber("_deg") == doctest::Approx(45.0));
+    CHECK(ctx.engine().getGlobalNumber("_w") == doctest::Approx(size.x));
+    CHECK(ctx.engine().getGlobalNumber("_missing") == 0.0);
+    CHECK(ctx.engine().getGlobalNumber("_off") == 1.0);
+    CHECK(image() == HE::UUID{});
 }
 
 // ── Engine::Net (Net.md): Session, Replication, Rpc, Http ────────────────────

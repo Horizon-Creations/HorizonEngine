@@ -6,6 +6,7 @@
 #include <memory>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 class HorizonWorld;
@@ -66,6 +67,16 @@ public:
         // already had in its hand. Meaningless when `hit` is false, like every
         // field above it.
         uint8_t   layer    = 0;
+        // Where the two really touch, on the surface of what was hit. The same as
+        // `point` for a ray; for a sweep `point` is where the shape's CENTRE
+        // stopped, and this is where sparks or a footprint belong.
+        glm::vec3 contact  = {};
+        // A sweep that started inside what it hit: how many metres deep, i.e. how
+        // far it has to back out (along `normal` for a convex shape met head on).
+        // 0 for every other hit, rays included.
+        float     depth    = 0.0f;
+        // ColliderComponent::surface of what was hit, "" when it names none.
+        std::string surface;
     };
 
     // The caches Jolt sizes once, at construction (HE::PhysicsLimits has the
@@ -397,9 +408,31 @@ public:
     // respawn wants (a player teleported to a checkpoint should not arrive with
     // the fall speed that killed them). Returns false AND LOGS for an entity
     // with no physics representation; use transform.setPosition for those.
+    //
+    // A setTransform to where a character already stands is a TURN: it keeps the
+    // ground it stands on and its coyote credit, which a teleport spends.
+    //
+    // The bodies of child entities come along (moveChildBodies below).
     bool setPosition(uint32_t entityId, const glm::vec3& position, bool resetVelocity = false);
     bool setTransform(uint32_t entityId, const glm::vec3& position, const glm::quat& rotation,
                       bool resetVelocity = false);
+
+    // Put the static and kinematic bodies (triggers included) of everything
+    // BELOW this entity back where the hierarchy says they are, after something
+    // moved or turned it by writing its transform. Nothing else does: a body is
+    // placed once, when it is built, and a kinematic one would even be written
+    // back to its old place by the next step. The entity's own body is not
+    // touched, and it need not have one: call this after a plain transform write;
+    // setPosition and setTransform call it themselves.
+    //
+    // A teleport, so the bodies get no velocity from it and push nothing on the
+    // way. Dynamic bodies and characters below the entity keep their place in the
+    // world, with everything that hangs on them: the simulation owns those. The
+    // shape is not rebuilt, so a changed SCALE needs addEntity.
+    //
+    // An entity without children costs one lookup, one with children a walk of
+    // them; a pose is composed only for the bodies found. Returns their number.
+    int moveChildBodies(uint32_t entityId);
 
     // ── Ground that belongs to no entity (Thema 326) ─────────────────────────
     // A static height field in the Terrain channel that the CALLER keys and owns: the world-scale landscape gives each
@@ -653,6 +686,10 @@ public:
     // proxy — and that is exactly what this call did when it was
     // character-only, so no existing project changes meaning by gaining the
     // rigid-body half.
+    //
+    // A character's velocity is its OWN, relative to the ground it stands on
+    // (CharacterControllerComponent::velocity); the moving ground is added in
+    // step(), so what was set reads back and does not grow on a platform.
     bool      setVelocity(uint32_t entityId, const glm::vec3& velocity);
     glm::vec3 getVelocity(uint32_t entityId) const;
 
@@ -780,6 +817,13 @@ public:
 
     // Returns true if the character's feet are on solid ground.
     bool isCharacterGrounded(uint32_t entityId) const;
+
+    // What the character stands on, as a hit: the entity, the point under the
+    // feet, the normal, the channel and the surface; `distance` and `depth` are 0.
+    // Known from the last step, so it costs no query. A slope too steep to stand
+    // on is reported too (isCharacterGrounded is false there), since its normal is
+    // what tells a slide which way is down. A miss in the air.
+    RaycastHit characterGround(uint32_t entityId) const;
 
     // Jump: replace the character's vertical velocity with an upward one, once.
     // The first takes the speed from CharacterControllerComponent::jumpSpeed,

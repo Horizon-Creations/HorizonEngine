@@ -108,6 +108,18 @@ namespace
 	{ "World.Entity.tags",
 	  "Every tag of the entity, sorted by name. Empty when it has none or is "
 	  "invalid." },
+	{ "World.Entity.parent",
+	  "The entity this one hangs on. Nothing (0) for an entity at the top level." },
+	{ "World.Entity.setParent",
+	  "Hangs the entity, with everything under it, on another one; no parent takes "
+	  "it to the top level. With Keep World it stays where it is, without it keeps "
+	  "its local offset and jumps to that place under the new parent. False when "
+	  "the parent is the entity itself, is under it or no longer exists. When Set "
+	  "Position or Set Rotation moves the parent later, static and kinematic "
+	  "bodies come along; a dynamic body and a character keep their own place." },
+	{ "World.Entity.children",
+	  "The entities directly under this one, in the Outliner's order. Deeper "
+	  "levels are not in the list; ask each child for its own." },
 
 	// ── Transform ────────────────────────────────────────────────────────────
 	{ "World.Transform.position",
@@ -118,7 +130,8 @@ namespace
 	{ "World.Transform.setPosition",
 	  "Moves the entity to a LOCAL position — relative to its parent, if it has "
 	  "one. It teleports: nothing sweeps for collisions on the way, so a physics "
-	  "body can end up inside a wall. For a character use Move instead." },
+	  "body can end up inside a wall. Colliders and triggers below it come along, "
+	  "dynamic bodies and characters do not. For a character use Move instead." },
 	{ "World.Transform.worldPosition",
 	  "Where the entity actually stands, with every parent taken into account. "
 	  "Composed on the spot from the parent chain, so it is true even for an "
@@ -131,6 +144,20 @@ namespace
 	{ "World.Transform.setRotation",
 	  "Turns the entity to these euler angles in degrees. Y is the one that turns "
 	  "a standing character to face elsewhere." },
+	{ "World.Transform.worldRotation",
+	  "Which way the entity is really turned, with every parent taken into "
+	  "account, as euler angles in degrees. Without a parent it is the same three "
+	  "numbers as Get Rotation." },
+	{ "World.Transform.setWorldRotation",
+	  "Turns the entity to these euler angles in the world, whatever its parents "
+	  "are doing, by converting through them. A physics body turns along and keeps "
+	  "its velocity. Under an unevenly scaled parent it is the closest rotation "
+	  "there is." },
+	{ "World.Transform.lookAt",
+	  "Turns the entity so that its forward direction points at a place in the "
+	  "world, upright and without roll. It tilts up and down as well: for a "
+	  "standing character pass a target at its own height. A target straight above "
+	  "keeps the heading, one at the entity's own place does nothing." },
 	{ "World.Transform.scale",
 	  "Scale per axis. 1 is the mesh at its authored size." },
 	{ "World.Transform.setScale",
@@ -145,12 +172,16 @@ namespace
 	  "is in the way, and the other outputs are then meaningless — always branch "
 	  "on Hit first. Layer Mask is a bitfield of collision layers (1 is layer 0, "
 	  "2 is layer 1, 65535 is all of them, 0 sees nothing); Excluded lists "
-	  "entities the ray passes through, such as the caster itself." },
+	  "entities the ray passes through, such as the caster itself. Surface is the "
+	  "text of the Surface row on the Collider that was hit. A ray's Contact is its "
+	  "Point and its Depth 0; the casts with a width fill them." },
 	{ "Physics.Query.sphereCast",
 	  "Like Raycast, but sweeps a sphere of Radius along the ray, so it catches "
 	  "what a thin ray slips past — a gap between two crates, the edge of a step. "
 	  "It ignores triggers. Layer Mask and Excluded work as on Raycast: a camera "
-	  "boom sees the walls and leaves the player out." },
+	  "boom sees the walls and leaves the player out. Point is where the sphere's "
+	  "centre stopped, Contact where the two touch; Depth is how far the sphere was "
+	  "inside already where it started, 0 otherwise." },
 	{ "Physics.Query.overlapSphere",
 	  "Every entity whose collider overlaps this sphere, as an array. The "
 	  "explosion-radius query; walk the result with a For Each. Layer Mask and "
@@ -160,13 +191,14 @@ namespace
 	  "Half Extents is half the box's size on each axis, Rotation is its tilt in "
 	  "degrees, the same numbers the Details panel shows for an entity. Layer "
 	  "Mask is a bitfield: 1 is layer 0, 2 is layer 1, 65535 is all of them. "
-	  "Distance is where the box's centre stopped, not where it touched." },
+	  "Distance is where the box's centre stopped, not where it touched: that is "
+	  "Contact. Depth works as on Sphere Cast." },
 	{ "Physics.Query.capsuleCast",
 	  "Sweeps a capsule along a direction: the query that asks whether a "
 	  "character fits through a gap, using that character's own Radius and "
 	  "Height. Height is the full height including both rounded ends. Rotation "
 	  "tilts the capsule in degrees, Layer Mask is a bitfield as on the other "
-	  "casts." },
+	  "casts, and Contact and Depth work as on Sphere Cast." },
 	{ "Physics.Query.overlapBox",
 	  "Every entity whose collider is inside this box right now, as an array. "
 	  "Half Extents is half the box's size on each axis and Rotation turns it, "
@@ -179,7 +211,7 @@ namespace
 	  "anybody already standing there?" },
 	{ "Physics.Query.raycastAll",
 	  "Fires a ray and reports EVERY body along it rather than the first, nearest "
-	  "first. The five outputs are parallel arrays, so index 3 of Points belongs "
+	  "first. The six outputs are parallel arrays, so index 3 of Points belongs "
 	  "to index 3 of Entities. A shot that passes through two enemies, or a line "
 	  "of sight that has to know it crossed a window. Each entity appears once." },
 	{ "Physics.Joint.add",
@@ -213,10 +245,12 @@ namespace
 	{ "Physics.Body.setVelocity",
 	  "Sets a body's velocity in metres per second outright, discarding whatever "
 	  "it had: the character controller when the entity has one, the rigid body "
-	  "otherwise. For a nudge use Add Impulse. Ok is false without a body." },
+	  "otherwise. A character's is relative to the ground it stands on. For a nudge "
+	  "use Add Impulse. Ok is false without a body." },
 	{ "Physics.Body.velocity",
 	  "The body's current velocity in metres per second. Zero for an entity "
-	  "without a physics body." },
+	  "without a physics body. A character's is relative to the ground it stands "
+	  "on: 0 on a moving platform." },
 	{ "Physics.Body.addForce",
 	  "Adds a continuous force (newtons) for this tick — call it every frame while "
 	  "it should push. Returns false when the entity has no dynamic body, which is "
@@ -364,6 +398,22 @@ namespace
 	  "particles still alive. It goes false the moment a one-shot has completely "
 	  "finished, which is how a graph waits for an effect instead of guessing a "
 	  "duration." },
+	{ "Rendering.Effects.ParticleEmitter.setRateScale",
+	  "How many particles per second this one emitter makes, as a factor on what "
+	  "the effect was authored with: 1 is as authored, 0 pauses the emission. Cheap "
+	  "enough to set every frame, which is what a thruster that follows the "
+	  "throttle does." },
+	{ "Rendering.Effects.ParticleEmitter.setSpeedScale",
+	  "How fast this emitter's particles leave it, as a factor on the authored "
+	  "speed. It counts for particles made from now on; what is already in the air "
+	  "flies on as it did." },
+	{ "Rendering.Effects.ParticleEmitter.setSizeScale",
+	  "How large this emitter's particles are drawn, as a factor on the authored "
+	  "start and end size. Every particle changes at once, the live ones included." },
+	{ "Rendering.Effects.ParticleEmitter.setLifetimeScale",
+	  "How long this emitter's particles live, as a factor on the authored "
+	  "lifetime. Together with the speed it is the length of a flame. It counts for "
+	  "particles made from now on." },
 
 	// ── Movement ─────────────────────────────────────────────────────────────
 	{ "Gameplay.Movement.speed",
@@ -371,12 +421,29 @@ namespace
 	  "ignoring any vertical motion. The value an animator's walk/run blend wants." },
 	{ "Gameplay.Movement.verticalSpeed",
 	  "The character's vertical speed in metres per second: positive rising, "
-	  "negative falling. What tells a jump from a fall." },
+	  "negative falling, 0 while standing, also on a moving lift. What tells a "
+	  "jump from a fall." },
 	{ "Gameplay.Movement.isGrounded",
 	  "Is the character standing on something? Read from the character controller, "
 	  "so it is the same answer physics used this tick." },
 	{ "Gameplay.Movement.velocity",
-	  "The character's full velocity vector in metres per second." },
+	  "The character's own velocity in metres per second, relative to the ground "
+	  "it stands on: zero when it stands on a moving ship. Add Get Ground Velocity "
+	  "for the speed in the world." },
+	{ "Gameplay.Movement.ground",
+	  "What the character is standing on: the entity, the point under its feet, "
+	  "which way the ground leans, its collision layer and the Surface text of its "
+	  "Collider. Known from the last physics step, so it costs no ray, and Distance "
+	  "is always 0. Hit is false in the air; on a slope too steep to stand on it is "
+	  "still true while Is Grounded is false, which is how a slide finds out which "
+	  "way is down." },
+	{ "Gameplay.Movement.groundVelocity",
+	  "The velocity the ground carries the character with, in metres per second: "
+	  "that of the platform under its feet, and after a jump off it the horizontal "
+	  "part, kept until it lands. Add it to Get Velocity for the speed in the "
+	  "world. Zero on ground that is moved by setting its position, because that "
+	  "has no velocity, and on a dynamic body lighter than the character, which "
+	  "does not carry it." },
 	{ "Gameplay.Movement.forwardAmount",
 	  "How fast the character moves the way it is facing, in metres per second: "
 	  "positive ahead, negative backwards, 0 when still or moving sideways. It is a "
@@ -614,6 +681,23 @@ namespace
 	  "with it, so give an element that needs its own value its own material. Ok "
 	  "is false when the element has no material or the parameter is not "
 	  "declared." },
+	{ "UI.Hud.setImage",
+	  "Changes the picture a UI Image element shows. An empty texture takes it "
+	  "away and leaves the plain tinted rectangle; a material on the element "
+	  "covers the picture. Ok is false, and nothing changes, when the element has "
+	  "no Image or the texture does not load." },
+	{ "UI.Hud.rotation",
+	  "The element's own rotation in degrees, clockwise. What it inherits from "
+	  "the elements above it is not included." },
+	{ "UI.Hud.setRotation",
+	  "Turns a UI element about its pivot, in degrees clockwise: a compass "
+	  "needle, a gauge, a tilted card. Everything inside it turns along, and it "
+	  "is clicked where it is drawn." },
+	{ "UI.Hud.textSize",
+	  "How much room the element's text takes in UI units, in its own font and "
+	  "size: the width of its longest line and the height of all lines. The "
+	  "element's Size does not matter, and the shadow and the outline are not "
+	  "counted. Zero for an element without a text." },
 	{ "UI.Cursor.isPointerOverUI",
 	  "Is the pointer over any UI right now? The guard to put in front of a click "
 	  "that acts on the world, so a press on a button does not also shoot." },
@@ -636,6 +720,9 @@ namespace
 	  "element nodes (Set Element Text, Animate Number…) take, and the one every "
 	  "widget event names as its sender. Empty when there is no such element. "
 	  "Leave Widget unwired for this widget's own elements." },
+	{ "UI.Widget.focusedElement",
+	  "The element of this widget the keyboard and gamepad are on. Empty when they "
+	  "are in another widget or nowhere, or when this widget is hidden." },
 	{ "UI.Widget.ofScript",
 	  "The widget a HorizonCode object is the logic of: Get Self in an embedded "
 	  "component answers the page it sits in. Invalid for any other object." },
@@ -658,6 +745,43 @@ namespace
 	  "Button's caption. Other elements ignore it." },
 	{ "UI.WidgetElement.setVisible",
 	  "Shows or hides one element. Hiding a container hides everything in it." },
+	{ "UI.WidgetElement.isEnabled",
+	  "Is this element's own Enabled on? An element inside a disabled container "
+	  "still answers true, although it takes no clicks either. False for an empty "
+	  "Widget Element." },
+	{ "UI.WidgetElement.setEnabled",
+	  "Switches an element on or off, the designer's Enabled. Off, it and "
+	  "everything in it is drawn dimmed and takes no clicks, keys or focus: a "
+	  "Continue button while there is no save game." },
+	{ "UI.WidgetElement.opacity",
+	  "The element's Render Opacity: 1 is solid, 0 is invisible. 0 for an empty "
+	  "Widget Element." },
+	{ "UI.WidgetElement.setOpacity",
+	  "Fades an element and everything in it at once, 0 to 1, and stops an Animate "
+	  "Number running on its opacity. Use Animate Number for a fade over time. An "
+	  "element drawn with a material ignores it." },
+	{ "UI.WidgetElement.setImage",
+	  "Changes the picture of an Image, Panel or Button, tinted by its colour; an "
+	  "empty texture takes the picture away. A material on the element covers it. "
+	  "Ok is false, and nothing changes, when the element has no picture or the "
+	  "texture does not load." },
+	{ "UI.WidgetElement.setMaterial",
+	  "Draws the element with another material; an empty one takes it away and the "
+	  "picture or colour shows again. An element with a material ignores its "
+	  "opacity. Ok is false, and nothing changes, when the element takes no "
+	  "material or the asset does not load." },
+	{ "UI.WidgetElement.setFont",
+	  "Changes the font of an element with text; an empty one goes back to the "
+	  "default font. A Button's caption is a Text element of its own, so set it "
+	  "there. Ok is false, and nothing changes, when the element has no text or "
+	  "the font does not load." },
+	{ "UI.WidgetElement.focus",
+	  "Puts the keyboard and gamepad on this element, so a menu opens with its "
+	  "first button ready. Call it after Show Widget, Show Modal or Open Popup; "
+	  "the last two start with nothing focused. A text field is marked, and Enter "
+	  "starts typing. Ok is false when the element cannot take the focus: "
+	  "disabled, hidden, at opacity 0, scrolled out of its list, nothing to "
+	  "press, or another dialog is open above it." },
 	{ "UI.WidgetElement.setItems",
 	  "Replaces a Combo Box's options. The pick stays when it still fits and "
 	  "clears when the list got shorter. A ListView holds a count, not items: use "
@@ -776,14 +900,14 @@ namespace
 	{ "UI.WidgetElement.animate",
 	  "Moves a NUMBER of the element from where it is to where you say, over "
 	  "the given seconds, along an easing curve (Linear, OutQuad, OutBack…). Opacity, corner radius, rotation, font size. Zero seconds "
-	  "writes it at once. Starting a second one on the same property replaces the "
+	  "writes it at once, which is how to simply set a font size. Starting a second one on the same property replaces the "
 	  "first from wherever the value has got to, so a value can be retargeted "
 	  "mid-flight without a jump. OnAnimationFinished says when it lands, and "
 	  "names the property it was." },
 	{ "UI.WidgetElement.animateColor",
 	  "The same for a COLOUR — a fade, a flash, a hover that arrives instead of "
 	  "snapping. Every colour an element has can be animated, including a "
-	  "button's hovered and pressed ones." },
+	  "button's hovered and pressed ones. Zero seconds simply sets the colour." },
 	{ "UI.WidgetElement.animateVec2",
 	  "The same for a POINT: Position to slide something in, Size to grow it. "
 	  "OutBack is the curve that makes a dialog land rather than arrive." },
@@ -1828,6 +1952,18 @@ namespace
 	  "it in the target's head." },
 	{ "Rendering.Camera.armLength",
 	  "The rig's current arm length in metres." },
+	{ "Rendering.Camera.setArmOffset",
+	  "Moves the third-person camera off to the side, in metres as the camera sees "
+	  "it: X right, Y up, Z back. A small X is the over-the-shoulder look; change "
+	  "its sign to switch shoulders." },
+	{ "Rendering.Camera.armOffset",
+	  "The rig's current shoulder offset in metres. Zero without a rig." },
+	{ "Rendering.Camera.setPivotOffset",
+	  "Moves the point the camera looks from and orbits around, in metres from the "
+	  "target's origin along the world's axes. Lower it for crouching, raise it for "
+	  "flying; the target's own rotation does not turn it." },
+	{ "Rendering.Camera.pivotOffset",
+	  "The rig's current pivot offset in metres. Zero without a rig." },
 	{ "Rendering.Camera.setTargetYawMode",
 	  "Free lets the character face where it walks while the camera looks "
 	  "elsewhere. Follow turns the character with the camera, which is what "
@@ -1844,6 +1980,12 @@ namespace
 	  "Turns the rig by these degrees, clamped to the pitch limits the rig "
 	  "carries. This is what a look input drives — adding to the angles rather "
 	  "than setting them is what keeps two input sources from fighting." },
+	{ "Rendering.Camera.setRigRoll",
+	  "Tilts the view about its own line of sight, in degrees, for leaning into "
+	  "turns. Positive tips the camera's top to the left. Neither where the camera "
+	  "looks nor how the character turns with it changes." },
+	{ "Rendering.Camera.rigRoll",
+	  "How far the rig is tilting the view, in degrees. 0 without a rig." },
 	{ "Rendering.Camera.setLagEnabled",
 	  "Switches camera lag on or off. With it on the camera eases after its "
 	  "target instead of being welded to it; off is the default, so an existing "
@@ -1891,6 +2033,17 @@ namespace
 	{ "Rendering.Camera.isBlending",
 	  "Whether the picture is currently easing in from another camera. True "
 	  "until the blend has fully arrived." },
+	{ "Rendering.Camera.worldToScreen",
+	  "Where a place in the world is in the picture, from 0,0 at the top left to "
+	  "1,1 at the bottom right. Is On Screen says whether it is in front of the "
+	  "camera and inside the picture; something may still hide it. Outside, the "
+	  "numbers go on past 0 and 1, and for a place behind the camera they stay on "
+	  "the side it is on, so a marker at the edge points the right way. With a "
+	  "camera rig this is the picture last shown." },
+	{ "Rendering.Camera.screenToRay",
+	  "The line that runs from the camera through a place in the picture (0,0 top "
+	  "left, 1,1 bottom right). Feed both outputs into Raycast to find what is "
+	  "under the cursor or the crosshair. The direction is zero without a camera." },
 
 	// ── Content ──────────────────────────────────────────────────────────────
 	{ "Content.Assets.load",
@@ -1951,8 +2104,14 @@ namespace
 	{ "Audio.Playback.playAt",
 	  "Plays a sound at a world position, quieter with distance. Full volume "
 	  "inside Min Distance, silent past Max Distance. Distance is measured from "
-	  "the level's Audio Listener; without one the ears stay at the world origin. "
-	  "Answers the Sound and Success like Play Sound." },
+	  "the level's Audio Listener; without one the main camera hears. Answers the "
+	  "Sound and Success like Play Sound." },
+	{ "Audio.Playback.playLayers",
+	  "Starts several sounds together, on exactly the same sample: the layers of "
+	  "one piece of music. Start them at volume 0 with Loop on, then bring each one "
+	  "in and out with Fade Sound. Answers one Sound per asset, in the same order; a "
+	  "layer that does not load is an empty Sound at its place, and the others still "
+	  "play." },
 	{ "Audio.Playback.stopAll",
 	  "Stops every sound at once — what a level change or a hard cut wants." },
 	{ "Audio.Playback.Sound.stop",
@@ -1972,12 +2131,31 @@ namespace
 	  "Is this sound paused? Is Sound Playing says false for a paused sound AND "
 	  "for one that has finished; this is how to tell them apart." },
 	{ "Audio.Playback.Sound.setVolume",
-	  "Changes the volume of this sound alone. 1 is as played, 0 is silent; a "
-	  "fade is this called every tick with a shrinking value. A whole group "
-	  "moves with Set Bus Volume (Runtime)." },
+	  "Changes the volume of this sound alone. 1 is as played, 0 is silent; for a "
+	  "fade use Fade Sound. A whole group moves with Set Bus Volume (Runtime)." },
 	{ "Audio.Playback.Sound.volume",
 	  "The current volume of this sound — what Play or Set Sound Volume last gave "
-	  "it. 0 for a sound that is gone." },
+	  "it; during a fade, the volume it is at right now. 0 for a sound that is "
+	  "gone." },
+	{ "Audio.Playback.Sound.fadeTo",
+	  "Moves this sound's volume to a new one over some seconds, starting from "
+	  "where it is now. Set Sound Volume or another fade takes over at any time, and "
+	  "Get Sound Volume follows along. While the sound is paused its fade waits too. "
+	  "Fading to 0 leaves the sound running silently; Fade Out Sound ends it." },
+	{ "Audio.Playback.Sound.fadeOut",
+	  "Fades this sound to silence, then ends it for good, as Stop Sound would but "
+	  "without the hard cut. 0 seconds stops it at once. Setting a volume or "
+	  "starting another fade before the end keeps the sound alive." },
+	{ "Audio.Playback.Sound.setLowPass",
+	  "Muffles this sound: everything above Hz is cut, as if it came through a wall "
+	  "or from under water. Around 800 is clearly dull, 5000 only takes the edge "
+	  "off, 0 switches it off. The change glides, so it can be called every tick. A "
+	  "whole group is muffled with Set Bus Low Pass (Runtime)." },
+	{ "Audio.Playback.Sound.setBus",
+	  "Plays this sound through another of the project's audio buses, so that bus's "
+	  "volume, mute and EQ apply to it. Best right after Play Sound, which otherwise "
+	  "uses the bus set on the sound asset. A bus the project does not have is "
+	  "reported in the log and changes nothing." },
 	{ "Audio.Playback.Sound.setPitch",
 	  "Changes the pitch of this sound. 1 is as recorded, 2 is an octave up and "
 	  "twice as fast, 0.5 an octave down. An engine note or a slow-motion moment "
@@ -2013,6 +2191,11 @@ namespace
 	{ "Audio.Mixer.volume",
 	  "The game's own volume for a bus, as Set Bus Volume (Runtime) left it — 1 "
 	  "when never set. Not the player's setting: that is Get Bus Volume." },
+	{ "Audio.Mixer.setLowPass",
+	  "Muffles everything a bus plays above Hz: under water, at low health, behind "
+	  "a pause menu. Master muffles the whole game, 0 switches it off. It sits on top "
+	  "of the bus's EQ from the project, is never saved, and glides, so nothing "
+	  "clicks." },
 	{ "Audio.AudioBus.AudioBus",
 	  "An audio bus by its name, for scripts that build one from text. A name "
 	  "that is not one of the project's buses warns and gives an invalid bus." },

@@ -295,7 +295,7 @@ std::vector<HE::UUID> collectAssetRefsWhere(HorizonWorld& world, Keep keep)
     // loaded before the list that decides what to load is even made.
     for (auto [e, c] : reg.view<SequencePlayerComponent>().each())  if (keep(e)) add(c.sequenceId);
     for (auto [e, c] : reg.view<AudioSourceComponent>().each())     if (keep(e)) add(c.assetId);
-    for (auto [e, c] : reg.view<UIImageComponent>().each())         if (keep(e)) add(c.materialAssetId);
+    for (auto [e, c] : reg.view<UIImageComponent>().each())         if (keep(e)) { add(c.materialAssetId); add(c.textureAssetId); }
     for (auto [e, c] : reg.view<TerrainComponent>().each())         if (keep(e)) add(c.heightmapTexture);
     // A landscape's water material, when it has water to draw (its Static Switch variants are made from it at run time).
     for (auto [e, c] : reg.view<TerrainComponent>().each())         if (keep(e) && !c.water.bodies.empty()) add(c.water.material);

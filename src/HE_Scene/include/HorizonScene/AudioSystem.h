@@ -8,10 +8,16 @@
 #include <HorizonScene/AudioRoom.h>
 #include <HorizonScene/AudioPath.h>
 #include <HorizonScene/PhysicsWorld.h>
+#include <HorizonScene/Components/CameraComponent.h>
 #include <HorizonScene/Components/ColliderComponent.h>
+#include <HorizonScene/Components/HierarchyComponent.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
 #include <HorizonScene/EntityActive.h>   // the "Active" switch: no sound from what is off
+#include <HorizonScene/TransformHierarchy.h>    // worldMatrixOf: true before anything has propagated
 #include <ContentManager/ContentManager.h>
-#include <glm/gtc/quaternion.hpp>
+#include <Diagnostics/Log.h>
+#include <algorithm>
+#include <vector>
 
 // Iterates entities with AudioSourceComponent and triggers playback for those
 // marked playOnStart=true. Call this once when entering Play mode.
@@ -36,13 +42,10 @@ struct AudioSystem
 
             if (src.spatial)
             {
-                const auto* t = reg.try_get<TransformComponent>(entity);
-                float x = t ? t->position.x : 0.0f;
-                float y = t ? t->position.y : 0.0f;
-                float z = t ? t->position.z : 0.0f;
+                const glm::vec3 p = HE::worldPositionOf(world, entity);
                 src.handle = engine.playSpatial(
                     *asset, src.volume, src.pitch, src.loop,
-                    x, y, z, src.innerRange, src.range, src.busName,
+                    p.x, p.y, p.z, src.innerRange, src.range, src.busName,
                     src.attenuation, src.rolloffFactor);
             }
             else
@@ -58,37 +61,74 @@ struct AudioSystem
     static void updateSpatial(HorizonWorld& world, AudioEngine& engine, const PhysicsWorld* physics = nullptr)
     {
         if (!engine.isInitialized()) return;
+        engine.reapFinished();
         auto& reg = world.registry();
         glm::vec3 listenerPos(0.0f);
-        uint32_t  listenerEntity = PhysicsWorld::kNoEntity;
 
-        // Update listener from first AudioListenerComponent + TransformComponent
-        auto listenerView = reg.view<AudioListenerComponent, TransformComponent>();
-        for (auto [entity, listener, t] : listenerView.each())
+        // The first AudioListener hears, and in a level without one the camera in the picture:
+        // isMain, else the first, passing over one that is switched off (as the extractor does).
+        entt::entity ear = reg.view<AudioListenerComponent, TransformComponent>().front();
+        if (ear == entt::null)
         {
-            // Derive forward/up from Euler rotation
-            glm::quat q = glm::quat(glm::radians(t.rotation));
-            glm::vec3 forward = q * glm::vec3(0.0f, 0.0f, -1.0f);
-            glm::vec3 up      = q * glm::vec3(0.0f, 1.0f,  0.0f);
+            const HE::ActiveFilter active(reg);
+            for (auto [e, t, cam] : reg.view<TransformComponent, CameraComponent>().each())
+            {
+                if (active.off(e)) continue;
+                if (ear == entt::null || cam.isMain) ear = e;
+                if (cam.isMain) break;
+            }
+            if (ear != entt::null)
+                HE_LOG_ONCE(Audio, Info, "%s", "The level has no Audio Listener: 3D sounds are heard from the "
+                                               "main camera. Add one where they should be heard from instead.");
+        }
+        if (ear != entt::null)
+        {
+            const glm::mat4 m = HE::worldMatrixOf(world, ear);
+            // A column of the matrix without its scale; an entity scaled to nothing has no axes left.
+            const auto axis = [&m](int column, const glm::vec3& otherwise) {
+                const glm::vec3 a(m[column]);
+                const float     length = glm::length(a);
+                return length > 1.0e-6f ? a / length : otherwise;
+            };
+            const glm::vec3 forward = -axis(2, glm::vec3(0.0f, 0.0f, 1.0f));
+            const glm::vec3 up      = axis(1, glm::vec3(0.0f, 1.0f, 0.0f));
+            listenerPos = glm::vec3(m[3]);
             engine.setListenerTransform(
-                t.position.x, t.position.y, t.position.z,
+                listenerPos.x, listenerPos.y, listenerPos.z,
                 forward.x, forward.y, forward.z,
                 up.x, up.y, up.z);
-            listenerPos    = t.position;
-            listenerEntity = static_cast<uint32_t>(entity);
-            break; // only first listener
         }
 
+        // The rays below start in the listener and end in a source. Either may sit inside the body of
+        // something above it that carries it around (the camera in the player's head), and that is no
+        // wall between them. A static body above it is: the house a radio belongs to.
+        const bool rays = physics && engine.spatialBackend() == HE::AudioSpatialBackend::SteamAudio;
+        const auto selfAndParents = [&reg, rays](entt::entity e) {
+            std::vector<uint32_t> ids;
+            while (rays && e != entt::null && reg.valid(e))
+            {
+                const auto* body = reg.try_get<RigidBodyComponent>(e);
+                if (ids.empty() || (body && body->type != RigidBodyType::Static))
+                    ids.push_back(static_cast<uint32_t>(e));
+                const auto* h = reg.try_get<HierarchyComponent>(e);
+                e = h ? h->parent : entt::null;
+            }
+            return ids;
+        };
+        const std::vector<uint32_t> listenerSelf = selfAndParents(ear);
+        const auto castRay = [&](const glm::vec3& from, const glm::vec3& dir, float maxDist) {
+            return physics->raycast(from, dir, maxDist, PhysicsWorld::kNoEntity, PhysicsWorld::kAllLayers, listenerSelf);
+        };
+
         // The room's reverb, a few times a second (26 rays; a room does not change faster).
-        if (physics && engine.steamOptions().reflections &&
-            engine.spatialBackend() == HE::AudioSpatialBackend::SteamAudio)
+        if (rays && engine.steamOptions().reflections)
         {
             static uint32_t s_roomTick = 0;
             if (s_roomTick++ % 6 == 0)
             {
                 const HE::RoomEstimate room = HE::estimateRoom(listenerPos,
                     [&](const glm::vec3& from, const glm::vec3& dir, float maxDist) {
-                        const PhysicsWorld::RaycastHit h = physics->raycast(from, dir, maxDist, listenerEntity);
+                        const PhysicsWorld::RaycastHit h = castRay(from, dir, maxDist);
                         if (!h.hit) return -1.0f;
                         const auto* c = reg.try_get<ColliderComponent>(static_cast<entt::entity>(h.entityId));
                         return (c && c->isTrigger) ? -1.0f : h.distance;
@@ -101,35 +141,28 @@ struct AudioSystem
         auto srcView = reg.view<AudioSourceComponent, TransformComponent>();
         for (auto [entity, src, t] : srcView.each())
         {
-            if (!src.spatial || src.handle == 0) continue;
-            engine.setSoundPosition(src.handle, t.position.x, t.position.y, t.position.z);
-            if (physics && engine.steamOptions().occlusion &&
-                engine.spatialBackend() == HE::AudioSpatialBackend::SteamAudio)
+            float x, y, z;   // unknown for a voice that has ended and is freed: nothing to place, no rays to cast
+            if (!src.spatial || !engine.getSoundPosition(src.handle, x, y, z)) continue;
+            const glm::vec3 pos = HE::worldPositionOf(world, entity);
+            engine.setSoundPosition(src.handle, pos.x, pos.y, pos.z);
+            if (!rays) continue;
+
+            const std::vector<uint32_t> self = selfAndParents(entity);
+            const auto blocked = [&](const glm::vec3& from, const glm::vec3& dir, float maxDist) {
+                const PhysicsWorld::RaycastHit h = castRay(from, dir, maxDist);
+                if (!h.hit || std::find(self.begin(), self.end(), h.entityId) != self.end()) return false;
+                // A trigger volume is a sensor: sound goes through it.
+                const auto* c = reg.try_get<ColliderComponent>(static_cast<entt::entity>(h.entityId));
+                return !(c && c->isTrigger);
+            };
+            if (engine.steamOptions().occlusion)
             {
-                const uint32_t self = static_cast<uint32_t>(entity);
-                const HE::OcclusionResult occ = HE::estimateOcclusion(
-                    listenerPos, t.position,
-                    [&](const glm::vec3& from, const glm::vec3& dir, float maxDist) {
-                        const PhysicsWorld::RaycastHit h = physics->raycast(from, dir, maxDist, listenerEntity);
-                        if (!h.hit || h.entityId == self) return false;
-                        // A trigger volume is a sensor: sound goes through it.
-                        const auto* c = reg.try_get<ColliderComponent>(static_cast<entt::entity>(h.entityId));
-                        return !(c && c->isTrigger);
-                    });
+                const HE::OcclusionResult occ = HE::estimateOcclusion(listenerPos, pos, blocked);
                 engine.setSoundOcclusion(src.handle, occ.visibility, occ.transmission);
             }
-            if (physics && engine.steamOptions().pathing &&
-                engine.spatialBackend() == HE::AudioSpatialBackend::SteamAudio)
+            if (engine.steamOptions().pathing)
             {
-                const uint32_t self = static_cast<uint32_t>(entity);
-                const HE::PathResult path = HE::estimatePath(
-                    listenerPos, t.position,
-                    [&](const glm::vec3& from, const glm::vec3& dir, float maxDist) {
-                        const PhysicsWorld::RaycastHit h = physics->raycast(from, dir, maxDist, listenerEntity);
-                        if (!h.hit || h.entityId == self) return false;
-                        const auto* c = reg.try_get<ColliderComponent>(static_cast<entt::entity>(h.entityId));
-                        return !(c && c->isTrigger);
-                    });
+                const HE::PathResult path = HE::estimatePath(listenerPos, pos, blocked);
                 engine.setSoundPath(src.handle, path.routed, path.position.x, path.position.y, path.position.z);
                 // Arriving by the doorway instead of through the wall: not blocked any more, just a bit duller.
                 if (path.routed && engine.steamOptions().occlusion)

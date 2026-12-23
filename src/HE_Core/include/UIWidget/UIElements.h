@@ -170,6 +170,16 @@ public:
     // selection wherever the reader made it.
     glm::vec4   selectionColor{ 0.25f, 0.45f, 0.80f, 0.75f };
 
+    // ── Behind the letters ───────────────────────────────────────────────────
+    // In canvas units at the authored font size, so both grow with the letters.
+    // "Text Shadow …" by name: plain "Shadow …" is the surface's drop shadow, a
+    // base property every element answers to first (getPropAny).
+    bool        textShadow = false;
+    glm::vec2   textShadowOffset{ 2.0f, 2.0f };        // positive = right, down
+    glm::vec4   textShadowColor{ 0.0f, 0.0f, 0.0f, 0.6f };
+    float       outlineWidth = 0.0f;                   // 0 = none
+    glm::vec4   outlineColor{ 0.0f, 0.0f, 0.0f, 1.0f };
+
     // ── Selection state (runtime, never serialized) ──────────────────────────
     // Byte offsets into `text`, always on character boundaries — `caret` is the
     // end the reader is dragging, `selAnchor` the end they started at. Equal

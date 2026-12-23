@@ -2750,6 +2750,38 @@ TEST_CASE("ui shot: an enum pin becomes a dropdown right on the node")
 	CHECK(flagsNode.pinDefaults.at(1).i == 12);
 }
 
+TEST_CASE("ui shot: a Bool pin starts at the registry's default, and an author's own tick stays")
+{
+	using P = HorizonCode::PinType;
+	const HE::impl::ApiFn* fn = HE::impl::find("World.Entity.setParent");
+	REQUIRE(fn != nullptr);
+	Harness harness(200, 60);
+	HorizonCode::Node node;
+	node.type   = HorizonCode::NodeType::EngineCall;
+	node.s      = fn->id;
+	node.hasArg = true;
+	for (const auto& p : fn->params) node.params.push_back(HE::impl::toFuncParam(p));
+	const auto draw = [&](const char* name) {
+		return shoot(name, 200, 60, 3, [&](int) {
+			ImGui::SetNextWindowPos(ImVec2(0, 0));
+			ImGui::SetNextWindowSize(ImVec2(200, 60));
+			ImGui::Begin("##boolpin", nullptr,
+				ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+				ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+			bool committed = false;
+			HcEditorUtil::drawPinDefaultEditor(node, 4, committed);   // [exec in][exec out][entity][parent][keepWorld]
+			ImGui::End();
+		});
+	};
+	REQUIRE(draw("graph-bool-pin-default").valid());
+	REQUIRE(node.pinDefaults.count(2) == 1);
+	CHECK(node.pinDefaults.at(2).type == P::Bool);
+	CHECK(node.pinDefaults.at(2).b);
+	node.pinDefaults[2] = HorizonCode::Value::ofBool(false);
+	REQUIRE(draw("graph-bool-pin-unticked").valid());
+	CHECK_FALSE(node.pinDefaults.at(2).b);
+}
+
 // ── Mesh material slots ──────────────────────────────────────────────────────
 // The list both mesh tabs show: one row per section with a material picker.
 // Drawn here over an in-memory mesh with a plain button standing in for the

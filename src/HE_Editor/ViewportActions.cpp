@@ -8,7 +8,6 @@
 #include <HorizonScene/Components/LandscapeGenerated.h>
 
 #include <glm/glm.hpp>
-#include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -49,35 +48,6 @@ namespace
 	{
 		const auto* h = reg.try_get<HierarchyComponent>(e);
 		return h ? h->parent : entt::null;
-	}
-
-	// Rewrite `e`'s local transform so that it keeps standing at `childWorld`
-	// now that its parent is `parent`. Position is exact; rotation and scale
-	// come out of a decompose, which is exact for the rigid + uniform cases and
-	// the best a TRS component can do for the rest. Done by the caller AFTER the
-	// reparent, with the world matrix it measured BEFORE — the parent chain has
-	// changed in between and worldMatrixOf(e) would already answer with the
-	// jump this is here to prevent.
-	void keepWorldPose(HorizonWorld& world, Entity e, Entity parent, const glm::mat4& childWorld)
-	{
-		auto& reg = world.registry();
-		auto* tc = reg.try_get<TransformComponent>(e);
-		if (!tc) return;
-		const glm::mat4 parentWorld = (parent == entt::null) ? glm::mat4(1.0f)
-		                                                     : HE::worldMatrixOf(world, parent);
-		const glm::mat4 local = glm::inverse(parentWorld) * childWorld;
-
-		tc->position = glm::vec3(local[3]);
-		glm::vec3 axis[3] = { glm::vec3(local[0]), glm::vec3(local[1]), glm::vec3(local[2]) };
-		glm::vec3 scale(glm::length(axis[0]), glm::length(axis[1]), glm::length(axis[2]));
-		for (int i = 0; i < 3; ++i) axis[i] /= std::max(scale[i], 1.0e-6f);
-		// A mirror shows only in the determinant (three positive column
-		// lengths either way); the sign goes on X, as PhysicsWorld does it.
-		if (glm::determinant(glm::mat3(local)) < 0.0f) { scale.x = -scale.x; axis[0] = -axis[0]; }
-		tc->scale    = scale;
-		tc->rotation = glm::degrees(glm::eulerAngles(
-			glm::normalize(glm::quat_cast(glm::mat3(axis[0], axis[1], axis[2])))));
-		tc->dirty = true;
 	}
 } // namespace
 
@@ -222,7 +192,7 @@ Entity groupSelected(HorizonWorld& world, EditorSelection& selection)
 	for (std::size_t i = 0; i < roots.size(); ++i)
 	{
 		if (!world.reparentEntity(roots[i], group)) continue;
-		keepWorldPose(world, roots[i], group, worlds[i]);
+		HE::keepWorldPose(world, roots[i], worlds[i]);
 	}
 	world.markHierarchyDirty();
 	selection.set(group);
@@ -261,7 +231,7 @@ std::vector<Entity> ungroupSelected(HorizonWorld& world, EditorSelection& select
 		{
 			const glm::mat4 before = HE::worldMatrixOf(world, c);
 			if (!world.reparentEntity(c, parent)) continue;
-			keepWorldPose(world, c, parent, before);
+			HE::keepWorldPose(world, c, before);
 			freed.push_back(c);
 		}
 		world.destroyEntity(g);

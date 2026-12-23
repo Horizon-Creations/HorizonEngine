@@ -195,6 +195,13 @@ struct UITextLayout
     int   alignV      = 1;
     bool  wrap        = false;  // word-wrap at the rect width
     float lineSpacing = 1.15f;  // baseline-to-baseline distance, in units of sizePx
+    // Behind the letters (uiAddTextEffects), in pixels. A text that fades out
+    // takes both along: their alpha is multiplied by the letters' own.
+    bool      shadow = false;
+    glm::vec2 shadowOffset{ 0.0f, 0.0f };              // positive = right, down
+    glm::vec4 shadowColor{ 0.0f, 0.0f, 0.0f, 1.0f };
+    float     outlineWidth = 0.0f;                     // 0 = none
+    glm::vec4 outlineColor{ 0.0f, 0.0f, 0.0f, 1.0f };
 };
 
 // Split `text` into the lines it will render as: always at '\n', plus greedy
@@ -395,5 +402,12 @@ HE_API void emitUITextGlyphs(const std::string& text, const glm::vec2& rectPos,
                              const glm::vec2& rectSize, float sizePx,
                              const glm::vec4& color, int layer, bool centerH,
                              std::vector<UIRenderObject>& out);
+
+// The shadow and the outline of `opts`, put behind the glyph quads out[first..]:
+// the run once more, offset, and the run in eight directions. Nothing happens
+// with both off. emitUITextGlyphs does this itself; it is separate for rich text,
+// whose emission (uiEmitRichText) takes no layout options.
+HE_API void uiAddTextEffects(std::vector<UIRenderObject>& out, std::size_t first,
+                             const UITextLayout& opts);
 
 } // namespace HE

@@ -10,6 +10,12 @@
 #include <HorizonScene/PhysicsWorld.h>
 #include <HorizonScene/CameraShake.h>
 #include <HorizonScene/EngineApi.h>   // the script rows, exercised as scripts reach them
+#include <HorizonScene/EntityActive.h>
+#include <HorizonScene/TransformHierarchy.h>
+#include <HorizonRendering/RenderExtractor.h>
+#include <HorizonRendering/RenderWorld.h>
+#include <Engine/Context.h>
+#include <Engine/Rendering/Camera.h>
 #include <Application/Input.h>
 #include <ContentManager/ContentManager.h>   // the CameraShake asset round trip
 #include <ContentManager/Assets.h>
@@ -1352,6 +1358,160 @@ TEST_CASE("CameraFov: a rig that stops driving hands the FOV back")
         stepTime(*r, 1.0f / 60.0f, 1);
         CHECK(cam.fovOffset == 0.0f);
     }
+}
+
+// ─── Shoulder, pivot and roll from scripts ────────────────────────────────────
+
+TEST_CASE("CameraRig: scripts move the shoulder and the pivot")
+{
+    auto r = makeRig();
+    Engine::detail::CallerScope scope(r->api());
+    namespace Cam = Engine::Rendering::Camera;
+    r->rig().armLength = 4.0f;
+    Cam::setArmOffset({ -0.7f, 0.2f, 0.0f });
+    Cam::setPivotOffset({ 0.0f, 2.0f, 0.0f });
+    CHECK(Cam::armOffset() == glm::vec3(-0.7f, 0.2f, 0.0f));
+    CHECK(Cam::pivotOffset() == glm::vec3(0.0f, 2.0f, 0.0f));
+
+    HE::CameraRigController::update(r->world, kNoMouse);
+    CHECK(r->camXform().position.x == doctest::Approx(-0.7f));
+    CHECK(r->camXform().position.y == doctest::Approx(2.2f));
+    CHECK(r->camXform().position.z == doctest::Approx(4.0f));
+
+    // No rig: zero getters, silent setters, like the arm length's.
+    r->world.registry().remove<CameraRigComponent>(r->camera);
+    Cam::setArmOffset({ 1, 1, 1 });
+    Cam::setPivotOffset({ 1, 1, 1 });
+    Cam::setRigRoll(10.0f);
+    CHECK(Cam::armOffset() == glm::vec3(0.0f));
+    CHECK(Cam::pivotOffset() == glm::vec3(0.0f));
+    CHECK(Cam::rigRoll() == 0.0f);
+}
+
+TEST_CASE("CameraRig: roll tilts the view about its line of sight and nothing else")
+{
+    // Every yaw on purpose: roll added to the Euler triple instead is right at yaw 0
+    // and a pitch at yaw 90. Under a parent too, where the pose takes the other way
+    // into the transform (130 is 90 in the parent's space).
+    for (const bool parented : { false, true })
+        for (const float yaw : { 0.0f, 45.0f, 90.0f, 130.0f, -90.0f, 170.0f })
+        {
+            CAPTURE(parented); CAPTURE(yaw);
+            auto r = makeRig();
+            Engine::detail::CallerScope scope(r->api());
+            if (parented)
+            {
+                const Entity p = r->world.createEntity("Deck");
+                TransformComponent t; t.position = { 3, 1, 2 }; t.rotation = { 0, 40, 0 };
+                r->world.addComponent(p, t);
+                r->world.reparentEntity(r->camera, p);
+            }
+            r->rig().yaw       = yaw;
+            r->rig().pitch     = -20.0f;
+            r->rig().targetYaw = CameraRigComponent::TargetYaw::Follow;
+            HE::CameraRigController::update(r->world, kNoMouse);
+            const glm::mat4 level = HE::worldMatrixOf(r->world, r->camera);
+
+            Engine::Rendering::Camera::setRigRoll(30.0f);
+            CHECK(Engine::Rendering::Camera::rigRoll() == 30.0f);
+            HE::CameraRigController::update(r->world, kNoMouse);
+            const glm::mat4 tilted = HE::worldMatrixOf(r->world, r->camera);
+
+            CHECK(glm::length(tilted[3] - level[3]) < 1e-4f);   // same place
+            CHECK(glm::length(tilted[2] - level[2]) < 1e-3f);   // same line of sight
+            // Positive: the top goes to the left.
+            const glm::vec3 up = std::cos(glm::radians(30.0f)) * glm::vec3(level[1])
+                               - std::sin(glm::radians(30.0f)) * glm::vec3(level[0]);
+            CHECK(glm::length(glm::vec3(tilted[1]) - up) < 1e-3f);
+            // The input and the coupling do not see it.
+            CHECK(r->rig().yaw == yaw);
+            CHECK(r->rig().pitch == -20.0f);
+            CHECK(r->tgtXform().rotation == glm::vec3(0.0f, yaw, 0.0f));
+        }
+}
+
+// ─── World to screen and back ─────────────────────────────────────────────────
+
+TEST_CASE("Camera: worldToScreen and screenToRay are the renderer's own projection")
+{
+    HorizonWorld world;
+    HE::impl::Ctx ctx; ctx.world = &world;
+    Engine::detail::CallerScope scope(ctx);
+    namespace Cam = Engine::Rendering::Camera;
+
+    // Without a camera: nothing is on screen.
+    CHECK_FALSE(Cam::worldToScreen({ 0, 0, -5 }).isInFront);
+    CHECK_FALSE(Cam::worldToScreen({ 0, 0, -5 }).isOnScreen);
+    CHECK(Cam::screenToRay({ 0.5f, 0.5f }).direction == glm::vec3(0.0f));
+
+    const Entity mount = world.createEntity("Mount");
+    TransformComponent mt; mt.position = { 4, 2, -1 }; mt.rotation = { 10, 60, 5 };
+    world.addComponent(mount, mt);
+    // The first camera is not the shown one, and the main one of the second round is off.
+    const Entity other = world.createEntity("Other");
+    TransformComponent ot; ot.position = { -8, 0, 0 };
+    world.addComponent(other, ot);
+    world.addComponent(other, CameraComponent{});
+    const Entity eye = world.createEntity("Eye");
+    TransformComponent et; et.position = { 0, 1, 2 }; et.rotation = { -15, 100, 20 };
+    world.addComponent(eye, et);
+    CameraComponent ec; ec.isMain = true; ec.fovDegrees = 70.0f; ec.fovOffset = 12.0f;
+    world.addComponent(eye, ec);
+    world.reparentEntity(eye, mount);
+
+    RenderExtractor extractor;
+    RenderWorld     rw;
+    const auto compare = [&](float w, float h) {
+        extractor.extractUI(world, w, h, rw);              // what a frame tells the widgets
+        extractor.extractCameraOnly(world, rw, w / h);
+        const glm::mat4 viewProj = rw.camera.projection * rw.camera.view;
+        int seen = 0, front = 0;
+        for (float x = -30.0f; x <= 30.0f; x += 7.5f)
+            for (float y = -9.0f; y <= 9.0f; y += 4.5f)
+                for (float z = -30.0f; z <= 30.0f; z += 7.5f)
+                {
+                    const glm::vec3 p(x, y, z);
+                    const glm::vec4 clip = viewProj * glm::vec4(p, 1.0f);
+                    const float     depth = -(rw.camera.view * glm::vec4(p, 1.0f)).z;
+                    const auto      s = Cam::worldToScreen(p);
+                    CAPTURE(x); CAPTURE(y); CAPTURE(z);
+                    CHECK(s.isInFront == (depth > 0.0f));
+                    if (depth < 0.01f) { CHECK_FALSE(s.isOnScreen); continue; }
+                    ++front;
+                    const glm::vec2 want(0.5f + 0.5f * clip.x / clip.w, 0.5f - 0.5f * clip.y / clip.w);
+                    CHECK(glm::length(s.position - want) < 1e-3f * std::max(1.0f, glm::length(want)));
+                    if (!s.isOnScreen) continue;
+                    ++seen;
+                    CHECK((want.x > -0.001f && want.x < 1.001f && want.y > -0.001f && want.y < 1.001f));
+                    // And back: the ray through that place passes the point.
+                    const auto ray = Cam::screenToRay(s.position);
+                    CHECK(glm::length(ray.direction) == doctest::Approx(1.0f));
+                    const glm::vec3 to = p - ray.origin;
+                    CHECK(glm::length(to - ray.direction * glm::dot(to, ray.direction)) < 1e-2f);
+                    CHECK(glm::dot(to, ray.direction) > 0.0f);
+                }
+        CHECK(front > seen);
+        CHECK(seen > 3);
+    };
+    compare(1920.0f, 1080.0f);
+    compare(600.0f, 900.0f);          // a panel of its own shape
+    world.registry().get<CameraComponent>(eye).orthographic = true;
+    compare(1000.0f, 1000.0f);
+    world.registry().get<CameraComponent>(eye).orthographic = false;
+    HE::setEntityActive(world.registry(), eye, false);     // the picture is the other one's now
+    compare(1280.0f, 720.0f);
+
+    // The corners are where a HUD puts them, and behind keeps its side.
+    HE::setEntityActive(world.registry(), eye, true);
+    world.registry().get<CameraComponent>(eye).isMain = false;
+    world.registry().get<CameraComponent>(other).isMain = true;   // at (-8, 0, 0), looking down -Z
+    CHECK(Cam::worldToScreen({ -8, 0, -10 }).position.x == doctest::Approx(0.5f));
+    CHECK(Cam::worldToScreen({ -8, 0, -10 }).position.y == doctest::Approx(0.5f));
+    CHECK(Cam::worldToScreen({ -11, 2, -10 }).position.x < 0.5f);   // left
+    CHECK(Cam::worldToScreen({ -11, 2, -10 }).position.y < 0.5f);   // and up
+    CHECK(Cam::worldToScreen({ -11, 2, 10 }).position.x < 0.5f);    // still left from behind
+    CHECK(Cam::worldToScreen({ -11, 2, 10 }).position.y < 0.5f);
+    CHECK_FALSE(Cam::worldToScreen({ -11, 2, 10 }).isOnScreen);
 }
 
 // ─── The CameraShake asset ────────────────────────────────────────────────────

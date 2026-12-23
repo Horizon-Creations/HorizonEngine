@@ -7,6 +7,8 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/HAsset.h>
 #include <HorizonScene/AudioEngine.h>
+#include <HorizonScene/AudioSystem.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
 #include <HorizonScene/SteamAudio.h>
 #include <HorizonScene/AudioOcclusion.h>
 #include <HorizonScene/AudioRoom.h>
@@ -652,6 +654,83 @@ TEST_CASE("Steam Audio option: occlusion dulls and dims a voice that the geometr
 	engine.shutdown();
 }
 
+TEST_CASE("Steam Audio option: a body that carries the listener or the source is no wall, the house around them is")
+{
+	if (!HE::SteamAudio::compiledIn()) return;
+
+	enum class House { None, Beside, Parent };
+	// What a listener 5 m to the left of the wall hears of a radio 5 m to its right.
+	auto heard = [](House house, bool carried) {
+		HorizonWorld   world;
+		ContentManager content;
+		AudioEngine    engine;
+		REQUIRE(engine.init(true));
+		REQUIRE(engine.setSpatialBackend(HE::AudioSpatialBackend::SteamAudio));
+		HE::AudioSteamOptions opt;
+		opt.occlusion = true;
+		engine.setSteamOptions(opt);
+
+		auto spawn = [&](const char* name, float x, entt::entity parent) {
+			const entt::entity e = world.createEntity(name);
+			TransformComponent t;
+			t.position = { x, 0.0f, 0.0f };
+			world.registry().emplace<TransformComponent>(e, t);
+			if (parent != entt::null) REQUIRE(world.reparentEntity(e, parent));
+			return e;
+		};
+		auto body = [&](entt::entity e, RigidBodyType type, const glm::vec3& half) {
+			world.registry().emplace<RigidBodyComponent>(e).type = type;
+			world.registry().emplace<ColliderComponent>(e).halfExtents = half;
+		};
+		entt::entity wall = entt::null;
+		if (house != House::None)
+		{
+			wall = spawn("House", 0.0f, entt::null);
+			body(wall, RigidBodyType::Static, { 0.5f, 10.0f, 10.0f });
+		}
+		const entt::entity home = house == House::Parent ? wall : entt::null;
+		entt::entity ear = spawn("Listener", -5.0f, home), radio = spawn("Radio", 5.0f, home);
+		if (carried)
+		{
+			body(ear, RigidBodyType::Kinematic, glm::vec3(1.0f));
+			body(radio, RigidBodyType::Kinematic, glm::vec3(1.0f));
+			ear   = spawn("Head", 0.0f, ear);
+			radio = spawn("Speaker", 0.0f, radio);
+		}
+		world.registry().emplace<AudioListenerComponent>(ear);
+		AudioAsset tone;
+		tone.type = HE::AssetType::Audio;
+		tone.sampleRate = 48000;
+		tone.channels = 1;
+		tone.audioData = sinePcm(6000.0f);
+		AudioSourceComponent src;
+		src.assetId = content.registerAudio(tone);
+		src.playOnStart = src.spatial = src.loop = true;
+		src.attenuation = AudioAttenuation::None;
+		world.registry().emplace<AudioSourceComponent>(radio, src);
+
+		PhysicsWorld physics;
+		physics.initialize(world);
+		AudioSystem::playOnStart(world, engine, &content);
+		AudioSystem::updateSpatial(world, engine, &physics);
+		std::vector<float> mix(2 * 4096);
+		REQUIRE(engine.readMixedFrames(mix.data(), 4096) == 4096);
+		REQUIRE(engine.readMixedFrames(mix.data(), 4096) == 4096);
+		double e = 0.0;
+		for (float v : mix) e += static_cast<double>(v) * v;
+		engine.shutdown();
+		return e;
+	};
+
+	const double open = heard(House::None, false);
+	REQUIRE(open > 0.0);
+	CHECK(heard(House::None, true) == doctest::Approx(open));
+	const double walled = heard(House::Beside, false);
+	CHECK(walled < 0.05 * open);
+	CHECK(heard(House::Parent, false) == doctest::Approx(walled));
+	CHECK(heard(House::Parent, true) == doctest::Approx(walled));
+}
+
 TEST_CASE("Room estimate: a closed room rings, open ground and a single wall barely do")
 {
 	using HE::estimateRoom;
@@ -717,8 +796,9 @@ TEST_CASE("Steam Audio option: reflections leave a reverb tail after the sound h
 		double e = 0.0;
 		for (int pass = 0; pass < 2; ++pass)
 		{
-			REQUIRE(engine.readMixedFrames(mix.data(), 4800) == 4800);
-			for (float v : mix) e += static_cast<double>(v) * v;
+			engine.reapFinished();   // every frame of a game: the voice is over, its room is not
+			const uint64_t frames = engine.readMixedFrames(mix.data(), 4800);   // 0 = no voice left at all
+			for (uint64_t i = 0; i < frames * 2; ++i) e += static_cast<double>(mix[i]) * mix[i];
 		}
 		engine.stop(h);
 		return e;
@@ -735,6 +815,23 @@ TEST_CASE("Steam Audio option: reflections leave a reverb tail after the sound h
 	INFO("tail energy off/on " << dry << " / " << wet);
 	CHECK(dry < 1.0e-6);
 	CHECK(wet > 1.0e-3);
+
+	// And when the longest room there is has rung out, the voice goes as well.
+	REQUIRE(engine.playSpatial(burst, 48000, 1, 1.0f, 1.0f, false, 3.0f, 0.0f, 0.0f) != 0);
+	std::vector<float> rest(2 * 48000);
+	engine.readMixedFrames(rest.data(), 48000);
+	engine.reapFinished();
+	CHECK(engine.busVoiceCount("") == 1);
+	for (int second = 0; second < 5; ++second) engine.readMixedFrames(rest.data(), 48000);
+	engine.reapFinished();
+	CHECK(engine.busVoiceCount("") == 0);
+
+	// A fade out takes the ringing room along, also past the end of the clip.
+	const uint64_t fading = engine.playSpatial(burst, 48000, 1, 1.0f, 1.0f, false, 3.0f, 0.0f, 0.0f);
+	engine.fadeOutSound(fading, 0.2f);
+	engine.readMixedFrames(rest.data(), 24000);   // half a second
+	engine.reapFinished();
+	CHECK(engine.busVoiceCount("") == 0);
 
 	// No room (an open field): the same option leaves no tail.
 	const float none[3] = { 0, 0, 0 };

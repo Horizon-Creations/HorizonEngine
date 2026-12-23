@@ -4398,6 +4398,71 @@ TEST_CASE("ui shot: widget designer — the Pause Menu block, Focus view and Bin
 }
 #endif
 
+TEST_CASE("widget designer: Add Binding offers an Image's Texture, but not its Material")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot() / "bindtexture";
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+	UIWidgetAsset asset;
+	asset.name = "BindTexture"; asset.path = "UI/BindTexture.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(samplePage());
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	Designer d{ ctx, (root / "UI" / "BindTexture.hasset").string() };
+	d.height = 2400;   // the whole property list without scrolling
+	for (int i = 0; i < 3; ++i) d.frame(false);
+	REQUIRE(d.clickRow(d.hierarchyRowId("Logo##hn2")));
+	REQUIRE(d.openSection("Bindings"));
+	for (int i = 0; i < 3; ++i) d.frame(false);
+
+	ImGuiIO& io = ImGui::GetIO();
+	const auto windowNamed = [](const char* part) -> ImGuiWindow*
+	{
+		for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+			if (w->Active && std::strstr(w->Name, part)) return w;
+		return nullptr;
+	};
+	// Every id the pointer meets on its way down a window's left side; stops on
+	// `until` with the pointer still there.
+	const auto idsDown = [&](ImGuiWindow* w, ImGuiID until)
+	{
+		std::vector<ImGuiID> ids;
+		for (float y = w->Pos.y + 2.0f; y < w->Pos.y + w->Size.y; y += 6.0f)
+		{
+			io.AddMousePosEvent(w->Pos.x + 30.0f, y);
+			d.frame(false);
+			ids.push_back(d.frame(false));
+			if (ids.back() == until) break;
+		}
+		return ids;
+	};
+	ImGuiWindow* details = windowNamed("##uiw_details");
+	REQUIRE(details);
+	const ImGuiID add = ImHashStr("Add Binding", 0, ImHashStr("Bindings", 0, details->ID));
+	REQUIRE(idsDown(details, add).back() == add);
+	d.frame(true); d.frame(false); d.frame(false);
+	ImGuiWindow* pop = windowNamed("##Popup_");
+	REQUIRE(pop);
+	const ImGuiID popId = pop->ID;
+	const std::vector<ImGuiID> offered = idsDown(pop, 0xffffffffu);
+	const auto offers = [&](const char* prop)
+	{ return std::find(offered.begin(), offered.end(), ImHashStr(prop, 0, popId)) != offered.end(); };
+	CHECK(offers("Visible"));
+	CHECK(offers("Texture"));
+	CHECK_FALSE(offers("Material"));
+
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
 // ── Layout and hierarchy controls ────────────────────────────────────────────
 // Justify / Reverse Order / Padding per side on a box, and the moves that carry
 // a whole subtree and keep it where it is: Alt+arrows, Ctrl+Shift+M (Move To),

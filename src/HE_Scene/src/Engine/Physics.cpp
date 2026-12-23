@@ -62,7 +62,8 @@ std::vector<uint32_t> ids(const ::Engine::EntityList& l)
 }
 RaycastHit hitOf(const ph::RaycastHit& r)
 {
-    return { r.hit, ::Engine::Entity(r.entity), r.point, r.normal, r.distance, r.layer };
+    return { r.hit, ::Engine::Entity(r.entity), r.point, r.normal, r.distance, r.layer,
+             r.contact, r.depth, r.surface };
 }
 std::vector<::Engine::Entity> entities(const std::vector<HE::impl::Entity>& v)
 {

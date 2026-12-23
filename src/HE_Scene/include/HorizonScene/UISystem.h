@@ -40,6 +40,14 @@ bool computeScreenRect(entt::registry& reg, entt::entity e,
                        float scaleX, float scaleY,
                        glm::vec2& outPos, glm::vec2& outSize);
 
+// Is the pixel (x, y) on the element, as extract() draws it: by its own canvas'
+// scale, turned with its ancestors, and nowhere when it is not drawn at all.
+bool hitTest(HorizonWorld& world, entt::entity e, float vpWidth, float vpHeight,
+             float x, float y);
+
+// The size of the element's text in canvas units; zero without a UITextComponent.
+glm::vec2 textSize(HorizonWorld& world, entt::entity e, ContentManager* contentManager);
+
 // Walk all active canvases in world and fill out with UIRenderObjects.
 // vpWidth/vpHeight are the current viewport dimensions in pixels.
 // An element is drawn exactly once, by the canvas it hangs under in the

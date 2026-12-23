@@ -1187,7 +1187,7 @@ inline HE::hccg::ClassSource fxEnginePureMultiout()
     f.var("sinv", PT::Float);
 
     const int ev = f.event("Query");
-    // Physics.Query.raycast (pure, 6 results) against a null world → deterministic miss.
+    // Physics.Query.raycast (pure, 9 results) against a null world → deterministic miss.
     const int rc = f.engineCall("Physics.Query.raycast");
     { Node* n = f.g.findNode(rc);
       n->pinDefaults[0] = Value::ofColor({ 0, 1, 0, 0 });   // origin

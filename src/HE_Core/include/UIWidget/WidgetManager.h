@@ -14,6 +14,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 class ContentManager;
@@ -875,9 +876,15 @@ public:
     // so an element id alone does not say where the focus is — two widgets both
     // have an element 1.
     int  focusedWidget() const { return m_focusWidget; }
-    // Move the focus by hand (0 = clear it), e.g. when a menu opens and wants
-    // its first button focused. False when the id is not focusable.
+    // Move the focus by hand (0 = clear it). False when the widget or the
+    // element is not there, or an OnUnfocused handler put the focus somewhere
+    // itself; whether the element can use the focus is the caller's question
+    // (focusIfUsable asks it).
     bool setFocus(int widgetId, int elementId);
+    // The same, for a script that opens a menu and wants its first button
+    // focused: refused for what the arrow keys could not reach either (disabled,
+    // hidden, not interactive) and while another layer holds the input.
+    bool focusIfUsable(int widgetId, int elementId);
 
     // Mouse wheel in render-target pixels: scrolls the scroll box under the
     // pointer, innermost first (a list inside a list scrolls the one the cursor
@@ -945,6 +952,12 @@ public:
     float displayScale() const { return displayScale(0u); }
     void  setDisplayScale(uint32_t windowId, float s);
     float displayScale(uint32_t windowId) const;
+    // Width over height of the main window's picture, as last drawn or pointed at
+    // (16:9 before either): what the script API's world-to-screen projects with. The
+    // hosts tell the manager every frame, and nothing else a script reaches knows it
+    // in the editor, where the game's picture is a panel and not the window.
+    float viewportAspect() const
+    { return m_lastViewportW > 0.0f && m_lastViewportH > 0.0f ? m_lastViewportW / m_lastViewportH : 16.0f / 9.0f; }
 
     // ── The reader's text size (docs/he-apps-plan.md B10) ────────────────────
     // A factor on every authored font size, and on nothing else: 1.25 is a
@@ -1322,9 +1335,9 @@ private:
     // neighbours' either.
     void checkRadioButton(Instance& w, HE::UIRadioButton& rb, bool notify = true);
     // What a property write from a SCRIPT has to keep consistent that the
-    // generic setter cannot know about: a radio button's group, today. The
-    // setter writes one field of one element; "exactly one of these is on" is
-    // a fact about several, and it lives here.
+    // generic setter cannot know about: the asset a path names, and a radio
+    // button's group. The setter writes one field of one element; "exactly one
+    // of these is on" is a fact about several, and it lives here.
     void afterScriptWrite(Instance& w, HE::UIElement& e, const std::string& prop);
 
     // ── One question, asked by every input entry point ───────────────────────
@@ -1525,6 +1538,9 @@ private:
     // be the same walk over every element twice.
     bool m_spinning = false;
     int  m_focusWidget = 0;        // widget id owning the focused element
+    // (widget, element) the focus is moving to while OnUnfocused runs: it has
+    // heard no OnFocused yet (see setFocus).
+    std::pair<int, int> m_focusArriving{};
     // …and whether that element, being a text field, currently owns the
     // KEYBOARD. Cleared by every focus change, so it can only ever be true for
     // the element the focus is on right now (see isEditingText).

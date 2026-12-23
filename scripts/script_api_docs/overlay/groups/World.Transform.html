@@ -12,7 +12,8 @@
               the same.
             </li>
             <li>
-              <code>worldPosition</code>, <code>distance</code> and the three
+              <code>worldPosition</code>, <code>worldRotation</code>, the target of
+              <code>lookAt</code>, <code>distance</code> and the three
               directions are in <strong>world</strong> space, composed through the
               parents. <code>forward</code> is the entity's −Z axis, <code>right</code>
               +X, <code>up</code> +Y. <code>distance</code> answers -1 when either
@@ -23,5 +24,10 @@
               teleport the body as well and keep its velocity, so the physics step
               does not pull it back; nothing checks for walls on the way. To also
               stop the body, use <a href="#Physics-Body-teleport"><code>Physics.Body.teleport</code></a>.
+            </li>
+            <li>
+              Setting a position or rotation takes the static and kinematic bodies
+              (triggers included) of everything below the entity along. Dynamic
+              bodies and characters below it keep their place in the world.
             </li>
           </ul>

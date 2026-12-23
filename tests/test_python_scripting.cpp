@@ -603,6 +603,26 @@ class HandleUser(Engine.Scripting.Behavior):
         assert e.name() == "HandleHero"
         e.transform().setScale(Engine.Vec3(2, 2, 2))
         assert e.transform().scale() == Engine.Vec3(2, 2, 2)
+        kid = Engine.World.Entity.findByName("HandleKid")
+        assert kid.setParent(e) is True
+        assert kid.parent() == e and e.children() == [kid]
+        assert Engine.Entity(e.children()[0]).name() == "HandleKid"   # a list of ids
+        assert e.setParent(kid) is False
+        assert kid.setParent(0) is True and not kid.parent().isValid()
+        assert kid.setParent(e, False) is True and kid.parent() == e
+        e.transform().setRotation(Engine.Vec3(0, 90, 0))
+        assert abs(kid.transform().worldRotation().y - 90) < 1e-3
+        kid.transform().setWorldRotation(Engine.Vec3(0, 30, 0))
+        assert abs(kid.transform().rotation().y + 60) < 1e-3
+        kid.transform().lookAt(kid.transform().worldPosition() + Engine.Vec3(4, 0, 0))
+        assert abs(kid.transform().forward().x - 1) < 1e-4
+        C = Engine.Rendering.Camera
+        at, front, on = C.worldToScreen(Engine.Vec3(0, 0, -5))   # no camera here
+        assert isinstance(at, Engine.Vec2) and front is False and on is False
+        origin, direction = C.screenToRay(Engine.Vec2(0.5, 0.5))
+        assert isinstance(direction, Engine.Vec3) and direction.length() == 0
+        C.setArmOffset(Engine.Vec3(1, 0, 0)); C.setPivotOffset(1, 0, 0); C.setRigRoll(5)
+        assert C.rigRoll() == 0 and C.armOffset() == C.pivotOffset() == Engine.Vec3(0, 0, 0)
         Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
 )py";
 
@@ -612,6 +632,7 @@ TEST_CASE("ScriptContext: Engine.Entity handles carry their methods (Python)")
     ScriptContext ctx(world);
     REQUIRE(ctx.loadScript("pyhandles", kPyEngineHandles, HE::ScriptLanguage::Python));
     auto e  = makeEntity(world, "HandleHero");
+    makeEntity(world, "HandleKid");
     auto id = ctx.createInstance("pyhandles", e);
     REQUIRE(id != ScriptEngine::kInvalidInstance);
     REQUIRE(ctx.callOnStart(id));
@@ -667,6 +688,8 @@ class FxUser(Engine.Scripting.Behavior):
         assert em.burst(3) == 3
         assert em.isPlaying() is True
         assert Engine.Rendering.Effects.ParticleEmitter.burst(em, 2) == 2
+        em.setRateScale(0.5); em.setSpeedScale(2); em.setSizeScale(3); em.setLifetimeScale(4)
+        em.setRateScale()   # left off = as authored
         assert e.material().setParam("Tint", 1.0, 0.0, 0.0, 1.0) is False   # no material
         assert tuple(e.material().param("Tint")) == (0.0, 0.0, 0.0, 0.0)
         Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
@@ -685,6 +708,11 @@ TEST_CASE("ScriptContext: a ParticleEmitter handle from an Entity, and Material 
     REQUIRE(id != ScriptEngine::kInvalidInstance);
     REQUIRE(ctx.callOnStart(id));
     CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+    const auto& m = world.registry().get<ParticleSystemComponent>(e).modifiers;
+    CHECK(m.rateScale == 1.0f);
+    CHECK(m.velocityScale == glm::vec3(2.0f));
+    CHECK(m.sizeScale == 3.0f);
+    CHECK(m.lifetimeScale == 4.0f);
 }
 
 // Backlog C item 24: a Color from Python takes the short forms the flat
@@ -952,6 +980,18 @@ class BusUser(Engine.Scripting.Behavior):
         # Two results: the Sound and whether it started (a path that is no asset).
         sound, ok = Engine.Audio.Playback.play("Sounds/missing.hasset")
         assert ok is False and int(sound) == 0
+        # Layers: a list of paths in, a list of ids out, each made a Sound by hand.
+        layers = Engine.Audio.Playback.playLayers(
+            ["Engine/Audio/Weather/Thunder.hasset", "Sounds/missing.hasset"], 0, True)
+        assert len(layers) == 2 and layers[0] != 0 and layers[1] == 0
+        music = Engine.Sound(layers[0])
+        assert music.isLooping() and music.volume() == 0
+        music.fadeTo(0.5, 0)
+        assert music.volume() == 0.5
+        music.setLowPass(500)
+        music.setBus("SFX")
+        Engine.Audio.AudioBus("SFX").setLowPass(500)
+        s.fadeOut(0)
 )py";
 
 TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine")
@@ -970,9 +1010,12 @@ TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine"
     AudioEngine  audio;
     REQUIRE(audio.init(/*noDevice=*/true));
     REQUIRE(audio.createBus("SFX"));
+    ContentManager cm;
+    cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
 
     {
         ScriptContext ctx(world);
+        ctx.setContentManager(&cm);
         ScriptContext::HostServices hs;
         hs.audio = &audio;
         ctx.setHostServices(std::move(hs));
@@ -987,6 +1030,7 @@ TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine"
         // still 1.0 — a Python game with a full soundtrack and no sound.
         CHECK(audio.getBusRuntimeGain("SFX") == doctest::Approx(0.25f));
         CHECK(audio.getBusVolume("SFX") == doctest::Approx(1.0f));   // the project's fader untouched
+        CHECK(audio.busVoiceCount("SFX") == 1);                      // the layer, moved there
     }
     CHECK(ScriptContext::hostServices().audio == nullptr);   // withdrawn with the context
     audio.shutdown();
@@ -2284,10 +2328,18 @@ class Probe(Engine.Scripting.Behavior):
         assert h.entity == BOTTOM and abs(h.point.y - 0.5) < 0.05 and h.normal.y > 0.9, h
         h = Q.boxCast(Engine.Vec3(0, 10, 0), Engine.Vec3(0.2, 0.2, 0.2), Engine.Vec3(), Engine.Vec3(0, -1, 0), 100)
         assert h.hit and h.entity == TOP and h.distance > 0, h
+        # The box's centre stops above the face it touches; TOP's face is at 4.5.
+        assert abs(h.contact.y - 4.5) < 0.05 and h.point.y > 4.6 and h.depth == 0 and h.surface == "Wood", h.contact
+        inside = Q.sphereCast(Engine.Vec3(0, 4.8, 0), Engine.Vec3(0, -1, 0), 0.5, 5)
+        assert inside.hit and abs(inside.depth - 0.2) < 0.05, inside.depth
         miss = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100, 0)
         assert miss.hit is False and miss.entity == 0, miss
         hits = Q.raycastAll(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100)
         assert [x.entity for x in hits] == [TOP, BOTTOM] and all(x.hit for x in hits), hits
+        assert [x.surface for x in hits] == ["Wood", ""] and all(x.contact == x.point for x in hits), hits
+        # No character: the ground row's seven values come back as a tuple.
+        ground = Engine.Entity(TOP).movement().ground()
+        assert len(ground) == 7 and ground[0] is False and ground[6] == "", ground
         assert Engine.Entity(TOP).body().hasBody()
         assert Engine.Physics.JointType.Distance == 4
         self.heard = None
@@ -2315,6 +2367,8 @@ TEST_CASE("ScriptContext: Engine.Physics queries and onCollisionEnter with its C
     const auto top    = box("Top", { 0.0f, 4.0f, 0.0f }, RigidBodyType::Dynamic);
     const auto bottom = box("Bottom", { 0.0f, 0.0f, 0.0f }, RigidBodyType::Static);
     world.registry().emplace<TagComponent>(top, TagComponent{ { "Falling" } });
+    ColliderComponent wood; wood.surface = "Wood";
+    world.registry().emplace<ColliderComponent>(top, wood);
     const auto out = makeEntity(world, "Out");   // where the handler writes what it heard
     PhysicsWorld phys;
     phys.initialize(world);

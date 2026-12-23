@@ -9,6 +9,12 @@
   "World.Entity.selfObject": {
     "note": "Invalid in Lua and Python."
   },
+  "World.Entity.setParent": {
+    "note": "Keep World is <code>true</code> when left off. The top level is 0: <code>e:setParent(0)</code> in Lua, <code>e.setParent(0)</code> in Python (<code>nil</code> and <code>None</code> are errors). A saved state holds the local transform and not the parent: set the parent again before <code>applyEntityState</code>."
+  },
+  "World.Entity.children": {
+    "note": "Lua and Python get a list of ids: <code>Engine.Entity.new(id)</code> in Lua and <code>Engine.Entity(id)</code> in Python make the entity of one."
+  },
   "World.Entity.isValid": {
     "note": "<code>false</code> for the invalid Entity <code>findByName</code> answers when it finds nothing.",
     "examples": {

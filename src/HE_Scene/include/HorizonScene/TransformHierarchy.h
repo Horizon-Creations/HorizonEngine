@@ -1,5 +1,6 @@
 #pragma once
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <entt/entt.hpp>   // entt::entity — the per-entity queries below take one
 #include <cstddef>
 
@@ -142,5 +143,26 @@ namespace HE {
     // makes "read a world position, offset it, put it back" possible at all.
     glm::vec3 localPositionForWorld(HorizonWorld& world, entt::entity e,
                                     const glm::vec3& worldPos);
+
+    // The rotation half of the two above. The parents' rotation is taken the way
+    // PhysicsWorld takes it (normalised columns, a mirror folded onto X), so a pose
+    // set here and mirrored back from a body arrives as it left. A NON-UNIFORMLY
+    // scaled parent shears its children, and what comes out is the closest rotation.
+    // localRotationForWorld answers in Euler degrees, what TransformComponent holds.
+    glm::quat worldRotationOf(HorizonWorld& world, entt::entity e);
+    glm::vec3 localRotationForWorld(HorizonWorld& world, entt::entity e,
+                                    const glm::quat& worldRot);
+
+    // A rotation as the Euler degrees localMatrix reads. Not glm::eulerAngles: that
+    // one spells yaw 120 as (180, 60, 180), and whoever writes rotation.y alone
+    // afterwards (the camera rig's Follow, Movement's look) would flip the entity;
+    // next to yaw ±90 it is also up to a degree off. Here the roll stays within ±90.
+    glm::vec3 eulerDegrees(const glm::mat3& rotation);
+
+    // Rewrite `e`'s local transform so that it keeps standing at `childWorld` under
+    // the parent it has NOW: called after a reparent with the matrix measured before
+    // it. Position is exact; rotation and scale are exact for rigid and uniformly
+    // scaled parents and the best a TRS can do for the rest.
+    void keepWorldPose(HorizonWorld& world, entt::entity e, const glm::mat4& childWorld);
 
 }

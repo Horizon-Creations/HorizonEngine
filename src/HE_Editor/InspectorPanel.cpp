@@ -33,6 +33,7 @@
 #include <Diagnostics/Log.h>
 #include <MaterialGraph/MaterialGraph.h> // HE::MatParamKind for the entity param editor
 #include <Types/Enums.h>
+#include <UIWidget/UIWidgetTree.h>       // the UI Canvas's scale modes and their names
 #include <glm/gtc/type_ptr.hpp>
 #include <Diagnostics/Logger.h>
 #include <algorithm>
@@ -2888,6 +2889,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			EditorWidgets::checkbox("Invert Stick Y", &rig->stickInvertY); trackEdit();
 			Row::dragFloat("Yaw",         &rig->yaw,   0.5f, -180.0f, 180.0f, "%.1f"); trackEdit();
 			Row::dragFloat("Pitch",       &rig->pitch, 0.5f, rig->pitchMin, rig->pitchMax, "%.1f"); trackEdit();
+			Row::dragFloat("Roll",        &rig->roll,  0.5f, -180.0f, 180.0f, "%.1f"); trackEdit();
 			Row::dragFloat("Pitch Min",   &rig->pitchMin, 0.5f, -89.0f, 0.0f, "%.1f"); trackEdit();
 			Row::dragFloat("Pitch Max",   &rig->pitchMax, 0.5f, 0.0f, 89.0f, "%.1f"); trackEdit();
 
@@ -3338,6 +3340,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			default: break;   // shownShape is clamped to the shapes above
 			}
 			EditorWidgets::checkbox("Is Trigger", &col->isTrigger); trackEdit();
+			Row::inputText("Surface##col", &col->surface); trackEdit();
 		}
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<ColliderComponent>(entity); }
 	}
@@ -3834,6 +3837,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				ParticleSystem::markConfigDirty(*ps);
 
 			EditorWidgets::checkbox("Playing##ps", &ps->playing); trackEdit();
+			EditorWidgets::checkbox("Follow Rotation##ps", &ps->followRotation); trackEdit();
 			EditorWidgets::checkbox("Destroy When Finished##ps", &ps->destroyWhenFinished); trackEdit();
 			ImGui::Text("Live: %zu", ps->particles.size());
 		}
@@ -4171,6 +4175,15 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 		{
 			Row::dragFloat("Width##cv",  &cv->width,  1.0f, 1.0f, 7680.0f); trackEdit();
 			Row::dragFloat("Height##cv", &cv->height, 1.0f, 1.0f, 4320.0f); trackEdit();
+			const char* scaleModes[static_cast<int>(HE::UICanvasScaleMode::ConstantPixel) + 1];
+			for (int i = 0; i < IM_ARRAYSIZE(scaleModes); ++i)
+				scaleModes[i] = HE::uiCanvasScaleModeName(static_cast<HE::UICanvasScaleMode>(i));
+			int scaleMode = static_cast<int>(cv->scaleMode);
+			if (Row::combo("Scale Mode##cv", &scaleMode, scaleModes, IM_ARRAYSIZE(scaleModes)))
+			{
+				if (undo) undo->snapshotNow();
+				cv->scaleMode = static_cast<HE::UICanvasScaleMode>(scaleMode);
+			}
 			// World Space is authored data with no reader anywhere in the engine:
 			// every canvas is drawn in screen space. Offering it as a choice
 			// promises something that does not happen, so the entry is disabled —
@@ -4234,6 +4247,30 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			Row::colorEdit4("Color##txt",    glm::value_ptr(txt->color)); trackEdit();
 			if (assetPathSlot(ctx, "Font##txt", txt->font, "uitext", HE::AssetType::Font)) trackEdit();
 			ImGui::TextDisabled("Empty = default UI font.");
+			static const char* const kAlignH[] = { "Automatic", "Left", "Center", "Right" };
+			static const char* const kAlignV[] = { "Top", "Middle", "Bottom" };
+			int alignH = txt->alignH + 1, alignV = txt->alignV;
+			if (Row::combo("Align##txt", &alignH, kAlignH, IM_ARRAYSIZE(kAlignH)))
+			{
+				if (undo) undo->snapshotNow();
+				txt->alignH = alignH - 1;
+			}
+			if (Row::combo("Vertical Align##txt", &alignV, kAlignV, IM_ARRAYSIZE(kAlignV)))
+			{
+				if (undo) undo->snapshotNow();
+				txt->alignV = alignV;
+			}
+			EditorWidgets::checkbox("Shadow##txt", &txt->shadow); trackEdit();
+			if (txt->shadow)
+			{
+				Row::dragFloat2("Shadow Offset##txt", glm::value_ptr(txt->shadowOffset), 0.5f, -100.0f, 100.0f); trackEdit();
+				Row::colorEdit4("Shadow Color##txt",  glm::value_ptr(txt->shadowColor)); trackEdit();
+			}
+			Row::dragFloat("Outline Width##txt", &txt->outlineWidth, 0.25f, 0.0f, 10.0f); trackEdit();
+			if (txt->outlineWidth > 0.0f)
+			{
+				Row::colorEdit4("Outline Color##txt", glm::value_ptr(txt->outlineColor)); trackEdit();
+			}
 		}
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<UITextComponent>(entity); }
 	}
@@ -4243,7 +4280,14 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 	{
 		if (componentHeader("UI Image", true, removed))
 		{
+			EditorWidgets::assetDropSlot(ctx, "Texture", img->textureAssetId, HE::AssetType::Texture,
+			                             "uiimgtex", "(none — drop a texture here)", "texture", true,
+			                             /*undo=*/true, "UI Image/Texture");
 			Row::colorEdit4("Tint##img", glm::value_ptr(img->tint)); trackEdit();
+			Row::dragFloat2("UV Min##img",  glm::value_ptr(img->uvMin), 0.01f, 0.0f, 1.0f, "%.3f"); trackEdit();
+			Row::dragFloat2("UV Max##img",  glm::value_ptr(img->uvMax), 0.01f, 0.0f, 1.0f, "%.3f"); trackEdit();
+			Row::dragFloat4("9-Slice##img", glm::value_ptr(img->slice), 1.0f, 0.0f, 4096.0f, "%.0f"); trackEdit();
+			EditorWidgets::checkbox("Pixelated##img", &img->pixelated); trackEdit();
 		}
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<UIImageComponent>(entity); }
 	}

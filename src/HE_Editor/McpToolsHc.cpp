@@ -874,6 +874,7 @@ void registerHcTools(McpToolRegistry& registry, McpHcHooks hooks)
 					if (fn->params[i].def != 0.0f && !n.pinDefaults.count((int)i))
 						n.pinDefaults[(int)i] = fn->params[i].type == HC::PinType::Int
 							? HC::Value::ofInt(static_cast<int>(fn->params[i].def))
+							: fn->params[i].type == HC::PinType::Bool ? HC::Value::ofBool(true)
 							: HC::Value::ofFloat(fn->params[i].def);
 			}
 

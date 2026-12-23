@@ -36,6 +36,10 @@ public:
     void destroy() const;
     void setVisible(bool visible) const;
     bool isVisible() const;
+    // Its place in the hierarchy (World::Entity below).
+    Entity parent() const;
+    bool setParent(Entity parent, bool keepWorld = true) const;
+    std::vector<Entity> children() const;
     // The object on it (its class's instance; Engine/Scripting/Object.h).
     ::Engine::Object object() const;
     // Storage::SaveGame's entity state on the handle (Storage.md "Handles").
@@ -167,6 +171,23 @@ bool isValid(::Engine::Entity entity);
 // for an entity with nothing to draw, and for a mixed one.
 void setVisible(::Engine::Entity entity, bool visible);
 bool isVisible(::Engine::Entity entity);
+// The entity it hangs on; an invalid Entity at the top level.
+::Engine::Entity parent(::Engine::Entity entity);
+// Hangs `entity`, with everything under it, on `parent` (an empty Entity takes it
+// to the top level). keepWorld: it stays where it is, turned and sized as it was
+// (exact under a rigid or evenly scaled parent); otherwise its LOCAL transform
+// stays, so it jumps to the same offset under the new parent and its bodies jump
+// along. When a Transform setter moves the parent later, static and kinematic bodies
+// come along; a dynamic one and a character keep their own place and pull the entity
+// back to it. Nothing comes along with a parent the simulation or an animation moves.
+// saveState keeps the local transform and not the parent: hang the entity up again
+// before applySavedState.
+// False, and nothing changed, for a parent that is the entity itself, is
+// under it or no longer exists, for the sky's sun and moon, and with keepWorld for
+// a parent scaled to zero.
+bool setParent(::Engine::Entity entity, ::Engine::Entity parent, bool keepWorld = true);
+// The entities directly under it, in the Outliner's order.
+std::vector<::Engine::Entity> children(::Engine::Entity entity);
 // Tags (World.md): exact, case-sensitive; adding a present tag or removing a
 // missing one does nothing; tags() is sorted and empty for an invalid entity.
 bool hasTag(::Engine::Entity entity, const std::string& tag);
@@ -180,6 +201,9 @@ inline std::string Entity::name() const      { return World::Entity::name(*this)
 inline void Entity::destroy() const          { World::Entity::destroy(*this); }
 inline void Entity::setVisible(bool v) const { World::Entity::setVisible(*this, v); }
 inline bool Entity::isVisible() const        { return World::Entity::isVisible(*this); }
+inline Entity Entity::parent() const         { return World::Entity::parent(*this); }
+inline bool Entity::setParent(Entity p, bool keepWorld) const { return World::Entity::setParent(*this, p, keepWorld); }
+inline std::vector<Entity> Entity::children() const { return World::Entity::children(*this); }
 inline bool Entity::hasTag(const std::string& t) const    { return World::Entity::hasTag(*this, t); }
 inline void Entity::addTag(const std::string& t) const    { World::Entity::addTag(*this, t); }
 inline void Entity::removeTag(const std::string& t) const { World::Entity::removeTag(*this, t); }

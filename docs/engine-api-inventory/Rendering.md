@@ -23,11 +23,17 @@ All functions act on the world's main camera (isMain, else first CameraComponent
 | new:Engine::Rendering::Camera::rigTarget | n/a | Engine::Rendering::Camera::rigTarget | rigTarget() -> Entity | Get Camera Target | new (done, step 4b) | The rig's explicit target; null Entity when it follows the possessed player or there is no rig. Recommendation applied. |
 | camera.setArmLength | setArmLength(length: float) | Engine::Rendering::Camera::setArmLength | setArmLength(length: float) -> void | Set Camera Distance | keep (done, step 4b) | Metres, not clamped; third person only. |
 | camera.getArmLength | getArmLength() -> length: float | Engine::Rendering::Camera::armLength | armLength() -> float | Get Camera Distance | rename (done, step 4b) | 0 without a rig. |
+| (new) | | Engine::Rendering::Camera::setArmOffset | setArmOffset(offset: Vec3) -> void | Set Camera Shoulder Offset | add (world gaps) | Metres in CAMERA space (x right, y up, z back); third person only. |
+| (new) | | Engine::Rendering::Camera::armOffset | armOffset() -> Vec3 | Get Camera Shoulder Offset | add (world gaps) | Zero without a rig. |
+| (new) | | Engine::Rendering::Camera::setPivotOffset | setPivotOffset(offset: Vec3) -> void | Set Camera Pivot Offset | add (world gaps) | Metres from the target's origin in WORLD axes; not turned by the target. |
+| (new) | | Engine::Rendering::Camera::pivotOffset | pivotOffset() -> Vec3 | Get Camera Pivot Offset | add (world gaps) | Zero without a rig. |
 | camera.setTargetYawMode | setTargetYawMode(mode: Int) | Engine::Rendering::Camera::setTargetYawMode | setTargetYawMode(mode: CameraTargetYawMode) -> void | Set Target Rotation Mode | rename (done, step 4b) | Old impl: 0 Free, 2 FollowSmoothed, else Follow. CameraRigComponent::TargetYaw is serialized as uint8_t, append-only: keep value order Free=0, Follow=1, FollowSmoothed=2. |
 | camera.getTargetYawMode | getTargetYawMode() -> Int | Engine::Rendering::Camera::targetYawMode | targetYawMode() -> CameraTargetYawMode | Get Target Rotation Mode | rename (done, step 4b) | Free without a rig. |
 | camera.getRigYaw | getRigYaw() -> degrees: float | Engine::Rendering::Camera::rigYaw | rigYaw() -> float | Get Camera Yaw | rename (done, step 4b) | Degrees; 0 without a rig. |
 | camera.getRigPitch | getRigPitch() -> degrees: float | Engine::Rendering::Camera::rigPitch | rigPitch() -> float | Get Camera Pitch | rename (done, step 4b) | Degrees; 0 without a rig. |
 | camera.addYawPitch | addYawPitch(deltaYaw: float, deltaPitch: float) | Engine::Rendering::Camera::addYawPitch | addYawPitch(deltaYaw: float, deltaPitch: float) -> void | Turn Camera | keep (done, step 4b) | Adds degrees; yaw unclamped, pitch clamped to rig limits. |
+| (new) | | Engine::Rendering::Camera::setRigRoll | setRigRoll(degrees: float) -> void | Set Camera Roll | add (world gaps) | About the line of sight; positive tips the camera's top to its left. Look input and the target's coupling do not see it. Saved with the rig (`cameraRig.roll`). |
+| (new) | | Engine::Rendering::Camera::rigRoll | rigRoll() -> float | Get Camera Roll | add (world gaps) | Degrees; 0 without a rig. |
 | camera.setLagEnabled | setLagEnabled(enabled: bool) | Engine::Rendering::Camera::setLagEnabled | setLagEnabled(enabled: bool) -> void | Set Camera Lag | keep (done, step 4b) | Runtime only, not saved. Default off. |
 | camera.getLagEnabled | getLagEnabled() -> bool | Engine::Rendering::Camera::isLagEnabled | isLagEnabled() -> bool | Get Camera Lag | rename (done, step 4b) | is-prefix for the bool getter. |
 | camera.setLagSpeeds | setLagSpeeds(position: float, rotation: float) | Engine::Rendering::Camera::setLagSpeeds | setLagSpeeds(position: float, rotation: float) -> void | Set Camera Lag Speeds | keep (done, step 4b) | Both clamped >= 0; 0 = never catches up. |
@@ -40,6 +46,8 @@ All functions act on the world's main camera (isMain, else first CameraComponent
 | camera.kickFov | kickFov(degrees, attack, hold, decay: float) | Engine::Rendering::Camera::kickFov | kickFov(degrees: float, attack: float, hold: float, decay: float) -> void | Kick Camera FOV | keep (done, step 4b) | Additive, negative zooms in; never touches fovDegrees. |
 | camera.blendTo | blendTo(camera: Int, seconds: float, curve: Int) | Engine::Rendering::Camera::blendTo | blendTo(camera: Entity, seconds: float, curve: CameraBlendCurve) -> void | Blend To Camera | keep (done, step 4b) | Param type Entity; curve enum replaces magic int (old fallback for unknown int was SmoothStep). seconds <= 0 is a cut; target needs its own rig or it is a cut. |
 | camera.isBlending | isBlending() -> bool | Engine::Rendering::Camera::isBlending | isBlending() -> bool | Is Camera Blending | keep (done, step 4b) | World-wide, not per rig. |
+| (new) | | Engine::Rendering::Camera::worldToScreen | worldToScreen(position: Vec3) -> { position: Vec2, isInFront: bool, isOnScreen: bool } | World To Screen | add (world gaps) | C++ `ScreenPoint`. 0..1 from the top left, past 0 and 1 outside; behind the camera the numbers stay on the side the point is on. Through the shown camera, FOV kick and orthographic included. |
+| (new) | | Engine::Rendering::Camera::screenToRay | screenToRay(position: Vec2) -> { origin: Vec3, direction: Vec3 } | Screen To Ray | add (world gaps) | C++ `ScreenRay`; direction has length 1, zero without a camera. |
 
 ## Material
 
@@ -68,6 +76,10 @@ Four particle rows become one handle `Engine::Rendering::Effects::ParticleEmitte
 | particle.stop | stop(entity: Int) | Engine::Rendering::Effects::ParticleEmitter::stop | ParticleEmitter.stop() -> void | Stop Effect | rename (done, step 4b) | Soft stop: no new emission, live particles finish. |
 | particle.burst | burst(entity: Int, count: Int) -> Int | Engine::Rendering::Effects::ParticleEmitter::burst | ParticleEmitter.burst(count: int) -> int | Burst Particles | rename (done, step 4b) | Returns the number actually emitted (<= count, pool limit); count <= 0 returns 0. A burst un-stops the emitter. |
 | particle.isPlaying | isPlaying(entity: Int) -> Bool | Engine::Rendering::Effects::ParticleEmitter::isPlaying | ParticleEmitter.isPlaying() -> bool | Is Effect Playing | rename (done, step 4b) | True while emitting or particles alive. Stays silent without an emitter. |
+| (new) | | Engine::Rendering::Effects::ParticleEmitter::setRateScale | ParticleEmitter.setRateScale(scale: float) -> void | Set Effect Rate Scale | add (world gaps) | Factor on the authored rate, for this emitter alone: 1 as authored, 0 pauses the emission without ending a one-shot, negative or not finite = 0. Not saved. The three below alike. |
+| (new) | | Engine::Rendering::Effects::ParticleEmitter::setSpeedScale | ParticleEmitter.setSpeedScale(scale: float) -> void | Set Effect Speed Scale | add (world gaps) | Particles born from now on. |
+| (new) | | Engine::Rendering::Effects::ParticleEmitter::setSizeScale | ParticleEmitter.setSizeScale(scale: float) -> void | Set Effect Size Scale | add (world gaps) | Every particle at once, the live ones included. |
+| (new) | | Engine::Rendering::Effects::ParticleEmitter::setLifetimeScale | ParticleEmitter.setLifetimeScale(scale: float) -> void | Set Effect Lifetime Scale | add (world gaps) | Particles born from now on. |
 
 ## Display
 
@@ -195,7 +207,7 @@ Rows that only touch Rendering from outside this inventory (not rows here): `cam
 The free functions stay; the methods are the second door in.
 
 - Entity: `entity.material().param(name)` ⇐ `Material::param(entity, name)`; `entity.material().setParam(name, value)` ⇐ `Material::setParam(entity, name, value)`; `entity.particleEmitter()` ⇐ `Effects::particleEmitter(entity)`.
-- ParticleEmitter: `emitter.play()`, `stop()`, `burst(count)`, `isPlaying()` (already methods; the old free `play(entity)` etc. map to them).
+- ParticleEmitter: `emitter.play()`, `stop()`, `burst(count)`, `isPlaying()` (already methods; the old free `play(entity)` etc. map to them), `setRateScale(s)`, `setSpeedScale(s)`, `setSizeScale(s)`, `setLifetimeScale(s)`.
 - CameraShake: `shake.stop()`, `shake.isPlaying()` ⇐ old `stopShake(handle)`.
 - Camera functions act on the main camera and take no handle; no methods.
 

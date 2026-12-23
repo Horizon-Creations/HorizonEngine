@@ -32,11 +32,15 @@ namespace
 			for (const auto& [key, value] : after.items())
 			{
 				const auto it = before.find(key);
-				// A field the old state did not have (a component that gained
-				// one mid-session, in theory) is a leaf of its own.
+				// A field the old state did not have (one the scene writes only
+				// when it is set, like uitext.font) is a leaf of its own.
 				if (it == before.end()) out.push_back({ component, path / key, value });
 				else                    diffInto(component, path / key, *it, value, out);
 			}
+			// And the way back: such a field at its default again is not written.
+			if (path.empty())
+				for (const auto& [key, value] : before.items())
+					if (!after.contains(key)) out.push_back({ component, path / key, nullptr });
 			return;
 		}
 		if (before.is_array() && after.is_array() && before.size() == after.size())
@@ -46,6 +50,36 @@ namespace
 			return;
 		}
 		out.push_back({ component, path, after });
+	}
+
+	// A number, a box, a text, or a list of whole numbers: an asset is two of them.
+	bool isOneValue(const json& v)
+	{
+		return v.is_primitive() || (v.is_array() && std::all_of(v.begin(), v.end(),
+			[](const json& x) { return x.is_number_integer(); }));
+	}
+	bool isVector(const json& v)
+	{
+		return v.is_array() && std::all_of(v.begin(), v.end(), [](const json& x) { return x.is_number(); });
+	}
+
+	// One change into the member's component; false when it does not take it.
+	bool take(json& comp, const Change& c)
+	{
+		const bool has   = comp.contains(c.path);
+		const bool field = !c.path.empty() && c.path.parent_pointer().empty();   // "/shadow", not "/position/1"
+		if (field && c.value.is_null())   // back to the default
+		{
+			// Not a vector: the member's other elements would go with it.
+			if (!has || !isOneValue(comp[c.path])) return false;
+			comp.erase(c.path.back());
+			return true;
+		}
+		// Missing = at its default, like the active entity's was. A list is not
+		// grown: it is the member's own that it has none.
+		if (!has && !(field && (isOneValue(c.value) || isVector(c.value)))) return false;
+		comp[c.path] = c.value;
+		return true;
 	}
 }
 
@@ -86,9 +120,7 @@ int propagate(HorizonWorld& world, const std::vector<Change>& changes,
 		{
 			const auto comp = mine.find(c.component);
 			if (comp == mine.end()) continue;
-			if (!comp->contains(c.path)) continue;
-			(*comp)[c.path] = c.value;
-			patch[c.component] = *comp;
+			if (take(*comp, c)) patch[c.component] = *comp;
 		}
 		if (patch.empty()) continue;
 

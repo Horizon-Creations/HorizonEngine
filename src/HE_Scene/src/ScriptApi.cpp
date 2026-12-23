@@ -103,6 +103,7 @@ uint32_t spawn(HorizonWorld& world, uint32_t parentId, const std::string& name)
 {
 	entt::entity parent = toEntity(parentId);
 	entt::entity child  = world.createEntity(name.empty() ? "Entity" : name);
+	world.addComponent(child, TransformComponent{});   // or every transform setter on it does nothing
 	if (world.registry().valid(parent))
 		world.reparentEntity(child, parent);
 	return static_cast<uint32_t>(child);

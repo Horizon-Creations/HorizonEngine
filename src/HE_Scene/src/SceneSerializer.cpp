@@ -66,6 +66,7 @@
 #include <ContentManager/Assets.h>
 #include <Diagnostics/Log.h>
 #include <JobSystem/JobSystem.h>   // releaseOnWorker
+#include <UIWidget/UIWidgetTree.h> // UICanvasScaleMode
 #include "HorizonScene/SceneJsonParse.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -466,6 +467,7 @@ namespace
 				{ "armLength",      rig->armLength },
 				{ "yaw",            rig->yaw },
 				{ "pitch",          rig->pitch },
+				{ "roll",           rig->roll },
 				{ "sensitivity",    rig->sensitivity },
 				{ "stickSensitivity", rig->stickSensitivity },
 				{ "stickInvertY",     rig->stickInvertY },
@@ -596,6 +598,8 @@ namespace
 				{ "height",    col->height },
 				{ "isTrigger", col->isTrigger },
 			};
+			// Only when set, like the water fields above.
+			if (!col->surface.empty()) comps["collider"]["surface"] = col->surface;
 		}
 		if (auto* j = registry.try_get<JointComponent>(entity))
 		{
@@ -996,6 +1000,7 @@ namespace
 				{ "visible",             ps->visible },
 				{ "playing",             ps->playing },
 				{ "destroyWhenFinished", ps->destroyWhenFinished },
+				{ "followRotation",      ps->followRotation },
 			};
 		}
 		if (auto* sk = registry.try_get<SkeletalMeshComponent>(entity))
@@ -1234,6 +1239,9 @@ namespace
 				{ "renderMode", static_cast<int>(c->renderMode) },
 				{ "active",     c->active },
 			};
+			// Like uitext.font below: only when set, so an untouched scene saves as it was.
+			if (c->scaleMode != HE::UICanvasScaleMode::Stretch)
+				comps["uicanvas"]["scaleMode"] = static_cast<int>(c->scaleMode);
 		}
 		if (auto* e2 = registry.try_get<UIElementComponent>(entity))
 		{
@@ -1258,6 +1266,14 @@ namespace
 			// so older readers and scenes without the key stay identical. The baked
 			// fontAtlasKey is transient and re-resolved at extract.
 			if (!t2->font.empty()) comps["uitext"]["font"] = t2->font;
+			const UITextComponent d;
+			if (t2->alignH       != d.alignH)       comps["uitext"]["alignH"]       = t2->alignH;
+			if (t2->alignV       != d.alignV)       comps["uitext"]["alignV"]       = t2->alignV;
+			if (t2->shadow       != d.shadow)       comps["uitext"]["shadow"]       = t2->shadow;
+			if (t2->shadowOffset != d.shadowOffset) comps["uitext"]["shadowOffset"] = vec2ToJson(t2->shadowOffset);
+			if (t2->shadowColor  != d.shadowColor)  comps["uitext"]["shadowColor"]  = vec4ToJson(t2->shadowColor);
+			if (t2->outlineWidth != d.outlineWidth) comps["uitext"]["outlineWidth"] = t2->outlineWidth;
+			if (t2->outlineColor != d.outlineColor) comps["uitext"]["outlineColor"] = vec4ToJson(t2->outlineColor);
 		}
 		if (auto* img = registry.try_get<UIImageComponent>(entity))
 		{
@@ -1265,6 +1281,12 @@ namespace
 				{ "material", uuidToJson(img->materialAssetId) },
 				{ "tint",     vec4ToJson(img->tint) },
 			};
+			const UIImageComponent d;
+			if (img->textureAssetId != d.textureAssetId) comps["uiimage"]["texture"]   = uuidToJson(img->textureAssetId);
+			if (img->uvMin          != d.uvMin)          comps["uiimage"]["uvMin"]     = vec2ToJson(img->uvMin);
+			if (img->uvMax          != d.uvMax)          comps["uiimage"]["uvMax"]     = vec2ToJson(img->uvMax);
+			if (img->slice          != d.slice)          comps["uiimage"]["slice"]     = vec4ToJson(img->slice);
+			if (img->pixelated      != d.pixelated)      comps["uiimage"]["pixelated"] = img->pixelated;
 		}
 		if (auto* btn = registry.try_get<UIButtonComponent>(entity))
 		{
@@ -1538,6 +1560,7 @@ namespace
 			rig.armLength      = c.value("armLength",      rig.armLength);
 			rig.yaw            = c.value("yaw",            rig.yaw);
 			rig.pitch          = c.value("pitch",          rig.pitch);
+			rig.roll           = c.value("roll",           rig.roll);
 			rig.sensitivity    = c.value("sensitivity",    rig.sensitivity);
 			rig.stickSensitivity = c.value("stickSensitivity", rig.stickSensitivity);
 			rig.stickInvertY     = c.value("stickInvertY",     rig.stickInvertY);
@@ -1680,6 +1703,7 @@ namespace
 			col.radius    = c.value("radius",    col.radius);
 			col.height    = c.value("height",    col.height);
 			col.isTrigger = c.value("isTrigger", col.isTrigger);
+			col.surface   = c.value("surface",   col.surface);
 			if (c.contains("halfEx") && c["halfEx"].is_array() && c["halfEx"].size() == 3)
 				col.halfExtents = { c["halfEx"][0], c["halfEx"][1], c["halfEx"][2] };
 			registry.emplace_or_replace<ColliderComponent>(entity, col);
@@ -2206,6 +2230,8 @@ namespace
 			// the default (false) is what those scenes meant: an emitter that has
 			// always been scenery must not start deleting itself.
 			ps.destroyWhenFinished = c.value("destroyWhenFinished", ps.destroyWhenFinished);
+			// Absent = false: those scenes' particles leave along the world's axes.
+			ps.followRotation      = c.value("followRotation", ps.followRotation);
 			if (c.contains("particleAsset"))
 			{
 				// Current format: the emitter config lives in a ParticleGraphAsset.
@@ -2574,6 +2600,9 @@ namespace
 			cv.height     = c.value("height",     cv.height);
 			cv.renderMode = static_cast<UIRenderMode>(c.value("renderMode", 0));
 			cv.active     = c.value("active",     cv.active);
+			const int sm  = c.value("scaleMode",  0);   // as UIWidgetTree.cpp reads it
+			if (sm >= 0 && sm <= static_cast<int>(HE::UICanvasScaleMode::ConstantPixel))
+				cv.scaleMode = static_cast<HE::UICanvasScaleMode>(sm);
 			registry.emplace_or_replace<UICanvasComponent>(entity, cv);
 		}
 		if (comps.contains("uielement"))
@@ -2597,6 +2626,13 @@ namespace
 			t2.fontSize = c.value("fontSize", t2.fontSize);
 			t2.color    = jsonToVec4(c.value("color", json()), t2.color);
 			t2.font     = c.value("font",     std::string());
+			t2.alignH       = std::clamp(c.value("alignH", t2.alignH), -1, 2);
+			t2.alignV       = std::clamp(c.value("alignV", t2.alignV), 0, 2);
+			t2.shadow       = c.value("shadow", t2.shadow);
+			t2.shadowOffset = jsonToVec2(c.value("shadowOffset", json()), t2.shadowOffset);
+			t2.shadowColor  = jsonToVec4(c.value("shadowColor",  json()), t2.shadowColor);
+			t2.outlineWidth = c.value("outlineWidth", t2.outlineWidth);
+			t2.outlineColor = jsonToVec4(c.value("outlineColor", json()), t2.outlineColor);
 			registry.emplace_or_replace<UITextComponent>(entity, std::move(t2));
 		}
 		if (comps.contains("uiimage"))
@@ -2605,6 +2641,11 @@ namespace
 			UIImageComponent img;
 			img.materialAssetId = jsonToMaterialUuid(c.value("material", json()));
 			img.tint            = jsonToVec4(c.value("tint", json()), img.tint);
+			img.textureAssetId  = jsonToUuid(c.value("texture", json()));
+			img.uvMin           = jsonToVec2(c.value("uvMin", json()), img.uvMin);
+			img.uvMax           = jsonToVec2(c.value("uvMax", json()), img.uvMax);
+			img.slice           = jsonToVec4(c.value("slice", json()), img.slice);
+			img.pixelated       = c.value("pixelated", img.pixelated);
 			registry.emplace_or_replace<UIImageComponent>(entity, img);
 		}
 		if (comps.contains("uibutton"))

@@ -2,8 +2,8 @@
 // Engine::World::Transform: where an entity is and which way it faces
 // (docs/engine-api-inventory/World.md). position/rotation/scale are LOCAL (the
 // offset inside the parent; rotation in Euler degrees, X pitch, Y yaw, Z roll);
-// worldPosition and the directions are in WORLD space, composed through the
-// parents. Setters teleport a body on the entity (keeping its velocity).
+// worldPosition/worldRotation and the directions are in WORLD space, composed
+// through the parents. Setters teleport a body on the entity (keeping its velocity).
 #include <Engine/EngineTypes.h>
 
 namespace Engine {
@@ -22,6 +22,16 @@ Vec3 scale(::Engine::Entity entity);      // (1,1,1) for an invalid entity
 void setScale(::Engine::Entity entity, Vec3 scale);
 Vec3 worldPosition(::Engine::Entity entity);
 void setWorldPosition(::Engine::Entity entity, Vec3 position);
+// rotation() composed through the parents, in the same Euler degrees; without a
+// parent the two are the same triple. Under an unevenly scaled parent it is the
+// closest rotation (such a parent shears what hangs on it).
+Vec3 worldRotation(::Engine::Entity entity);
+void setWorldRotation(::Engine::Entity entity, Vec3 rotation);
+// Turns the entity so that forward() (its -Z, like a camera's and a character's)
+// points at `target`, a WORLD position, with the world's up as up and no roll. A
+// target straight above or below keeps the heading; one at the entity's own place
+// does nothing.
+void lookAt(::Engine::Entity entity, Vec3 target);
 // Between the two world positions; -1 when either is invalid.
 float distance(::Engine::Entity a, ::Engine::Entity b);
 
@@ -48,6 +58,9 @@ public:
     void setScale(Vec3 scale) const;
     Vec3 worldPosition() const;
     void setWorldPosition(Vec3 position) const;
+    Vec3 worldRotation() const;
+    void setWorldRotation(Vec3 rotation) const;
+    void lookAt(Vec3 target) const;
     float distance(const ::Engine::Entity& other) const;
     Vec3 forward() const;
     Vec3 right() const;

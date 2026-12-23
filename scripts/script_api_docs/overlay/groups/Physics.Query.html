@@ -17,6 +17,14 @@
               pin per field. The direction does not have to be normalised.
             </li>
             <li>
+              <strong>Contact, depth and surface</strong> are on the hit in Python,
+              C++ and HorizonCode; the Lua table does not carry them yet.
+              <code>contact</code> is where the two touch, <code>depth</code> how far
+              a swept shape was inside already where it started (0 otherwise), and
+              <code>surface</code> the Surface text of the Collider that was hit
+              (<code>"Metal"</code>), empty when it has none.
+            </li>
+            <li>
               <strong>A ray started inside a collider hits that collider</strong>
               at distance 0. A ray from a character's own position therefore finds
               the character. Pass it in <code>excluded</code>, the list of entities

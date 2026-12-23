@@ -5,6 +5,17 @@
 #include <Engine/Rendering/Effects.h>
 #include <Engine/World/Entity.h>
 #include "EngineImpl.h"
+#include "HorizonScene/EntityActive.h"
+#include "HorizonScene/HorizonWorld.h"
+#include "HorizonScene/ParticleSystem.h"
+#include "HorizonScene/TransformHierarchy.h"
+#include "HorizonScene/Components/CameraComponent.h"
+#include "HorizonScene/Components/CameraRigComponent.h"
+#include "HorizonScene/Components/ParticleSystemComponent.h"
+#include "HorizonScene/Components/TransformComponent.h"
+#include <Diagnostics/Log.h>
+#include <algorithm>
+#include <cmath>
 #include <iterator>
 
 namespace Engine::Rendering {
@@ -36,6 +47,81 @@ CameraTargetYawMode targetYawMode()
 float rigYaw()                         { return cam::getRigYaw(detail::ctx()); }
 float rigPitch()                       { return cam::getRigPitch(detail::ctx()); }
 void  addYawPitch(float dYaw, float dPitch) { cam::addYawPitch(detail::ctx(), dYaw, dPitch); }
+
+namespace {
+// The main camera (isMain, else the first). `shown`: by the extractor's rule for the
+// picture, which also passes over a switched-off camera; without it, the one every
+// other function here acts on (mainCameraEntity in EngineApi.cpp).
+entt::entity mainCamera(bool shown)
+{
+    HorizonWorld* w = detail::ctx().world;
+    if (!w) return entt::null;
+    entt::registry& reg = w->registry();
+    const HE::ActiveFilter active(reg);
+    entt::entity first = entt::null;
+    for (auto [e, c] : reg.view<CameraComponent>().each())
+    {
+        if (shown && (active.off(e) || !reg.all_of<TransformComponent>(e))) continue;
+        if (c.isMain) return e;
+        if (first == entt::null) first = e;
+    }
+    return first;
+}
+CameraRigComponent* rig()
+{
+    const entt::entity e = mainCamera(false);
+    return e == entt::null ? nullptr : detail::ctx().world->registry().try_get<CameraRigComponent>(e);
+}
+
+// The projection of RenderExtractor::extractCamera (which this module cannot link),
+// as the half height and width of the picture: at depth 1, or in metres for an
+// orthographic camera. test_camera_rig.cpp holds the two against each other.
+struct View { glm::mat4 world; glm::vec2 half; bool ortho; };
+bool shownView(View& v)
+{
+    const entt::entity e = mainCamera(true);
+    if (e == entt::null) return false;
+    HorizonWorld& w = *detail::ctx().world;
+    const auto&   c = w.registry().get<CameraComponent>(e);
+    v.world = HE::worldMatrixOf(w, e);
+    v.ortho = c.orthographic;
+    const float h = c.orthographic ? 5.0f : std::tan(glm::radians(c.fovDegrees + c.fovOffset) * 0.5f);
+    v.half = glm::vec2(h * w.widgets().viewportAspect(), h);
+    return true;
+}
+} // namespace
+
+void  setArmOffset(const Vec3& o)      { if (auto* r = rig()) r->armOffset = o; }
+Vec3  armOffset()                      { const auto* r = rig(); return r ? r->armOffset : Vec3(0.0f); }
+void  setPivotOffset(const Vec3& o)    { if (auto* r = rig()) r->pivotOffset = o; }
+Vec3  pivotOffset()                    { const auto* r = rig(); return r ? r->pivotOffset : Vec3(0.0f); }
+void  setRigRoll(float degrees)        { if (auto* r = rig()) r->roll = degrees; }
+float rigRoll()                        { const auto* r = rig(); return r ? r->roll : 0.0f; }
+
+ScreenPoint worldToScreen(const Vec3& position)
+{
+    ScreenPoint s;
+    View v;
+    if (!shownView(v)) return s;
+    const Vec3  p     = Vec3(glm::inverse(v.world) * glm::vec4(position, 1.0f));
+    const float depth = -p.z;   // the camera looks along its -Z
+    // By the distance, not the depth: behind the camera the sign would swap the sides.
+    const Vec2 ndc = Vec2(p) / (v.half * (v.ortho ? 1.0f : std::max(std::abs(depth), 1e-6f)));
+    s.position   = Vec2(0.5f + 0.5f * ndc.x, 0.5f - 0.5f * ndc.y);
+    s.isInFront  = depth > 0.0f;
+    s.isOnScreen = s.isInFront && std::abs(ndc.x) <= 1.0f && std::abs(ndc.y) <= 1.0f;
+    return s;
+}
+ScreenRay screenToRay(const Vec2& position)
+{
+    ScreenRay r;
+    View v;
+    if (!shownView(v)) return r;
+    const Vec2 at = Vec2(position.x * 2.0f - 1.0f, 1.0f - position.y * 2.0f) * v.half;
+    r.origin    = Vec3(v.world * (v.ortho ? glm::vec4(at, 0.0f, 1.0f) : glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)));
+    r.direction = glm::normalize(glm::mat3(v.world) * (v.ortho ? Vec3(0.0f, 0.0f, -1.0f) : Vec3(at, -1.0f)));
+    return r;
+}
 
 void  setLagEnabled(bool enabled)      { cam::setLagEnabled(detail::ctx(), enabled); }
 bool  isLagEnabled()                   { return cam::getLagEnabled(detail::ctx()); }
@@ -116,6 +202,44 @@ int  burst(::Engine::ParticleEmitter p, int count)
     return HE::impl::particle::burst(detail::ctx(), p.id(), count);
 }
 bool isPlaying(::Engine::ParticleEmitter p)  { return HE::impl::particle::isPlaying(detail::ctx(), p.id()); }
+
+namespace {
+// One factor of the emitter's modifiers, by the member it is.
+template <typename Set> void modify(::Engine::ParticleEmitter p, const char* who, float scale, Set set)
+{
+    HE::impl::Ctx& c = detail::ctx();
+    if (!c.world) return;
+    entt::registry& reg = c.world->registry();
+    const auto e = static_cast<entt::entity>(p.id());
+    auto* ps = reg.valid(e) ? reg.try_get<ParticleSystemComponent>(e) : nullptr;
+    if (!ps)
+    {
+        HE_LOG_THROTTLE(Script, Warning, 5.0, "Rendering.Effects.ParticleEmitter.%s: entity %u has no "
+                        "Particle System component", who, p.id());
+        return;
+    }
+    ParticleEmitterModifiers m = ps->modifiers;
+    // A script's division by zero is no size; the pool is sized by these.
+    set(m, std::isfinite(scale) ? std::max(0.0f, scale) : 0.0f);
+    ParticleSystem::setModifiers(*ps, m);
+}
+} // namespace
+void setRateScale(::Engine::ParticleEmitter p, float s)
+{
+    modify(p, "setRateScale", s, [](ParticleEmitterModifiers& m, float v) { m.rateScale = v; });
+}
+void setSpeedScale(::Engine::ParticleEmitter p, float s)
+{
+    modify(p, "setSpeedScale", s, [](ParticleEmitterModifiers& m, float v) { m.velocityScale = Vec3(v); });
+}
+void setSizeScale(::Engine::ParticleEmitter p, float s)
+{
+    modify(p, "setSizeScale", s, [](ParticleEmitterModifiers& m, float v) { m.sizeScale = v; });
+}
+void setLifetimeScale(::Engine::ParticleEmitter p, float s)
+{
+    modify(p, "setLifetimeScale", s, [](ParticleEmitterModifiers& m, float v) { m.lifetimeScale = v; });
+}
 } // namespace ParticleEmitter
 } // namespace Effects
 

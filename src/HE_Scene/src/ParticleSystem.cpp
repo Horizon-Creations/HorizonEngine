@@ -95,7 +95,8 @@ void ParticleSystem::resolveConfig(ParticleSystemComponent& ps, ContentManager& 
                     static_cast<unsigned long long>(ps.particleAssetId.lo));
     }
 
-    ps.resolvedConfig      = applyEmitterModifiers(HE::evaluateParticleGraph(graph, ps.rng), ps.modifiers);
+    ps.authoredConfig      = HE::evaluateParticleGraph(graph, ps.rng);
+    ps.resolvedConfig      = applyEmitterModifiers(ps.authoredConfig, ps.modifiers);
     ps.resolvedFromAssetId = ps.particleAssetId;
     ps.configDirty         = false;
     // …and so is the material it draws with, before the renderer asks for it.
@@ -114,8 +115,12 @@ HE::ParticleEmitterConfig applyEmitterModifiers(HE::ParticleEmitterConfig c, con
     c.endAlpha     = std::clamp(c.endAlpha * m.alphaScale, 0.0f, 1.0f);
     c.velocitySpread *= std::max(0.0f, m.spreadScale);
     // Room for every particle alive at once: the pool grows with the rate and the life.
-    c.maxParticles = static_cast<int>(std::ceil(static_cast<float>(c.maxParticles) *
-                                                std::max(0.0f, m.rateScale) * std::max(0.0f, m.lifetimeScale)));
+    // Never below the authored room, which is still full of what the higher rate made
+    // (stepPool sees to a boost that ends). A one-shot's maxParticles is the size of
+    // its burst, not room, and stays.
+    if (c.looping)
+        c.maxParticles = static_cast<int>(std::ceil(static_cast<float>(c.maxParticles) *
+            std::max(1.0f, std::max(0.0f, m.rateScale) * std::max(0.0f, m.lifetimeScale))));
     // The graph's frame (forward X, up Y, across Z) scaled, then turned so forward is `heading`.
     const float hl = glm::length(m.heading);
     const glm::vec2 fwd = hl > 1e-6f ? m.heading / hl : glm::vec2(1.0f, 0.0f);
@@ -137,6 +142,27 @@ HE::ParticleEmitterConfig applyEmitterModifiers(HE::ParticleEmitterConfig c, con
 }
 
 void ParticleSystem::markConfigDirty(ParticleSystemComponent& ps) { ps.configDirty = true; }
+
+void ParticleSystem::setModifiers(ParticleSystemComponent& ps, const ParticleEmitterModifiers& modifiers)
+{
+    ps.modifiers = modifiers;
+    // Not resolved yet: there is no authored config to scale, and resolveConfig will.
+    if (!ps.configDirty) ps.resolvedConfig = applyEmitterModifiers(ps.authoredConfig, modifiers);
+}
+
+HE::ParticleEmitterConfig ParticleSystem::emissionConfig(HorizonWorld& world, entt::entity e,
+                                                         const ParticleSystemComponent& ps)
+{
+    HE::ParticleEmitterConfig c = ps.resolvedConfig;
+    if (!ps.followRotation) return c;
+    const glm::quat q = HE::worldRotationOf(world, e);
+    for (float* v : { c.initialVelocity, c.spawnHalfA, c.spawnHalfB })
+    {
+        const glm::vec3 turned = q * glm::vec3(v[0], v[1], v[2]);
+        for (int i = 0; i < 3; ++i) v[i] = turned[i];
+    }
+    return c;
+}
 
 namespace
 {
@@ -280,13 +306,21 @@ bool ParticleSystem::stepPool(PoolState state, const HE::ParticleEmitterConfig& 
     // FIRST step, before a single particle existed, and one whose interval was
     // shorter never finished at all because it kept refilling its own pool. Both
     // directions wrong, and the test covering it passed on the first of them.
-    emitAccumulator += dt;
     // The VFX density thins the emitter: fewer at once (the cap), as many seconds
     // of emission (the rate scales with it), so a one-shot lasts as long as authored.
     const float share = shareOf(state);
     const int   cap   = scaled(config.maxParticles, share);
-    const float rate  = config.emitRate * (share >= 1.0f ? 1.0f : share);
+    // More alive than the cap allows: the cap has just come down, a boost ended. Waiting
+    // for the surplus to die would put the nozzle out for as long as it lives, so new ones
+    // still come, no faster than the cap can hold: it applies again once the old are gone.
+    const bool  over  = static_cast<int>(particles.size()) > cap;
+    float       rate  = config.emitRate * (share >= 1.0f ? 1.0f : share);
+    if (over) rate = std::min(rate, static_cast<float>(cap) / std::max(config.lifetimeMax, 1e-3f));
     const float interval = (rate > 0.0f) ? (1.0f / rate) : 1e30f;
+    // Time saved up at a lower rate is not owed at this one: a thruster opened after
+    // seconds at rate 0 would otherwise empty its whole pool in one frame. At an
+    // unchanged rate the clamp below has already done this.
+    emitAccumulator = std::min(emitAccumulator, interval) + dt;
     // Asked again after the loop, not captured before it: the loop is what makes
     // the answer change, and a stale copy would report "still emitting" forever.
     const auto mayEmit = [&] {
@@ -295,7 +329,7 @@ bool ParticleSystem::stepPool(PoolState state, const HE::ParticleEmitterConfig& 
     };
 
     while (mayEmit() && emitAccumulator >= interval &&
-           static_cast<int>(particles.size()) < cap)
+           (over || static_cast<int>(particles.size()) < cap))
     {
         emitAccumulator -= interval;
         particles.push_back(spawnParticle(rng, config, emitterPos));
@@ -340,7 +374,7 @@ void ParticleSystem::update(HorizonWorld& world, ContentManager& cm, float dt,
         const size_t before = ps.particles.size();
         const bool finished = stepPool({ ps.particles, ps.emitAccumulator, ps.emitted,
                                          ps.rng, ps.stopping, g_density },
-                                       ps.resolvedConfig, emitterPos, dt, physics);
+                                       emissionConfig(world, e, ps), emitterPos, dt, physics);
         if (finished)
         {
             HE_LOG_TRACE(Particle, "Entity %u: one-shot emitter finished",
@@ -351,10 +385,11 @@ void ParticleSystem::update(HorizonWorld& world, ContentManager& cm, float dt,
         // Hitting maxParticles every frame means the emit rate outruns the pool
         // and particles die early — visible as a flickering, truncated effect.
         // Only for a LOOPING emitter: a one-shot's maxParticles is the size of
-        // its burst, so filling the pool is it working, not it drowning.
+        // its burst, so filling the pool is it working, not it drowning. And exactly at
+        // the cap: above it is a boost that ended (see stepPool), nothing to repair.
         else if (ps.resolvedConfig.looping &&
-                 before >= static_cast<size_t>(ps.resolvedConfig.maxParticles) &&
-                 ps.particles.size() >= static_cast<size_t>(ps.resolvedConfig.maxParticles))
+                 before == static_cast<size_t>(ps.resolvedConfig.maxParticles) &&
+                 ps.particles.size() == static_cast<size_t>(ps.resolvedConfig.maxParticles))
         {
             HE_LOG_THROTTLE(Particle, Warning, 10.0,
                             "Entity %u: particle pool saturated at maxParticles=%d — "

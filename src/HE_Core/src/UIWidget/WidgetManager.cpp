@@ -192,10 +192,6 @@ HorizonCode::HostBindings WidgetManager::makeBindings()
 		// script changes the picture, so it is the one that matters most for the
 		// event-driven loop (see consumeVisualDirty).
 		m_visualDirty = true;
-		// Asset-path properties change what the element draws with — re-resolve
-		// immediately so the set is visible this frame, not on the next reload.
-		if (HE::uiPropChangesAssets(prop))
-			refreshElementAssets(*w, *e);
 		afterScriptWrite(*w, *e, prop);
 	};
 	// The same two through a reference, addressing the element by NAME. Same
@@ -219,7 +215,6 @@ HorizonCode::HostBindings WidgetManager::makeBindings()
 		if (!e || !w) return;
 		e->setPropAny(prop, HE::uiHcValueToProp(v, e->getPropAny(prop).type));
 		m_visualDirty = true;
-		if (HE::uiPropChangesAssets(prop)) refreshElementAssets(*w, *e);
 		afterScriptWrite(*w, *e, prop);
 	};
 	// "Self" for an EMBEDDED widget is that widget, not the whole page it sits
@@ -1975,6 +1970,9 @@ void WidgetManager::toggleTreeNode(Instance& w, HE::UITreeView& tv, int node)
 
 void WidgetManager::afterScriptWrite(Instance& w, HE::UIElement& e, const std::string& prop)
 {
+	// Asset-path properties change what the element draws with — re-resolve
+	// immediately so the set is visible this frame, not on the next reload.
+	if (HE::uiPropChangesAssets(prop)) refreshElementAssets(w, e);
 	// Checked = true on a radio button turns its group off, silently — the
 	// write itself fired nothing, so the consequence fires nothing either.
 	// Checked = false is left alone: a script may want a group with no answer
@@ -2427,16 +2425,15 @@ void WidgetManager::showWidget(int id)
 {
 	Instance* w = find(id);
 	if (!w) return;
+	const bool wasUp = w->visible;
 	w->visible = true;
 	m_visualDirty = true;
 	// The widget's Start Focus (UIWidgetTree::startFocus): a menu put up for a
-	// gamepad has to have the pad ON something. Not when it already holds one,
-	// and not while a layer above holds the input: a HUD shown behind an open
-	// dialog must not take the focus out of it.
-	if (w->tree.inWorld || w->focusedElem != 0 || !takesInput(id)) return;
-	const HE::UIElement* s = w->tree.find(w->tree.startFocus);
-	if (s && isFocusable(*w, *s, resolveCanvas(w->tree, w->windowId, m_lastViewportW, m_lastViewportH)))
-		setFocus(id, s->id);
+	// gamepad has to have the pad ON something. One that comes back goes on where
+	// it was, or another menu shown in between would still have the keyboard.
+	if (w->tree.inWorld || w->tree.startFocus == 0) return;
+	if (w->focusedElem != 0 && (wasUp || m_focusWidget == id)) return;
+	if (!focusIfUsable(id, w->focusedElem)) focusIfUsable(id, w->tree.startFocus);
 }
 void WidgetManager::hideWidget(int id)
 {
@@ -2514,6 +2511,7 @@ bool WidgetManager::setElementProp(int widgetId, int elemId, const std::string& 
 	if (e->getPropAny(prop).type != value.type) return false;   // unknown name or wrong type
 	e->setPropAny(prop, value);
 	m_visualDirty = true;
+	afterScriptWrite(*w, *e, prop);
 	return true;
 }
 
@@ -2610,6 +2608,7 @@ bool WidgetManager::animate(int widgetId, int elemId, const std::string& prop,
 		// A duration turned down to zero is still an instruction: write it, and
 		// say it is done, so a graph that waits for the end is not left waiting.
 		e->setPropAny(prop, to);
+		afterScriptWrite(*w, *e, prop);
 		const ScriptTarget t = scriptTargetFor(*w, elemId);
 		rt().fireOnAnimationFinished(t.scriptId, t.elem, prop);
 		return true;
@@ -4450,10 +4449,12 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				}
 				else if (e && e->type() == HE::UIWidgetType::TextInput)
 				{
+					// Also when it already is this widget's focused element: another
+					// widget may have had the keyboard since (see setFocus).
+					m_focusWidget = w.id;
 					if (w.focusedElem != hot)
 					{
 						w.focusedElem = hot;
-						m_focusWidget = w.id;
 						fireP(&HorizonCode::Runtime::fireOnFocused, hot);
 						playElementSound(w, hot, &HE::UIElement::focusSound);
 					}
@@ -4475,12 +4476,12 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				else if (const auto* lb = HE::uiCast<HE::UIText>(e);
 				         lb && lb->selectionEnabled())
 				{
+					m_focusWidget = w.id;   // see the field above
 					if (w.focusedElem != hot)
 					{
 						if (w.focusedElem != 0)
 							fireP(&HorizonCode::Runtime::fireOnUnfocused, w.focusedElem);
 						w.focusedElem = hot;
-						m_focusWidget = w.id;
 						fireP(&HorizonCode::Runtime::fireOnFocused, hot);
 						playElementSound(w, hot, &HE::UIElement::focusSound);
 					}
@@ -5058,10 +5059,11 @@ HE::UITextInput* WidgetManager::focusedTextField(Instance*& outWidget)
 	auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	if (!ti) return nullptr;
 	// Switched off or hidden while it had the focus — by a clip's Enabled or
-	// Visible track, or a script. It takes no keystrokes until it is back, the
-	// same as a click could not have focused it in that state. The focus itself
-	// stays, so a field unlocked again mid-typing carries on where it was.
-	if (!HE::uiElementEffectiveEnabled(w->tree, *ti) ||
+	// Visible track, a script, or with its whole widget. It takes no keystrokes
+	// until it is back, the same as a click could not have focused it in that
+	// state. The focus itself stays, so a field unlocked again mid-typing
+	// carries on where it was.
+	if (!w->visible || !HE::uiElementEffectiveEnabled(w->tree, *ti) ||
 	    !HE::uiElementEffectiveVisible(w->tree, *ti)) return nullptr;
 	ti->clampCaret();
 	outWidget = w;
@@ -6128,23 +6130,49 @@ bool WidgetManager::setFocus(int widgetId, int elementId)
 		const ScriptTarget t = scriptTargetFor(*w, elem);
 		(rt().*fn)(t.scriptId, t.elem);
 	};
-	if (elementId == 0)
+	if (elementId != 0 && !w->tree.find(elementId)) return false;
+	if (elementId != 0 && w->focusedElem == elementId)
 	{
-		if (w->focusedElem != 0)
-			fireFocus(&HorizonCode::Runtime::fireOnUnfocused, w->focusedElem);
-		w->focusedElem = 0;
-		if (m_focusWidget == widgetId) m_focusWidget = 0;
+		// Another widget may have had the keyboard since: take it back, silently,
+		// because this one heard no OnUnfocused either.
+		m_focusWidget = widgetId;
 		return true;
 	}
-	const HE::UIElement* e = w->tree.find(elementId);
-	if (!e) return false;
-	if (w->focusedElem == elementId) return true;
-	if (w->focusedElem != 0) fireFocus(&HorizonCode::Runtime::fireOnUnfocused, w->focusedElem);
-	w->focusedElem = elementId;
-	m_focusWidget  = widgetId;
-	fireFocus(&HorizonCode::Runtime::fireOnFocused, elementId);
+	// The new state before the events, and everything looked up again between them:
+	// an OnUnfocused handler may create a widget, which moves m_instances, open a
+	// dialog, or put the focus somewhere itself. Then its choice stands, and what
+	// was only passed through hears neither event, or two handlers that send the
+	// focus back would go round for ever.
+	const int  old  = w->focusedElem;
+	const bool told = m_focusArriving != std::pair<int, int>{ widgetId, old };
+	m_focusArriving = {};
+	w->focusedElem  = elementId;
+	if (elementId != 0)                 m_focusWidget = widgetId;
+	else if (m_focusWidget == widgetId) m_focusWidget = 0;
+	if (old != 0 && told)
+	{
+		m_focusArriving = { widgetId, elementId };
+		fireFocus(&HorizonCode::Runtime::fireOnUnfocused, old);
+		m_focusArriving = {};
+		w = find(widgetId);
+		if (!w || w->focusedElem != elementId || (elementId != 0 && m_focusWidget != widgetId)) return false;
+	}
+	if (elementId == 0) return true;
 	playElementSound(*w, elementId, &HE::UIElement::focusSound);
+	fireFocus(&HorizonCode::Runtime::fireOnFocused, elementId);   // last, for the same reason
 	return true;
+}
+
+bool WidgetManager::focusIfUsable(int widgetId, int elementId)
+{
+	const Instance* w = find(widgetId);
+	const HE::UIElement* e = w ? w->tree.find(elementId) : nullptr;
+	// Not while a layer above holds the input: a HUD behind an open dialog must
+	// not take the focus out of it.
+	if (!e || !w->visible || !takesInput(widgetId)) return false;
+	if (!isFocusable(*w, *e, resolveCanvas(w->tree, w->windowId, m_lastViewportW, m_lastViewportH)))
+		return false;
+	return setFocus(widgetId, elementId);
 }
 
 bool WidgetManager::isEditingText() const
@@ -6155,7 +6183,7 @@ bool WidgetManager::isEditingText() const
 bool WidgetManager::isSelectingText() const
 {
 	const Instance* w = find(m_focusWidget);
-	if (!w || w->focusedElem == 0) return false;
+	if (!w || !w->visible || w->focusedElem == 0) return false;
 	const auto* lb = HE::uiCast<HE::UIText>(w->tree.find(w->focusedElem));
 	return lb && lb->selectionEnabled();
 }
@@ -6172,7 +6200,7 @@ bool WidgetManager::stopEditingText()
 bool WidgetManager::hasFocusedTextField() const
 {
 	const Instance* w = find(m_focusWidget);
-	if (!w || w->focusedElem == 0) return false;
+	if (!w || !w->visible || w->focusedElem == 0) return false;
 	const auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	// Editable OR selectable: a read-only field still takes the arrows to move
 	// its selection and Ctrl+C to copy out of it, so it owns the keyboard just
@@ -6300,10 +6328,10 @@ bool WidgetManager::activateFocused()
 
 	Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return false;
-	// A focused element that has since been disabled or hidden does nothing —
-	// the same rule the pointer obeys.
+	// A focused element that has since been disabled or hidden, alone or with its
+	// whole widget, does nothing — the same rule the pointer obeys.
 	const HE::UIElement* e = w->tree.find(w->focusedElem);
-	if (!e || !HE::uiElementEffectiveEnabled(w->tree, *e) ||
+	if (!e || !w->visible || !HE::uiElementEffectiveEnabled(w->tree, *e) ||
 	    !HE::uiElementEffectiveVisible(w->tree, *e)) return false;
 	// A text field starts being EDITED. Reaching one with Tab does not give it
 	// the keyboard — this is the confirmation that does, and until it comes the

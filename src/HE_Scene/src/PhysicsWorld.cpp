@@ -1425,6 +1425,74 @@ CharacterControllerComponent* characterComponentOf(HorizonWorld* world, uint32_t
 // authored field.
 constexpr float kCoyoteWindow = 0.12f;
 
+// The bodies a character walks through: its own, and triggers.
+//
+// Its own is the kinematic collision proxy on the same entity, which sits
+// exactly where the character is: collided with, it stops the character from
+// moving, and after a teleport it would be the ground it stands on in mid-air.
+// It is also every solid part that hangs on the character (a shield), which
+// comes along when the character is turned or teleported (moveChildBodies).
+// Dynamic bodies below it are loose and stay obstacles.
+//
+// A trigger blocks nothing, and nobody listens to a character's sensor contacts
+// (the proxy raises the overlap events), so it can only pass for ground.
+class CharacterBodyFilter final : public JPH::BodyFilter
+{
+public:
+    CharacterBodyFilter(HorizonWorld* world, uint32_t entityId)
+        : m_world(world), m_self(static_cast<Entity>(entityId)) {}
+
+    bool ShouldCollideLocked(const JPH::Body& inBody) const override
+    {
+        if (inBody.IsSensor()) return false;
+        Entity at = static_cast<Entity>(static_cast<uint32_t>(inBody.GetUserData()));
+        if (at == m_self) return false;
+        if (inBody.IsDynamic() || !m_world) return true;
+        const entt::registry& reg = m_world->registry();
+        while (reg.valid(at))
+        {
+            const auto* h = reg.try_get<HierarchyComponent>(at);
+            if (!h) break;
+            at = h->parent;
+            if (at == m_self) return false;
+        }
+        return true;
+    }
+
+private:
+    HorizonWorld* m_world;
+    Entity        m_self;
+};
+
+// Does the character stand on something, or slide down it? Not Jolt's
+// IsSupported(), which also says yes to a wall or a ceiling brushed in mid-air:
+// every contact that does not carry the character is "steep ground" to it. The
+// limit is the one Jolt averages the ground normal with, about 85 degrees.
+bool isOnGround(const JPH::CharacterVirtual& character)
+{
+    using Ground = JPH::CharacterBase::EGroundState;
+    return character.GetGroundState() == Ground::OnGround
+        || (character.GetGroundState() == Ground::OnSteepGround && character.GetGroundNormal().GetY() >= 0.08f);
+}
+
+// The character's share in a collision with this body, by mass: 0 against a
+// feather, 1 against anything that is not loose.
+float shareOfBlow(const JPH::PhysicsSystem& system, const JPH::CharacterVirtual& character, const JPH::BodyID& id)
+{
+    const JPH::BodyLockRead lock(system.GetBodyLockInterface(), id);
+    if (!lock.Succeeded() || !lock.GetBody().IsDynamic()) return 1.0f;
+    return 1.0f / (1.0f + lock.GetBody().GetMotionProperties()->GetInverseMass() * character.GetMass());
+}
+
+// Does the ground take the character along? A loose body lighter than the
+// character does not: Jolt puts the character's weight on it in every step, so its
+// velocity is mostly the kick it got from the character, and riding that throws
+// the character off.
+bool isCarried(const JPH::PhysicsSystem& system, const JPH::CharacterVirtual& character)
+{
+    return isOnGround(character) && shareOfBlow(system, character, character.GetGroundBodyID()) >= 0.5f;
+}
+
 // The four filters every CharacterVirtual query takes. Bundled because
 // ExtendedUpdate in step() and RefreshContacts after a teleport must use the
 // SAME ones — a character refreshed against a different filter set would resolve
@@ -1433,7 +1501,7 @@ struct CharacterFilters
 {
     JPH::DefaultBroadPhaseLayerFilter bp;
     JPH::DefaultObjectLayerFilter     ol;
-    JPH::BodyFilter                   body;
+    CharacterBodyFilter               body;
     JPH::ShapeFilter                  shape;
 
     // `layer` is the character's OWN object layer — what the matrix is consulted
@@ -1441,9 +1509,24 @@ struct CharacterFilters
     // character), so only the channel varies from one character to the next, and
     // that is why the filters are built per character rather than once per step.
     CharacterFilters(const ObjectVsBPLayerFilterImpl& ovbp, const ObjectLayerPairFilterImpl& oo,
-                     JPH::ObjectLayer layer)
-        : bp(ovbp, layer), ol(oo, layer) {}
+                     JPH::ObjectLayer layer, HorizonWorld* world, uint32_t entityId)
+        : bp(ovbp, layer), ol(oo, layer), body(world, entityId) {}
 };
+
+// What a character forgets in a teleport (setPosition/setTransform).
+void settleTeleported(CharacterControllerComponent& cc, bool resetVelocity)
+{
+    // Spend the coyote credit: a teleport is not a step off a ledge, and the
+    // ground the character was standing on is not under it any more. Without
+    // this, a player respawned into mid-air could still jump off nothing for the
+    // length of the window. The next step re-earns it if they arrived on solid
+    // ground.
+    cc.airTime = kCoyoteWindow;
+    // The mirror too, not only Jolt: every mover reads the vertical speed back
+    // from here and would hand the fall that was just reset to the next step.
+    if (resetVelocity)
+        cc.velocity = cc.groundVelocity = glm::vec3(0.0f);
+}
 
 } // namespace
 
@@ -3019,7 +3102,7 @@ bool PhysicsWorld::setPosition(uint32_t entityId, const glm::vec3& position, boo
         // See setTransform: without this the character keeps the ground contacts
         // of the place it left.
         CharacterFilters filters(m_impl->ovbpFilter, m_impl->ooFilter,
-                                 m_impl->characterLayerOf(entityId));
+                                 m_impl->characterLayerOf(entityId), m_impl->world, entityId);
         character.RefreshContacts(filters.bp, filters.ol, filters.body, filters.shape,
                                   m_impl->tempAllocator);
     }
@@ -3053,16 +3136,12 @@ bool PhysicsWorld::setPosition(uint32_t entityId, const glm::vec3& position, boo
                     HE::localPositionForWorld(*m_impl->world, entity, position);
                 transform->dirty = true;
             }
-            // Spend the coyote credit: a teleport is not a step off a ledge, and
-            // the ground the character was standing on is not under it any more.
-            // Without this, a player respawned into mid-air could still jump off
-            // nothing for the length of the window. The next step re-earns it if
-            // they arrived on solid ground.
             if (auto* cc = reg.try_get<CharacterControllerComponent>(entity))
-                cc->airTime = kCoyoteWindow;
+                settleTeleported(*cc, resetVelocity);
         }
     }
 
+    moveChildBodies(entityId);
     return true;
 }
 
@@ -3085,9 +3164,15 @@ bool PhysicsWorld::setTransform(uint32_t entityId, const glm::vec3& position,
         return false;
     }
 
+    // Turning is a teleport to the place it already stands at (transform.
+    // setRotation comes through here), and then the ground under it is the same:
+    // no new contacts, and the coyote credit stays. A millimetre of slack for a
+    // parented character, whose world position is composed anew each time.
+    bool moved = true;
     if (characterIt != m_impl->entityToCharacter.end())
     {
         JPH::CharacterVirtual& character = *characterIt->second;
+        moved = JPH::Vec3(character.GetPosition() - pos).LengthSq() > 1.0e-6f;
         character.SetPosition(pos);
         character.SetRotation(rot);
         if (resetVelocity)
@@ -3097,10 +3182,13 @@ bool PhysicsWorld::setTransform(uint32_t entityId, const glm::vec3& position,
         // the floor it was standing on. Without this, IsSupported() and
         // GetGroundState() answer for the OLD place — a player teleported off a
         // ledge would keep reporting solid ground and never start falling.
-        CharacterFilters filters(m_impl->ovbpFilter, m_impl->ooFilter,
-                                 m_impl->characterLayerOf(entityId));
-        character.RefreshContacts(filters.bp, filters.ol, filters.body, filters.shape,
-                                  m_impl->tempAllocator);
+        if (moved)
+        {
+            CharacterFilters filters(m_impl->ovbpFilter, m_impl->ooFilter,
+                                     m_impl->characterLayerOf(entityId), m_impl->world, entityId);
+            character.RefreshContacts(filters.bp, filters.ol, filters.body, filters.shape,
+                                      m_impl->tempAllocator);
+        }
     }
 
     if (bodyIt != m_impl->entityToBody.end())
@@ -3134,14 +3222,60 @@ bool PhysicsWorld::setTransform(uint32_t entityId, const glm::vec3& position,
         {
             if (auto* transform = reg.try_get<TransformComponent>(entity))
                 writeBackWorldPose(*m_impl->world, entity, *transform, position, rotation);
-            // Spend the coyote credit — see setPosition for why a teleport ends
-            // the grace period rather than carrying it to the new place.
-            if (auto* cc = reg.try_get<CharacterControllerComponent>(entity))
-                cc->airTime = kCoyoteWindow;
+            if (auto* cc = reg.try_get<CharacterControllerComponent>(entity); cc && (moved || resetVelocity))
+                settleTeleported(*cc, resetVelocity);
         }
     }
 
+    moveChildBodies(entityId);
     return true;
+}
+
+int PhysicsWorld::moveChildBodies(uint32_t entityId)
+{
+    if (!m_impl || !m_impl->world || m_impl->entityToBody.empty())
+        return 0;
+    HorizonWorld& world = *m_impl->world;
+    auto&         reg   = world.registry();
+    const Entity  root  = static_cast<Entity>(entityId);
+    const auto*   top   = reg.valid(root) ? reg.try_get<HierarchyComponent>(root) : nullptr;
+    if (!top || top->children.empty())
+        return 0;
+
+    auto& bodyInterface = m_impl->physicsSystem.GetBodyInterface();
+    int   moved         = 0;
+    std::vector<Entity> pending(top->children);
+    while (!pending.empty())
+    {
+        const Entity child = pending.back();
+        pending.pop_back();
+        // A character is moved by its controller and a dynamic body by the
+        // solver. Both keep their place in the world while the parent moves, and
+        // what hangs below them keeps it with them.
+        if (!reg.valid(child) || reg.all_of<CharacterControllerComponent>(child))
+            continue;
+        // The component first: it is the cheaper of the two lookups, and most of
+        // what hangs below a moving part (meshes, lights, particles) has none.
+        if (reg.all_of<RigidBodyComponent>(child))
+            if (const auto it = m_impl->entityToBody.find(static_cast<uint32_t>(child));
+                it != m_impl->entityToBody.end())
+            {
+                const JPH::EMotionType motion = bodyInterface.GetMotionType(it->second);
+                if (motion == JPH::EMotionType::Dynamic)
+                    continue;
+                const WorldPose  pose = worldPoseOf(world, child);
+                const glm::quat& q    = pose.rotation;
+                bodyInterface.SetPositionAndRotation(
+                    it->second, JPH::RVec3(pose.position.x, pose.position.y, pose.position.z),
+                    JPH::Quat(q.x, q.y, q.z, q.w),
+                    motion == JPH::EMotionType::Static ? JPH::EActivation::DontActivate
+                                                       : JPH::EActivation::Activate);
+                ++moved;
+            }
+        if (const auto* h = reg.try_get<HierarchyComponent>(child))
+            pending.insert(pending.end(), h->children.begin(), h->children.end());
+    }
+    return moved;
 }
 
 void PhysicsWorld::step(HorizonWorld& world, float dt)
@@ -3451,25 +3585,69 @@ void PhysicsWorld::step(HorizonWorld& world, float dt)
         }
         ++stepped;
 
-        // Use Jolt character's current velocity so setCharacterVelocity() takes effect.
-        // cc->velocity is an output field — game code drives velocity via setCharacterVelocity.
-        float grav = cc->gravity;
-        JPH::Vec3 vel = character->GetLinearVelocity();
-        if (!character->IsSupported())
+        // Jolt never writes the vertical velocity back: what a character hits
+        // shortens its way, not its fall or its rise. So that one is settled here,
+        // before and after the update, along the lines of Jolt's CharacterVirtual
+        // sample.
+        //
+        // `vel` is the character's own velocity, read from Jolt so that
+        // setCharacterVelocity() takes effect; `ride` is what the ground adds
+        // (see the component for both).
+        using Ground = JPH::CharacterBase::EGroundState;
+        const float grav = cc->gravity;
+        JPH::Vec3   vel  = character->GetLinearVelocity();
+        JPH::Vec3   ride(cc->groundVelocity.x, cc->groundVelocity.y, cc->groundVelocity.z);
+        const bool  stood = isOnGround(*character);
+        if (stood)
+        {
+            ride = JPH::Vec3::sZero();
+            if (isCarried(m_impl->physicsSystem, *character))
+            {
+                character->UpdateGroundVelocity();   // the platform may have been given a new one since
+                ride = character->GetGroundVelocity();
+            }
+        }
+        if (character->GetGroundState() == Ground::OnGround)
+        {
+            // Standing. No gravity either: pressed into a slope it would creep
+            // down it. An upward speed is a jump and passes in full.
+            vel.SetY(std::max(vel.GetY(), 0.0f));
+        }
+        else
+        {
+            // In the air, or on ground too steep to stand on: a fall, or a slide.
             vel.SetY(vel.GetY() - grav * cdt);
-        character->SetLinearVelocity(vel);
+            ride.SetY(0.0f);
+        }
+        character->SetLinearVelocity(vel + ride);
+        // What runs into a wall or a steep slope, ExtendedUpdate takes out of that
+        // sum for good. Here out of each of the two: what is left of the sum minus
+        // the ride would be a character walking away from the wall that stopped it.
+        vel = character->CancelVelocityTowardsSteepSlopes(vel);
+        // Jolt's rule does not ask how fast the wall itself moves. Out of the ride
+        // goes only what the wall does not make way for: a crate that sails along
+        // on the same deck stops nobody's ride.
+        if (character->GetGroundState() == Ground::OnSteepGround || character->GetGroundState() == Ground::NotSupported)
+            for (const JPH::CharacterVirtual::Contact& c : character->GetActiveContacts())
+                if (c.mHadCollision && !c.mWasDiscarded && character->IsSlopeTooSteep(c.mSurfaceNormal))
+                {
+                    JPH::Vec3 n = c.mContactNormal;
+                    n.SetY(0.0f);
+                    n = n.NormalizedOr(JPH::Vec3::sZero());
+                    const float over = std::max(-n.Dot(c.mLinearVelocity), 0.0f) + n.Dot(ride);
+                    if (over < 0.0f)
+                        ride -= over * n;
+                }
 
         JPH::Vec3 gravity(0.0f, -grav, 0.0f);
         euSettings.mWalkStairsStepUp = JPH::Vec3(0, cc->stepHeight, 0);
+        // Half a metre down to the floor in one step is for walking over an edge.
+        // Not for a jump, which a fast sinking lift would still let look like a
+        // way down, and not for who only brushed a wall or a ceiling, which Jolt
+        // takes for ground just left.
+        euSettings.mStickToFloorStepDown = JPH::Vec3(0.0f, stood && vel.GetY() <= 0.0f ? -0.5f : 0.0f, 0.0f);
 
-        // Ignore its OWN collision proxy. The kinematic body now follows the
-        // character (see the MoveKinematic below), which means it sits exactly
-        // where the character is — and a character that collides with itself
-        // cannot move at all. Before the proxy followed, this only bit at the
-        // spawn point, which is why it went unnoticed.
         const auto bodyIt = m_impl->entityToBody.find(entityId);
-        const JPH::IgnoreSingleBodyFilter selfFilter(
-            bodyIt != m_impl->entityToBody.end() ? bodyIt->second : JPH::BodyID());
 
         // Per character, not once for the loop: the collision channel is per
         // character, and it is what the matrix is consulted for. The filters are
@@ -3479,11 +3657,44 @@ void PhysicsWorld::step(HorizonWorld& world, float dt)
         // matters: a character refreshed against different filters would resolve
         // its ground against a different world than it walks in.
         const CharacterFilters filters(m_impl->ovbpFilter, m_impl->ooFilter,
-                                       m_impl->characterLayerOf(entityId));
+                                       m_impl->characterLayerOf(entityId), &world, entityId);
 
         character->ExtendedUpdate(cdt, gravity, euSettings,
-            filters.bp, filters.ol, selfFilter, filters.shape,
+            filters.bp, filters.ol, filters.body, filters.shape,
             m_impl->tempAllocator);
+
+        // The other half: what the update ran into. `up` is the speed in the
+        // world until the ground it ended on is known.
+        float up = character->GetLinearVelocity().GetY();
+        // A ceiling takes the part of the rise that points into it: all of it
+        // when it is level, some of it when it is slanted, none for a wall. A loose
+        // body takes (or, falling, gives) only what its mass is good for.
+        for (const JPH::CharacterVirtual::Contact& c : character->GetActiveContacts())
+            if (const float down = c.mContactNormal.GetY(); c.mHadCollision && down < 0.0f)
+                up -= down * down * std::max(up - c.mLinearVelocity.GetY(), 0.0f)
+                    * shareOfBlow(m_impl->physicsSystem, *character, c.mBodyB);
+        if (isOnGround(*character))
+        {
+            // That body's velocity, not GetGroundVelocity(): Jolt averages it with
+            // whatever else the round underside touches, a ball kicked along included.
+            ride = JPH::Vec3::sZero();
+            if (isCarried(m_impl->physicsSystem, *character))
+                for (const JPH::CharacterVirtual::Contact& c : character->GetActiveContacts())
+                    if (c.mBodyB == character->GetGroundBodyID())
+                        ride = c.mLinearVelocity;
+        }
+        if (character->GetGroundState() == Ground::OnGround)
+        {
+            // Landed or still standing: the fall is over. Still rising here is a
+            // jump that ran into a slope; gravity wears it down as it does in
+            // the air. Ground never adds to it, however it moves.
+            up = std::clamp(up - ride.GetY() - grav * cdt, 0.0f, std::max(vel.GetY(), 0.0f));
+        }
+        else
+            ride.SetY(0.0f);   // it is in `up`: thrown off a lift, a character keeps the lift's speed
+        vel.SetY(up);
+        character->SetLinearVelocity(vel);
+        cc->groundVelocity = { ride.GetX(), ride.GetY(), ride.GetZ() };
 
         // Sync position back to transform. POSITION ONLY, and not through
         // writeBackWorldPose: a CharacterVirtual's rotation is never written by
@@ -3499,9 +3710,8 @@ void PhysicsWorld::step(HorizonWorld& world, float dt)
         transform->dirty    = true;
 
         // Sync velocity and ground state back to component
-        JPH::Vec3 newVel = character->GetLinearVelocity();
-        cc->velocity   = { newVel.GetX(), newVel.GetY(), newVel.GetZ() };
-        cc->isGrounded = (character->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround);
+        cc->velocity   = { vel.GetX(), vel.GetY(), vel.GetZ() };
+        cc->isGrounded = (character->GetGroundState() == Ground::OnGround);
 
         // The coyote credit, in SIMULATED time: it accrues per fixed step, so it
         // measures the same grace whatever the frame rate. Landing restores it.
@@ -4153,6 +4363,25 @@ private:
     std::vector<uint32_t>        m_entities;
 };
 
+// Whose body was hit: its entity, its channel and what its collider says the
+// surface is. The channel is read back out of the body rather than remembered
+// per entity: that is the value the simulation is actually using, so it stays
+// right through a rebuild that changed the component's.
+//
+// The registry is taken const, because a const try_get never creates a pool and
+// a query may run while somebody iterates one.
+void nameHit(HorizonWorld* world, const JPH::Body& body, PhysicsWorld::RaycastHit& out)
+{
+    out.entityId = static_cast<uint32_t>(body.GetUserData());
+    out.layer    = static_cast<uint8_t>(HELayers::channelOf(body.GetObjectLayer()));
+    if (!world)
+        return;
+    const entt::registry& reg    = world->registry();
+    const Entity          entity = static_cast<Entity>(out.entityId);
+    if (const auto* col = reg.valid(entity) ? reg.try_get<ColliderComponent>(entity) : nullptr)
+        out.surface = col->surface;
+}
+
 // ── The one sweep and the one overlap ────────────────────────────────────────
 // Every cast below differs from every other in exactly one thing: which shape
 // it hands in. Everything else — the normalisation, the base offset, the
@@ -4165,6 +4394,7 @@ private:
 // types and no Jolt type may appear in PhysicsWorld.h. The caller owns the
 // shape's Ref for the duration — RShapeCast keeps a bare pointer to it.
 PhysicsWorld::RaycastHit castShapeImpl(const JPH::PhysicsSystem& system,
+                                       HorizonWorld*             world,
                                        const JPH::Shape*         shape,
                                        const glm::vec3&          origin,
                                        const JPH::Quat&          rotation,
@@ -4225,14 +4455,32 @@ PhysicsWorld::RaycastHit castShapeImpl(const JPH::PhysicsSystem& system,
                         collector.mHit.mPenetrationAxis.GetZ() };
     if (const float n = glm::length(result.normal); n > 1e-6f)
         result.normal = -result.normal / n;   // penetration axis points INTO the hit surface
+    const auto worldOf = [&](JPH::Vec3Arg p) { return origin + glm::vec3(p.GetX(), p.GetY(), p.GetZ()); };
+    result.contact  = worldOf(collector.mHit.mContactPointOn2);
 
+    JPH::TransformedShape hitShape;
     {
         JPH::BodyLockRead lock(system.GetBodyLockInterface(), collector.mHit.mBodyID2);
         if (lock.Succeeded())
         {
-            const JPH::Body& body = lock.GetBody();
-            result.entityId = static_cast<uint32_t>(body.GetUserData());
-            result.layer    = static_cast<uint8_t>(HELayers::channelOf(body.GetObjectLayer()));
+            nameHit(world, lock.GetBody(), result);
+            hitShape = lock.GetBody().GetTransformedShape();
+        }
+    }
+
+    // Inside the thing from the start: how deep, and where its surface is. A
+    // second question to that one body rather than ShapeCastSettings::
+    // mReturnDeepestPoint, which answers it in the cast but also replaces the
+    // normal and can drop the hit altogether, so existing sweeps would change.
+    if (collector.mHit.mFraction <= 0.0f)
+    {
+        JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> deepest;
+        hitShape.CollideShape(shape, JPH::Vec3::sReplicate(1.0f), cast.mCenterOfMassStart,
+                              JPH::CollideShapeSettings(), at, deepest);
+        if (deepest.HadHit())
+        {
+            result.depth   = std::max(deepest.mHit.mPenetrationDepth, 0.0f);
+            result.contact = worldOf(deepest.mHit.mContactPointOn2);
         }
     }
 
@@ -4362,6 +4610,7 @@ PhysicsWorld::RaycastHit PhysicsWorld::raycast(
         static_cast<float>(hitPos.GetY()),
         static_cast<float>(hitPos.GetZ())
     };
+    result.contact = result.point;
 
     // Surface normal via body lock
     {
@@ -4371,11 +4620,7 @@ PhysicsWorld::RaycastHit PhysicsWorld::raycast(
             const JPH::Body& body = lock.GetBody();
             JPH::Vec3 n = body.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, hitPos);
             result.normal = { n.GetX(), n.GetY(), n.GetZ() };
-            result.entityId = static_cast<uint32_t>(body.GetUserData());
-            // Read back out of the body rather than remembered per entity: this
-            // is the value the simulation is actually using, so it stays right
-            // through a rebuild that changed the component's channel.
-            result.layer = static_cast<uint8_t>(HELayers::channelOf(body.GetObjectLayer()));
+            nameHit(m_impl->world, body, result);
         }
     }
 
@@ -4396,7 +4641,7 @@ PhysicsWorld::RaycastHit PhysicsWorld::sphereCast(
         return {};
 
     const JPH::Ref<JPH::Shape> sphere = new JPH::SphereShape(radius);
-    return castShapeImpl(m_impl->physicsSystem, sphere, origin, JPH::Quat::sIdentity(),
+    return castShapeImpl(m_impl->physicsSystem, m_impl->world, sphere, origin, JPH::Quat::sIdentity(),
                          direction, maxDistance, ignoreEntityId, layerMask, excluded);
 }
 
@@ -4421,7 +4666,7 @@ PhysicsWorld::RaycastHit PhysicsWorld::boxCast(
     // so a sweep with a body's extents behaves like that body.
     const JPH::Ref<JPH::Shape> box =
         new JPH::BoxShape(JPH::Vec3(halfExtents.x, halfExtents.y, halfExtents.z));
-    return castShapeImpl(m_impl->physicsSystem, box, origin, joltRotationOf(rotationEuler),
+    return castShapeImpl(m_impl->physicsSystem, m_impl->world, box, origin, joltRotationOf(rotationEuler),
                          direction, maxDistance, ignoreEntityId, layerMask, excluded);
 }
 
@@ -4446,7 +4691,7 @@ PhysicsWorld::RaycastHit PhysicsWorld::capsuleCast(
     // refused. What the caller drew is a sphere, and that is what they get.
     const float halfCylinder = std::max(1e-3f, height * 0.5f - radius);
     const JPH::Ref<JPH::Shape> capsule = new JPH::CapsuleShape(halfCylinder, radius);
-    return castShapeImpl(m_impl->physicsSystem, capsule, origin, joltRotationOf(rotationEuler),
+    return castShapeImpl(m_impl->physicsSystem, m_impl->world, capsule, origin, joltRotationOf(rotationEuler),
                          direction, maxDistance, ignoreEntityId, layerMask, excluded);
 }
 
@@ -4568,6 +4813,7 @@ std::vector<PhysicsWorld::RaycastHit> PhysicsWorld::raycastAll(
             static_cast<float>(hitPos.GetY()),
             static_cast<float>(hitPos.GetZ())
         };
+        out.contact = out.point;
 
         {
             JPH::BodyLockRead lock(m_impl->physicsSystem.GetBodyLockInterface(), hit.mBodyID);
@@ -4575,9 +4821,8 @@ std::vector<PhysicsWorld::RaycastHit> PhysicsWorld::raycastAll(
                 continue;   // the body went away between the query and the lock
             const JPH::Body& body = lock.GetBody();
             const JPH::Vec3  n = body.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, hitPos);
-            out.normal   = { n.GetX(), n.GetY(), n.GetZ() };
-            out.entityId = static_cast<uint32_t>(body.GetUserData());
-            out.layer    = static_cast<uint8_t>(HELayers::channelOf(body.GetObjectLayer()));
+            out.normal = { n.GetX(), n.GetY(), n.GetZ() };
+            nameHit(m_impl->world, body, out);
         }
 
         // One entry per entity, and the sort above means the one kept is the
@@ -4782,6 +5027,27 @@ bool PhysicsWorld::isCharacterGrounded(uint32_t entityId) const
     return it->second->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
 }
 
+PhysicsWorld::RaycastHit PhysicsWorld::characterGround(uint32_t entityId) const
+{
+    RaycastHit ground;
+    if (!m_impl) return ground;
+    const auto it = m_impl->entityToCharacter.find(entityId);
+    if (it == m_impl->entityToCharacter.end() || !isOnGround(*it->second)) return ground;
+
+    // Removed since the step that found it: there is no ground there any more.
+    JPH::BodyLockRead lock(m_impl->physicsSystem.GetBodyLockInterface(), it->second->GetGroundBodyID());
+    if (!lock.Succeeded()) return ground;
+
+    const JPH::RVec3 p = it->second->GetGroundPosition();
+    const JPH::Vec3  n = it->second->GetGroundNormal();
+    ground.hit    = true;
+    ground.point  = { static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ()) };
+    ground.normal = { n.GetX(), n.GetY(), n.GetZ() };
+    ground.contact = ground.point;
+    nameHit(m_impl->world, lock.GetBody(), ground);
+    return ground;
+}
+
 bool PhysicsWorld::jumpCharacter(uint32_t entityId)
 {
     if (!m_impl)
@@ -4852,11 +5118,13 @@ bool PhysicsWorld::jumpCharacter(uint32_t entityId, float speed)
     // off a ramp or already sinking. Horizontal motion is untouched, so a running
     // jump keeps its run.
     //
-    // Nothing here undoes the jump before it is simulated: step() only subtracts
-    // gravity from a character that is NOT supported, and this one still is, so
-    // the first step gets the full speed. Jolt's ExtendedUpdate leaves the
-    // velocity alone (it moves a copy) and its stick-to-floor pass is guarded by
-    // "not moving up", so it will not pull the character back down either.
+    // The speed is relative to the ground it leaves, like all of a character's
+    // velocity: step() adds the ground's own, so a jump from a rising lift is as
+    // high above the lift as one from the floor is above the floor.
+    //
+    // Nothing here undoes the jump before it is simulated: step() clears only a
+    // DOWNWARD speed from a character that stands, and subtracts no gravity from
+    // it, so the first step gets the full speed.
     JPH::CharacterVirtual& character = *characterIt->second;
     JPH::Vec3              vel       = character.GetLinearVelocity();
     vel.SetY(speed);

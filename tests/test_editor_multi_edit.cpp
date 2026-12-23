@@ -4,6 +4,7 @@
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/LightComponent.h>
+#include <HorizonScene/Components/UITextComponent.h>
 #include <string>
 
 // The rule behind "three selected, drag Position X, all three move": what the
@@ -175,6 +176,47 @@ TEST_CASE("EditorMultiEdit::propagate skips vetoed members and does not re-empla
 	CHECK(reg.get<LightComponent>(c).range == doctest::Approx(10.0f)); // vetoed: untouched
 	CHECK_FALSE(reg.get<TransformComponent>(b).dirty);                    // transform untouched…
 	CHECK(reg.get<TransformComponent>(b).worldMatrix[0][0] == doctest::Approx(2.0f)); // …not re-emplaced
+}
+
+TEST_CASE("EditorMultiEdit: a field the scene only writes when it is set travels both ways")
+{
+	// uitext.shadow, .alignV and .font are left out of the saved state at their
+	// defaults, so neither side has the key while nobody touched the field.
+	HorizonWorld world;
+	auto& reg = world.registry();
+	const Entity a = world.createEntity("A"), b = world.createEntity("B");
+	reg.emplace<UITextComponent>(a);
+	reg.emplace<UITextComponent>(b).text = "own words";
+	auto edit = [&](auto&& change) {
+		const json before = EditorMultiEdit::state(world, a);
+		change(reg.get<UITextComponent>(a));
+		return EditorMultiEdit::propagate(
+			world, EditorMultiEdit::diff(before, EditorMultiEdit::state(world, a)), { a, b }, a);
+	};
+	auto shadowMixed = [&] {
+		const auto m = EditorMultiEdit::mixed({ EditorMultiEdit::state(world, a), EditorMultiEdit::state(world, b) });
+		return EditorMultiEdit::rowMarks(m, "uitext").count("shadow") == 1;
+	};
+
+	CHECK(edit([](UITextComponent& t) { t.shadow = true; t.alignV = 0; }) == 1);
+	CHECK(reg.get<UITextComponent>(b).shadow);
+	CHECK(reg.get<UITextComponent>(b).alignV == 0);
+	CHECK_FALSE(shadowMixed());
+	CHECK(edit([](UITextComponent& t) { t.shadow = false; }) == 1);   // back to the default: the key goes
+	CHECK_FALSE(reg.get<UITextComponent>(b).shadow);
+	CHECK(reg.get<UITextComponent>(b).alignV == 0);
+	CHECK(reg.get<UITextComponent>(b).text == "own words");
+
+	// Whichever of the two is the active one, a difference is marked.
+	reg.get<UITextComponent>(b).shadow = true;
+	CHECK(shadowMixed());
+	reg.get<UITextComponent>(b).shadow = false;
+	reg.get<UITextComponent>(a).shadow = true;
+	CHECK(shadowMixed());
+
+	// A list is not a field: a member without one does not get the active entity's.
+	const EditorMultiEdit::Change list{ "uitext", json::json_pointer("/things"), json::array({ json::object() }) };
+	CHECK(EditorMultiEdit::propagate(world, { list }, { a, b }, a) == 0);
 }
 
 TEST_CASE("EditorMultiEdit: one undo entry covers the active entity and every member")

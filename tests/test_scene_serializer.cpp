@@ -50,6 +50,7 @@
 #include <HorizonScene/Components/WorldWidgetComponent.h>
 #include <HorizonScene/Components/InactiveComponent.h>
 #include <HorizonScene/EntityActive.h>
+#include <UIWidget/UIWidgetTree.h>           // UICanvasScaleMode
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <filesystem>
@@ -2006,6 +2007,7 @@ namespace
 		a.cameraRig.armLength      = 3.25f;
 		a.cameraRig.yaw            = 123.5f;
 		a.cameraRig.pitch          = -22.25f;
+		a.cameraRig.roll           = 12.5f;
 		a.cameraRig.sensitivity    = 0.085f;
 		a.cameraRig.pitchMin       = -70.0f;
 		a.cameraRig.pitchMax       = 65.0f;
@@ -2089,6 +2091,7 @@ namespace
 		a.collider.radius      = 0.75f;
 		a.collider.height      = 3.25f;
 		a.collider.isTrigger   = true;
+		a.collider.surface     = "Wet Metal";
 		reg.emplace<ColliderComponent>(actor, a.collider);
 
 		a.characterController.slopeLimit = 55.0f;
@@ -2167,6 +2170,7 @@ namespace
 		a.particleSystem.particleAssetId = HE::UUID::generate();
 		a.particleSystem.visible = false;
 		a.particleSystem.playing = false;
+		a.particleSystem.followRotation = true;
 		reg.emplace<ParticleSystemComponent>(actor, a.particleSystem);
 
 		{
@@ -2279,6 +2283,7 @@ namespace
 		a.uiCanvas.height     = 720.0f;
 		a.uiCanvas.renderMode = UIRenderMode::WorldSpace;
 		a.uiCanvas.active     = false;
+		a.uiCanvas.scaleMode  = HE::UICanvasScaleMode::ConstantPixel;
 		reg.emplace<UICanvasComponent>(panel, a.uiCanvas);
 
 		a.uiElement.position = { 12.0f, 34.0f };
@@ -2296,10 +2301,22 @@ namespace
 		a.uiText.font     = "Fonts/Orbitron-Bold.hasset";
 		// Transient: set to prove it is NOT written (must read back 0).
 		a.uiText.fontAtlasKey = 0xABCDu;
+		a.uiText.alignH       = 2;
+		a.uiText.alignV       = 0;
+		a.uiText.shadow       = true;
+		a.uiText.shadowOffset = { -3.0f, 4.5f };
+		a.uiText.shadowColor  = { 0.15f, 0.25f, 0.35f, 0.45f };
+		a.uiText.outlineWidth = 1.5f;
+		a.uiText.outlineColor = { 0.55f, 0.65f, 0.75f, 0.85f };
 		reg.emplace<UITextComponent>(panel, a.uiText);
 
 		a.uiImage.materialAssetId = HE::UUID::generate();
 		a.uiImage.tint            = { 0.5f, 0.6f, 0.7f, 0.8f };
+		a.uiImage.textureAssetId  = HE::UUID::generate();
+		a.uiImage.uvMin           = { 0.25f, 0.5f };
+		a.uiImage.uvMax           = { 0.75f, 0.875f };
+		a.uiImage.slice           = { 8.0f, 9.0f, 10.0f, 11.0f };
+		a.uiImage.pixelated       = true;
 		reg.emplace<UIImageComponent>(panel, a.uiImage);
 
 		a.uiButton.normalColor     = { 0.11f, 0.12f, 0.13f, 0.14f };
@@ -2389,6 +2406,7 @@ namespace
 			CHECK(rig->armLength      == doctest::Approx(a.cameraRig.armLength));
 			CHECK(rig->yaw            == doctest::Approx(a.cameraRig.yaw));
 			CHECK(rig->pitch          == doctest::Approx(a.cameraRig.pitch));
+			CHECK(rig->roll           == doctest::Approx(a.cameraRig.roll));
 			CHECK(rig->sensitivity    == doctest::Approx(a.cameraRig.sensitivity));
 			CHECK(rig->pitchMin       == doctest::Approx(a.cameraRig.pitchMin));
 			CHECK(rig->pitchMax       == doctest::Approx(a.cameraRig.pitchMax));
@@ -2471,6 +2489,7 @@ namespace
 			CHECK(col->radius    == doctest::Approx(a.collider.radius));
 			CHECK(col->height    == doctest::Approx(a.collider.height));
 			CHECK(col->isTrigger == a.collider.isTrigger);
+			CHECK(col->surface   == a.collider.surface);
 		}
 		{
 			const auto* cc = reg.try_get<CharacterControllerComponent>(actor);
@@ -2578,6 +2597,7 @@ namespace
 			CHECK(ps->particleAssetId == a.particleSystem.particleAssetId);
 			CHECK(ps->visible         == a.particleSystem.visible);
 			CHECK(ps->playing         == a.particleSystem.playing);
+			CHECK(ps->followRotation  == a.particleSystem.followRotation);
 			CHECK_FALSE(ps->legacy.hasData); // current format, no migration staging
 		}
 		{
@@ -2689,6 +2709,7 @@ namespace
 			CHECK(c->height     == doctest::Approx(a.uiCanvas.height));
 			CHECK(c->renderMode == a.uiCanvas.renderMode);
 			CHECK(c->active     == a.uiCanvas.active);
+			CHECK(c->scaleMode  == a.uiCanvas.scaleMode);
 		}
 		{
 			const auto* e = reg.try_get<UIElementComponent>(panel);
@@ -2709,12 +2730,24 @@ namespace
 			checkVec4(t->color, a.uiText.color);
 			CHECK(t->font == a.uiText.font);
 			CHECK(t->fontAtlasKey == 0u);   // baked key is per-session, re-resolved at extract
+			CHECK(t->alignH == a.uiText.alignH);
+			CHECK(t->alignV == a.uiText.alignV);
+			CHECK(t->shadow == a.uiText.shadow);
+			checkVec2(t->shadowOffset, a.uiText.shadowOffset);
+			checkVec4(t->shadowColor,  a.uiText.shadowColor);
+			CHECK(t->outlineWidth == doctest::Approx(a.uiText.outlineWidth));
+			checkVec4(t->outlineColor, a.uiText.outlineColor);
 		}
 		{
 			const auto* img = reg.try_get<UIImageComponent>(panel);
 			REQUIRE(img != nullptr);
 			CHECK(img->materialAssetId == a.uiImage.materialAssetId);
 			checkVec4(img->tint, a.uiImage.tint);
+			CHECK(img->textureAssetId == a.uiImage.textureAssetId);
+			checkVec2(img->uvMin, a.uiImage.uvMin);
+			checkVec2(img->uvMax, a.uiImage.uvMax);
+			checkVec4(img->slice, a.uiImage.slice);
+			CHECK(img->pixelated == a.uiImage.pixelated);
 		}
 		{
 			const auto* b = reg.try_get<UIButtonComponent>(panel);
@@ -3412,6 +3445,97 @@ TEST_CASE("A UI text saved before it had a Font asset loads with the default fon
 	CHECK(t->text == "Score");
 	CHECK(t->fontSize == doctest::Approx(22.0f));
 	checkVec4(t->color, { 0.9f, 0.8f, 0.7f, 1.0f });
+}
+
+TEST_CASE("A camera rig without a roll and an emitter without Follow Rotation, as every older scene has them, load level and off")
+{
+	HorizonWorld world;
+	auto& reg = world.registry();
+	const Entity e = world.createEntity("Thruster");
+	reg.emplace<CameraRigComponent>(e).roll = 30.0f;
+	reg.emplace<ParticleSystemComponent>(e).followRotation = true;
+
+	SceneSerializer ser;
+	nlohmann::json comps = nlohmann::json::from_cbor(ser.serializeEntityComponents(world, e));
+	REQUIRE(comps["cameraRig"].erase("roll") == 1);
+	REQUIRE(comps["particlesystem"].erase("followRotation") == 1);
+	REQUIRE(ser.applyEntityComponents(world, e, nlohmann::json::to_cbor(comps)));
+	CHECK(reg.get<CameraRigComponent>(e).roll == 0.0f);
+	CHECK_FALSE(reg.get<ParticleSystemComponent>(e).followRotation);
+}
+
+TEST_CASE("A collider without a surface saves as it did before the field, and loads from that")
+{
+	HorizonWorld world;
+	auto& reg = world.registry();
+	const Entity e = world.createEntity("Floor");
+	reg.emplace<ColliderComponent>(e);
+
+	SceneSerializer ser;
+	const auto old = ser.serializeEntityComponents(world, e);
+	CHECK_FALSE(nlohmann::json::from_cbor(old).at("collider").contains("surface"));
+	reg.get<ColliderComponent>(e).surface = "Metal";
+	REQUIRE(ser.applyEntityComponents(world, e, old));
+	CHECK(reg.get<ColliderComponent>(e).surface.empty());
+}
+
+TEST_CASE("HUD components at their defaults save as they did before the picture, text and scale fields, and load from that")
+{
+	HorizonWorld world;
+	auto& reg = world.registry();
+	const Entity hud = world.createEntity("Hud");
+	reg.emplace<UICanvasComponent>(hud);
+	reg.emplace<UITextComponent>(hud);
+	reg.emplace<UIImageComponent>(hud);
+
+	SceneSerializer ser;
+	const nlohmann::json comps = nlohmann::json::from_cbor(ser.serializeEntityComponents(world, hud));
+	auto keys = [&](const char* comp) {
+		std::string all;
+		for (const auto& item : comps.at(comp).items()) all += item.key() + " ";
+		return all;
+	};
+	CHECK(keys("uicanvas") == "active height renderMode width ");
+	CHECK(keys("uitext")   == "color fontSize text ");
+	CHECK(keys("uiimage")  == "material tint ");
+
+	// That is what an old scene holds. Loading it over changed values gives the defaults.
+	reg.get<UICanvasComponent>(hud).scaleMode = HE::UICanvasScaleMode::FitInside;
+	UITextComponent&  t   = reg.get<UITextComponent>(hud);
+	t.alignH = 1; t.alignV = 2; t.shadow = true; t.shadowOffset = { 9.0f, 9.0f };
+	t.shadowColor = glm::vec4(1.0f); t.outlineWidth = 3.0f; t.outlineColor = glm::vec4(1.0f);
+	UIImageComponent& img = reg.get<UIImageComponent>(hud);
+	img.textureAssetId = HE::UUID::generate(); img.uvMin = { 0.5f, 0.5f }; img.uvMax = { 0.6f, 0.6f };
+	img.slice = glm::vec4(4.0f); img.pixelated = true;
+	REQUIRE(ser.applyEntityComponents(world, hud, nlohmann::json::to_cbor(comps)));
+
+	const UITextComponent  dt;
+	const UIImageComponent di;
+	CHECK(reg.get<UICanvasComponent>(hud).scaleMode == HE::UICanvasScaleMode::Stretch);
+	const auto& lt = reg.get<UITextComponent>(hud);
+	CHECK(lt.alignH == dt.alignH);
+	CHECK(lt.alignV == dt.alignV);
+	CHECK(lt.shadow == dt.shadow);
+	CHECK(lt.shadowOffset == dt.shadowOffset);
+	CHECK(lt.shadowColor == dt.shadowColor);
+	CHECK(lt.outlineWidth == dt.outlineWidth);
+	CHECK(lt.outlineColor == dt.outlineColor);
+	const auto& li = reg.get<UIImageComponent>(hud);
+	CHECK(li.textureAssetId == di.textureAssetId);
+	CHECK(li.uvMin == di.uvMin);
+	CHECK(li.uvMax == di.uvMax);
+	CHECK(li.slice == di.slice);
+	CHECK(li.pixelated == di.pixelated);
+
+	// A number no mode has must not reach the enum or an array index.
+	nlohmann::json bad = comps;
+	bad["uicanvas"]["scaleMode"] = 6;
+	bad["uitext"]["alignH"] = 7;
+	bad["uitext"]["alignV"] = -4;
+	REQUIRE(ser.applyEntityComponents(world, hud, nlohmann::json::to_cbor(bad)));
+	CHECK(reg.get<UICanvasComponent>(hud).scaleMode == HE::UICanvasScaleMode::Stretch);
+	CHECK(reg.get<UITextComponent>(hud).alignH == 2);
+	CHECK(reg.get<UITextComponent>(hud).alignV == 0);
 }
 
 // ─── Parallel scene parse (Thema 153, Schritt 3) ─────────────────────────────

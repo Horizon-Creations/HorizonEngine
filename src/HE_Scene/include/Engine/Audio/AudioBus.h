@@ -24,9 +24,10 @@ public:
     const std::string& name() const { return m_name; }
     // Master, or one of the project's buses (Settings::Audio::buses()).
     bool isValid() const;
-    // The runtime layer (Audio::Mixer::setVolume / volume).
+    // The runtime layer (Audio::Mixer::setVolume / volume / setLowPass).
     void  setVolume(float volume) const;
     float volume() const;
+    void  setLowPass(float hz) const;
     bool operator==(const AudioBus& o) const { return m_name == o.m_name; }
 
 private:

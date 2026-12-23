@@ -5,8 +5,12 @@
 #include <Engine/Gameplay/Locomotion.h>
 #include <Engine/Gameplay/Navigation.h>
 #include <Engine/Gameplay/Player.h>
+#include <Engine/Physics/Query.h>
 #include <Engine/World/Entity.h>
 #include "EngineImpl.h"
+#include "HorizonScene/HorizonWorld.h"
+#include "HorizonScene/PhysicsWorld.h"
+#include "HorizonScene/Components/CharacterControllerComponent.h"
 
 namespace Engine::Gameplay {
 
@@ -20,6 +24,23 @@ float speed(const ::Engine::Entity& e)         { return mo::speed(detail::ctx(),
 float verticalSpeed(const ::Engine::Entity& e) { return mo::verticalSpeed(detail::ctx(), e.id()); }
 bool isGrounded(const ::Engine::Entity& e)     { return mo::isGrounded(detail::ctx(), e.id()); }
 Vec3 velocity(const ::Engine::Entity& e)       { return mo::velocity(detail::ctx(), e.id()); }
+Physics::Query::RaycastHit ground(const ::Engine::Entity& e)
+{
+    const PhysicsWorld* physics = detail::ctx().physics;
+    if (!physics) return {};
+    const PhysicsWorld::RaycastHit g = physics->characterGround(e.id());
+    return { g.hit, ::Engine::Entity(g.entityId), g.point, g.normal, g.distance, static_cast<int>(g.layer),
+             g.contact, g.depth, g.surface };
+}
+Vec3 groundVelocity(const ::Engine::Entity& e)
+{
+    HorizonWorld* world = detail::ctx().world;
+    if (!world) return Vec3(0.0f);
+    auto&      reg = world->registry();
+    const auto id  = static_cast<entt::entity>(e.id());
+    const auto* cc = reg.valid(id) ? reg.try_get<CharacterControllerComponent>(id) : nullptr;
+    return cc ? cc->groundVelocity : Vec3(0.0f);
+}
 float forwardAmount(const ::Engine::Entity& e) { return mo::forwardAmount(detail::ctx(), e.id()); }
 float rightAmount(const ::Engine::Entity& e)   { return mo::rightAmount(detail::ctx(), e.id()); }
 } // namespace Movement
@@ -29,6 +50,8 @@ float EntityMovement::speed() const         { return Movement::speed(m_entity); 
 float EntityMovement::verticalSpeed() const { return Movement::verticalSpeed(m_entity); }
 bool EntityMovement::isGrounded() const     { return Movement::isGrounded(m_entity); }
 Vec3 EntityMovement::velocity() const       { return Movement::velocity(m_entity); }
+Physics::Query::RaycastHit EntityMovement::ground() const { return Movement::ground(m_entity); }
+Vec3 EntityMovement::groundVelocity() const { return Movement::groundVelocity(m_entity); }
 float EntityMovement::forwardAmount() const { return Movement::forwardAmount(m_entity); }
 float EntityMovement::rightAmount() const   { return Movement::rightAmount(m_entity); }
 

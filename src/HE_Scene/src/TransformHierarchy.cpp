@@ -10,6 +10,8 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -454,6 +456,78 @@ glm::vec3 localPositionForWorld(HorizonWorld& world, entt::entity e, const glm::
 
     const glm::mat4 inv = glm::inverse(worldMatrixOf(world, parent));
     return glm::vec3(inv * glm::vec4(worldPos, 1.0f));
+}
+
+namespace {
+
+    // A matrix pulled apart into rotation and scale, by PhysicsWorld's rule: a zero
+    // scale must not become a NaN, and a mirror (seen only in the determinant) goes on X.
+    glm::quat splitRotation(const glm::mat4& m, glm::vec3& scale)
+    {
+        glm::mat3 r(m);
+        for (int i = 0; i < 3; ++i)
+        {
+            scale[i] = glm::length(r[i]);
+            r[i] /= std::max(scale[i], 1.0e-6f);
+        }
+        if (glm::determinant(glm::mat3(m)) < 0.0f) { scale.x = -scale.x; r[0] = -r[0]; }
+        return glm::normalize(glm::quat_cast(r));
+    }
+
+    // The rotation of the space `e`'s local pose is expressed in; identity for a
+    // top-level entity (worldMatrixOf(root) is the identity).
+    glm::quat parentRotationOf(HorizonWorld& world, entt::entity e)
+    {
+        const auto* h = world.registry().try_get<HierarchyComponent>(e);
+        if (!h || h->parent == entt::null) return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        glm::vec3 scale;
+        return splitRotation(worldMatrixOf(world, h->parent), scale);
+    }
+
+} // namespace
+
+glm::quat worldRotationOf(HorizonWorld& world, entt::entity e)
+{
+    entt::registry& reg = world.registry();
+    if (!reg.valid(e)) return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    const auto* t = reg.try_get<TransformComponent>(e);
+    return parentRotationOf(world, e) * glm::quat(glm::radians(t ? t->rotation : glm::vec3(0.0f)));
+}
+
+glm::vec3 localRotationForWorld(HorizonWorld& world, entt::entity e, const glm::quat& worldRot)
+{
+    if (!world.registry().valid(e)) return eulerDegrees(glm::mat3_cast(worldRot));
+    return eulerDegrees(glm::mat3_cast(glm::inverse(parentRotationOf(world, e)) * worldRot));
+}
+
+glm::vec3 eulerDegrees(const glm::mat3& m)
+{
+    // glm::extractEulerAngleZYX's arithmetic (a gtx header, not used in this tree):
+    // X comes out of the matrix with Z already taken off, so at yaw ±90, where X and Z
+    // turn about one axis, the two still add up to the rotation that went in.
+    const float z = std::atan2(m[0][1], m[0][0]);
+    const float y = std::atan2(-m[0][2], std::sqrt(m[1][2] * m[1][2] + m[2][2] * m[2][2]));
+    const float s = std::sin(z), c = std::cos(z);
+    const float x = std::atan2(s * m[2][0] - c * m[2][1], c * m[1][1] - s * m[1][0]);
+    glm::vec3 e = glm::degrees(glm::vec3(x, y, z));
+    // The same rotation, spelled with the turn in Y instead of in X and Z.
+    if (std::abs(e.z) > 90.0f)
+        e = glm::vec3(e.x - std::copysign(180.0f, e.x), std::copysign(180.0f, e.y) - e.y,
+                      e.z - std::copysign(180.0f, e.z));
+    return e;
+}
+
+void keepWorldPose(HorizonWorld& world, entt::entity e, const glm::mat4& childWorld)
+{
+    entt::registry& reg = world.registry();
+    auto* t = reg.valid(e) ? reg.try_get<TransformComponent>(e) : nullptr;
+    if (!t) return;
+    const auto* h = reg.try_get<HierarchyComponent>(e);
+    const glm::mat4 local =
+        glm::inverse(worldMatrixOf(world, h ? h->parent : entt::null)) * childWorld;
+    t->position = glm::vec3(local[3]);
+    t->rotation = eulerDegrees(glm::mat3_cast(splitRotation(local, t->scale)));
+    t->dirty    = true;
 }
 
 void setPropagateTestSwitches(const PropagateTestSwitches& switches)
