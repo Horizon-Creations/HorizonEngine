@@ -328,6 +328,12 @@ Chain generate(const StaticMeshAsset& lod0, const std::filesystem::path& content
     std::vector<StaticMeshAsset> meshes;
     Chain chain = build(lod0, settings, &meshes);
     if (!chain.error.empty()) return chain;
+    return store(lod0, std::move(chain), std::move(meshes), contentRoot);
+}
+
+Chain store(const StaticMeshAsset& lod0, Chain chain, std::vector<StaticMeshAsset> meshes,
+            const std::filesystem::path& contentRoot)
+{
     if (lod0.path.empty())
     {
         chain.error = "The mesh has no asset path to keep the levels in.";
@@ -349,6 +355,9 @@ Chain generate(const StaticMeshAsset& lod0, const std::filesystem::path& content
     const std::vector<std::string> sidecars = findLodSidecars(contentRoot, lod0.path);
     if (ids.empty())
         for (const std::string& rel : sidecars) ids.push_back(Importer::assetIdOf(contentRoot / rel));
+
+    // writeAsset carries the file's old levels over into a mesh that comes without any.
+    if (meshes.empty()) removeStaleLevels(contentRoot, lod0.path, 0);
 
     StaticMeshAsset base = lod0;
     base.lods.clear();

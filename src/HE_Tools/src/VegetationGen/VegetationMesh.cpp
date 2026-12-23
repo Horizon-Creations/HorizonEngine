@@ -1,11 +1,13 @@
 #include "VegetationMesh.h"
 
+#include <Math/LodDistance.h>
 #include <ParticleGraph/ParticleGraph.h> // kParticleBandLevels
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 
 namespace HE
@@ -174,6 +176,7 @@ struct Card
     glm::vec3 bulge;            // unit, where the foliage around it faces
     size_t    group;            // cards of one group move together
     double    random;           // [0, 1)
+    int       repeats = 0;      // leaf masks next to the first one, on a card as big as a crown
 };
 
 double fraction(double x) { return x - std::floor(x); }
@@ -284,13 +287,10 @@ void addVertex(StaticMeshAsset& mesh, const glm::vec3& p, const glm::vec3& n, fl
     mesh.uvs.insert(mesh.uvs.end(), { u, v });
 }
 
-void addCards(StaticMeshAsset& mesh, const std::vector<Card>& cards)
-{
-    const auto top = [](const Card& c) { return c.base.y + std::max(c.rise.y, 0.0f) + 0.5f * std::abs(c.side.y); };
-    float plantHeight = 0.0f;
-    for (size_t v = 1; v < mesh.vertices.size(); v += 3) plantHeight = std::max(plantHeight, mesh.vertices[v]);
-    for (const Card& c : cards) plantHeight = std::max(plantHeight, top(c));
+float topOf(const Card& c) { return c.base.y + std::max(c.rise.y, 0.0f) + 0.5f * std::abs(c.side.y); }
 
+void addCards(StaticMeshAsset& mesh, const std::vector<Card>& cards, float plantHeight)
+{
     mesh.vertices.reserve(mesh.vertices.size() + cards.size() * 12);
     mesh.normals.reserve(mesh.normals.size() + cards.size() * 12);
     mesh.uvs.reserve(mesh.uvs.size() + cards.size() * 8);
@@ -300,8 +300,8 @@ void addCards(StaticMeshAsset& mesh, const std::vector<Card>& cards)
     for (const Card& c : cards)
     {
         const int   random = 1 + static_cast<int>(c.random * kParticleBandLevels); // 0 is the wood
-        const int   phase  = static_cast<int>(fraction(c.group * 0.6180339887498949) * kVegetationPhaseLevels);
-        const int   height = std::clamp(static_cast<int>(top(c) / plantHeight * kParticleBandLevels), 0, levels - 1);
+        const int   phase  = static_cast<int>((c.repeats + fraction(c.group * 0.6180339887498949)) * kVegetationPhaseLevels);
+        const int   height = std::clamp(static_cast<int>(topOf(c) / plantHeight * kParticleBandLevels), 0, levels - 1);
         const float u = static_cast<float>(random), v = static_cast<float>(phase * levels + height);
 
         glm::vec3 side = c.side, face = glm::normalize(glm::cross(side, c.rise));
@@ -378,19 +378,221 @@ void addStem(StaticMeshAsset& mesh, const Stem& stem, const LevelDetail& detail)
     for (uint32_t j = 1; j + 1 < sides; ++j) triangle(end, end + j, end + j + 1);
 }
 
+// ── Detail levels ──
+
+// The last level is a cross of two cards, and a trunk of three triangles where there is one.
+constexpr LevelDetail kFarTrunk{ 1, 1, 3, true, 1 };
+
+// It takes over when the plant is this tall on the screen the LOD distances are derived for
+// (LodScreenMetrics: an error starts to show at tolerancePx pixels).
+constexpr float kFarPixels = 80.0f;
+
+// The wood `lod` levels down. The twigs go, the main branches stay: without leaves they are
+// the plant. No other `count`: that would move the branches that are left.
+std::vector<LevelDetail> coarserWood(std::vector<LevelDetail> levels, size_t lod)
+{
+    const size_t kept = levels.size() > lod ? levels.size() - lod : 0;
+    levels.resize(std::max(kept, std::min<size_t>(levels.size(), 2)));
+    for (LevelDetail& l : levels)
+        for (size_t i = 0; i < lod; ++i)
+        {
+            l.segments = std::max(l.minSegments, l.segments * 3 / 4);
+            l.sides    = std::max(3, l.sides * 3 / 4);
+        }
+    return levels;
+}
+
+// The most any stem is off when it is drawn as `levels` says, in metres.
+float woodError(const std::vector<Stem>& stems, const std::vector<LevelDetail>& levels)
+{
+    float error = 0.0f;
+    for (const Stem& s : stems)
+    {
+        if (s.level >= levels.size()) { error = std::max(error, 2.0f * s.radius); continue; } // not drawn
+        const LevelDetail& l = levels[s.level];
+        const float bow  = s.length * std::abs(s.bendAngle) / static_cast<float>(8 * l.segments * l.segments);
+        const float flat = s.radius * (1.0f - std::cos(glm::pi<float>() / static_cast<float>(l.sides)));
+        error = std::max(error, bow + flat);
+    }
+    return error;
+}
+
+// `count` of the cards, grown to cover for those left out, but not beyond `span`.
+std::vector<Card> mergeCards(const VegetationSpecies& s, const std::vector<Card>& cards, bool onGround,
+                             size_t count, float span)
+{
+    // A clump lies in rings around its first cross: whole crosses from all of it, not its middle.
+    const bool clump = onGround && s.kind != VegetationKind::Fern;
+    if (clump) count += count % 2;
+    count = std::min(count, cards.size());
+
+    const float  share   = static_cast<float>(cards.size()) / static_cast<float>(count);
+    const float  grow    = std::clamp(std::sqrt(share), 1.0f, std::max(1.0f, span / s.leafWidth));
+    const size_t crosses = (count + 1) / 2, allCrosses = (cards.size() + 1) / 2;
+
+    std::vector<Card> merged;
+    merged.reserve(count);
+    for (size_t k = 0; k < count; ++k)
+    {
+        Card card = cards[clump ? k / 2 * allCrosses / crosses * 2 + k % 2 : k];
+        card.side *= grow;
+        if (!onGround) // around its middle, so the crown keeps its size; on the ground the height stays
+        {
+            card.base -= 0.5f * (grow - 1.0f) * card.rise;
+            card.rise *= grow;
+        }
+        merged.push_back(card);
+    }
+    return merged;
+}
+
+// How far the foliage has moved: from the middle of each card to the nearest of the merged
+// ones, as the root mean square.
+// shortcut: compares every pair, 2 s for a chain of 20000 cards (the most a species may have,
+// a preset takes under 1 ms); a grid if plants like that are generated while someone waits.
+float cardError(const std::vector<Card>& cards, const std::vector<Card>& merged)
+{
+    if (cards.empty()) return 0.0f;
+    float sum = 0.0f;
+    for (const Card& c : cards)
+    {
+        const glm::vec3 p = c.base + 0.5f * c.rise;
+        float nearest = std::numeric_limits<float>::max();
+        for (const Card& m : merged)
+        {
+            const glm::vec3 d = p - m.base;
+            const float x = std::clamp(glm::dot(d, m.side) / glm::dot(m.side, m.side), -0.5f, 0.5f);
+            const float y = std::clamp(glm::dot(d, m.rise) / glm::dot(m.rise, m.rise), 0.0f, 1.0f);
+            const glm::vec3 off = d - x * m.side - y * m.rise;
+            nearest = std::min(nearest, glm::dot(off, off));
+        }
+        sum += nearest;
+    }
+    return std::sqrt(sum / static_cast<float>(cards.size()));
+}
+
+struct Box
+{
+    glm::vec3 lo{ std::numeric_limits<float>::max() }, hi{ std::numeric_limits<float>::lowest() };
+
+    void add(const glm::vec3& p) { lo = glm::min(lo, p); hi = glm::max(hi, p); }
+};
+
+Box boxOf(const std::vector<Card>& cards)
+{
+    Box box;
+    for (const Card& c : cards)
+        for (const float edge : { -0.5f, 0.5f })
+        {
+            box.add(c.base + edge * c.side);
+            box.add(c.base + edge * c.side + c.rise);
+        }
+    return box;
+}
+
+// The whole crown as two upright cards that cross in its middle. A density of a quarter leaves
+// one of them, three quarters both.
+std::vector<Card> crownCross(const Box& crown, float leafWidth)
+{
+    const glm::vec3 size = crown.hi - crown.lo, up(0.0f, 1.0f, 0.0f);
+    const glm::vec3 foot(0.5f * (crown.lo.x + crown.hi.x), crown.lo.y, 0.5f * (crown.lo.z + crown.hi.z));
+    // Leaves twice as large as at LOD 0, as on merged cards. Four masks at most: the UV that
+    // carries the number stays below 4096, where a float still resolves kUvMargin.
+    const int repeats = static_cast<int>(std::clamp(std::max(size.x, size.z) / (2.0f * leafWidth), 1.0f, 4.0f) + 0.5f) - 1;
+    return { { foot, up * size.y, { size.x, 0.0f, 0.0f }, up, 0, 0.25 - 0.5 / kParticleBandLevels, repeats },
+             { foot, up * size.y, { 0.0f, 0.0f, size.z }, up, 0, 0.75 - 0.5 / kParticleBandLevels, repeats } };
+}
+
+// The straight line from the foot of a stem to its tip, down to a point.
+Stem straightened(Stem s)
+{
+    const float half = 0.5f * s.bendAngle;
+    const glm::vec3 axis = s.tangent(0.5f);
+    s.bend = s.bend * std::cos(half) - s.axis * std::sin(half);
+    s.axis = axis;
+    if (std::abs(half) > 1e-3f) s.length *= std::sin(half) / half;
+    s.bendAngle = 0.0f;
+    s.taper     = 1.0f;
+    return s;
+}
+
+StaticMeshAsset assemble(const std::vector<Stem>& stems, const std::vector<LevelDetail>& levels,
+                         const std::vector<Card>& cards, float plantHeight)
+{
+    StaticMeshAsset mesh;
+    mesh.type = HE::AssetType::StaticMesh;
+    for (const Stem& stem : stems) addStem(mesh, stem, levels[stem.level]);
+    addCards(mesh, cards, plantHeight);
+    return mesh;
+}
+
 } // namespace
 
 StaticMeshAsset buildVegetationMesh(const VegetationSpecies& species)
 {
-    StaticMeshAsset mesh;
-    mesh.type = HE::AssetType::StaticMesh;
-    mesh.name = species.name;
-
     const std::vector<LevelDetail> levels = planDetail(species);
     const std::vector<Stem>        stems  = growStems(species, levels);
-    for (const Stem& stem : stems) addStem(mesh, stem, levels[stem.level]);
-    addCards(mesh, stems.empty() ? groundCards(species) : leafCards(species, stems, levels));
+    const std::vector<Card>        cards  = stems.empty() ? groundCards(species) : leafCards(species, stems, levels);
+
+    StaticMeshAsset mesh = assemble(stems, levels, {}, 1.0f);
+    float plantHeight = 0.0f;
+    for (size_t v = 1; v < mesh.vertices.size(); v += 3) plantHeight = std::max(plantHeight, mesh.vertices[v]);
+    for (const Card& c : cards) plantHeight = std::max(plantHeight, topOf(c));
+    addCards(mesh, cards, plantHeight);
+    mesh.name = species.name;
     return mesh;
+}
+
+AutoLod::Chain buildVegetationLods(const VegetationSpecies& species, const StaticMeshAsset& lod0,
+                                   std::vector<StaticMeshAsset>& meshes)
+{
+    const auto triangles = [](const StaticMeshAsset& m) { return static_cast<uint32_t>(m.indices.size() / 3); };
+
+    AutoLod::Chain chain;
+    chain.levels.push_back({ lod0.path, lod0.id, triangles(lod0), 0.0f });
+    if (species.lodCount < 2 || lod0.vertices.empty()) return chain;
+
+    const std::vector<LevelDetail> levels   = planDetail(species);
+    const std::vector<Stem>        stems    = growStems(species, levels);
+    const bool                     onGround = stems.empty();
+    const std::vector<Card>        cards    = onGround ? groundCards(species) : leafCards(species, stems, levels);
+
+    Box plant;
+    for (size_t v = 0; v < lod0.vertices.size(); v += 3)
+        plant.add({ lod0.vertices[v], lod0.vertices[v + 1], lod0.vertices[v + 2] });
+    const glm::vec3 size = plant.hi - plant.lo;
+    const float     span = std::max(size.x, size.z);
+
+    std::vector<Stem> farStems;
+    std::vector<Card> farCards;
+    if (!onGround) farStems.push_back(straightened(stems.front()));
+    if (!cards.empty())
+        farCards = onGround ? mergeCards(species, cards, true, species.kind == VegetationKind::Fern ? 3 : 2, span)
+                            : crownCross(boxOf(cards), species.leafWidth);
+    StaticMeshAsset farMesh = assemble(farStems, { kFarTrunk }, farCards, plant.hi.y);
+
+    // A copy of the level above is not a level: the rule of AutoLod::build.
+    const float mostKept = AutoLod::Settings{}.minStepRatio;
+    const auto  append   = [&](StaticMeshAsset&& mesh, float error)
+    {
+        const AutoLod::Level& above = chain.levels.back();
+        if (static_cast<float>(triangles(mesh)) > static_cast<float>(above.triangles) * mostKept) return;
+        chain.levels.push_back({ {}, {}, triangles(mesh), std::max(error, above.worldError) });
+        meshes.push_back(std::move(mesh));
+    };
+    for (size_t lod = 1; lod + 1 < static_cast<size_t>(species.lodCount); ++lod)
+    {
+        const std::vector<LevelDetail> coarse = coarserWood(levels, lod);
+        const std::vector<Card> merged = cards.empty() ? cards
+            : mergeCards(species, cards, onGround, (cards.size() + (size_t(1) << lod) - 1) >> lod, span);
+        StaticMeshAsset mesh = assemble(growStems(species, coarse), coarse, merged, plant.hi.y);
+        if (static_cast<float>(triangles(farMesh)) > static_cast<float>(triangles(mesh)) * mostKept) break;
+        append(std::move(mesh), std::max(woodError(stems, coarse), cardError(cards, merged)));
+    }
+    // Half as far again as the level above, or that one would hardly be seen.
+    append(std::move(farMesh), std::max(LodScreenMetrics{}.tolerancePx * std::max(span, size.y) / kFarPixels,
+                                        1.5f * chain.levels.back().worldError));
+    return chain;
 }
 
 } // namespace HE

@@ -1,6 +1,7 @@
 // Turns a VegetationSpecies into geometry in the engine's static mesh format.
 #pragma once
 
+#include "AutoLod.h"
 #include "VegetationSpecies.h"
 
 #include <ContentManager/Assets.h>
@@ -35,10 +36,35 @@ inline constexpr int kVegetationPhaseLevels = 16;
 //   cards  UV = 0..1 over the quad, v 0 at the root and 1 at the tip.
 //          Seed = the card's random value, 1/64 .. 1. Keeping the cards with Seed <= density
 //          keeps all at density 1 and none at 0.
-//          floor(Alpha) / kVegetationPhaseLevels = the branch phase, 0 .. 15/16: one value for
-//          the cards of a branch, of a cross, of a frond.
+//          floor(Alpha) / kVegetationPhaseLevels = the branch phase in its fraction, 0 .. 15/16:
+//          one value for the cards of a branch, of a cross, of a frond. Its whole part is 0 but
+//          for the crown cards of the last LOD, see buildVegetationLods.
 //          fract(Alpha) = the height of the card's highest point over the plant's, 0 .. 63/64.
 //          Times UV.v it is the height within a card that stands on the ground.
 StaticMeshAsset buildVegetationMesh(const VegetationSpecies& species);
+
+// The levels behind LOD 0, as AutoLod::build returns them: `lod0` is buildVegetationMesh of
+// the same species, `meshes` receives the levels and AutoLod::store writes them into the
+// mesh's file. Every level has fewer triangles than the one before, so a small plant gets
+// fewer than lodCount - 1.
+//
+// Same UVs, normals and material as LOD 0. Each level halves the cards; the cards that stay
+// keep their place and data and grow to cover for the others. The twigs are not drawn, the
+// main branches have fewer rings and sides.
+//
+// The last level has at most 8 triangles: two cards that cross in the crown and are as big as
+// it, on a trunk of three triangles; on the ground one cross, or three fronds of a fern.
+//
+// A crown card is no picture of the plant. The whole part n of its floor(Alpha) /
+// kVegetationPhaseLevels, 0 .. 3, asks the material to repeat the leaf mask n + 1 times each
+// way, UV * (n + 1), and to round the crown off in the unrepeated UV. A material that does not
+// shows one mask as big as the crown. With so few cards Seed <= density thins in big steps
+// (crown: 1/4 leaves one card, 3/4 both).
+//
+// worldError is geometric (thickness of a branch left out, distance foliage moved), for the
+// last level what makes it take over when the plant is about 80 pixels large, or 1.5 times as
+// far away as the level above.
+AutoLod::Chain buildVegetationLods(const VegetationSpecies& species, const StaticMeshAsset& lod0,
+                                   std::vector<StaticMeshAsset>& meshes);
 
 } // namespace HE

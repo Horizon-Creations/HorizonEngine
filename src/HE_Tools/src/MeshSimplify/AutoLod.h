@@ -104,10 +104,15 @@ bool buildLevel(const StaticMeshAsset& src, float ratio, const Settings& setting
 Chain build(const StaticMeshAsset& lod0, const Settings& settings,
             std::vector<StaticMeshAsset>* meshes = nullptr);
 
-// build() + rewrite `lod0`'s file (its `path` must be set) with the generated
-// levels inside it. A level keeps the UUID of the level it replaces (from the
-// file's level index, else from an old sidecar, which is then deleted); a new
-// one gets a new UUID. `levels[i].path` is the mesh's own path.
+// Writes `lod0`'s file (its `path` must be set) with `meshes` inside it as its
+// levels; `chain` describes them, as build() returns both. A level keeps the UUID of
+// the level it replaces (from the file's level index, else from an old sidecar, which
+// is then deleted); a new one gets a new UUID. No meshes = the file ends up without
+// levels. Returns the chain with every level's id, and `levels[i].path` the mesh's own path.
+Chain store(const StaticMeshAsset& lod0, Chain chain, std::vector<StaticMeshAsset> meshes,
+            const std::filesystem::path& contentRoot);
+
+// build() + store().
 Chain generate(const StaticMeshAsset& lod0, const std::filesystem::path& contentRoot,
                const Settings& settings);
 

@@ -2,6 +2,7 @@
 #include "VegetationMesh.h"
 
 #include <ContentManager/ContentManager.h>
+#include <HorizonScene/AutoLodApply.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
@@ -36,7 +37,7 @@ struct CardView
 {
     glm::vec3 corner[4];
     glm::vec2 uv[4];
-    float     random, phase, height;
+    float     random, phase, height, repeats;
 };
 
 // The cards behind `wood`, checked; `why` is "" or the first defect.
@@ -71,8 +72,11 @@ std::vector<CardView> cardsOf(const StaticMeshAsset& mesh, const StaticMeshAsset
             if (glm::length(card.uv[k] - expected) > 0.005f) return fail("UV does not span the quad");
         }
         card.random = data[0].x;
-        card.phase  = std::floor(data[0].y) / kVegetationPhaseLevels;
-        card.height = glm::fract(data[0].y);
+        const float phase = std::floor(data[0].y) / kVegetationPhaseLevels;
+        card.phase   = glm::fract(phase);
+        card.repeats = std::floor(phase);
+        card.height  = glm::fract(data[0].y);
+        if (!(card.repeats >= 0.0f && card.repeats <= 3.0f)) return fail("more than four leaf masks across");
         for (const float value : { card.random, card.phase, card.height })
             if (!(value >= 0.0f && value <= 1.0f)) return fail("vertex data outside 0..1");
         if (card.random == 0.0f) return fail("a card marked as wood");
@@ -378,6 +382,193 @@ TEST_CASE("VegetationMesh: grass is crossed quads on the ground, without a trunk
             for (int k = 0; k < 4; ++k) // the documented height within a card on the ground
                 CHECK(std::abs(card.height * card.uv[k].y - card.corner[k].y / plantHeight) < 0.02f);
     }
+}
+
+namespace {
+
+// The part of a plant that its Seed marks as wood; the cards follow it.
+StaticMeshAsset woodOf(const StaticMeshAsset& mesh)
+{
+    size_t vertices = 0;
+    while (vertices * 2 < mesh.uvs.size() && std::floor(mesh.uvs[vertices * 2]) == 0.0f) ++vertices;
+    StaticMeshAsset wood;
+    wood.vertices.assign(mesh.vertices.begin(), mesh.vertices.begin() + vertices * 3);
+    wood.normals.assign(mesh.normals.begin(), mesh.normals.begin() + vertices * 3);
+    wood.uvs.assign(mesh.uvs.begin(), mesh.uvs.begin() + vertices * 2);
+    for (const uint32_t i : mesh.indices)
+        if (i < vertices) wood.indices.push_back(i);
+    return wood;
+}
+
+// The chain of `species`, every promise of buildVegetationLods checked.
+AutoLod::Chain checkedLods(const VegetationSpecies& species, std::vector<StaticMeshAsset>* out = nullptr)
+{
+    const StaticMeshAsset lod0 = buildVegetationMesh(species);
+    std::vector<StaticMeshAsset> meshes;
+    const AutoLod::Chain chain = buildVegetationLods(species, lod0, meshes);
+
+    CHECK(chain.error == "");
+    REQUIRE(chain.levels.size() == meshes.size() + 1);
+    CHECK(chain.levels.size() <= static_cast<size_t>(species.lodCount));
+    CHECK(chain.levels[0].triangles == triangleCount(lod0));
+    for (size_t i = 0; i < meshes.size(); ++i)
+    {
+        CAPTURE(i);
+        const AutoLod::Level& level = chain.levels[i + 1];
+        CHECK(level.triangles == triangleCount(meshes[i]));
+        CHECK(level.triangles < chain.levels[i].triangles);
+        CHECK(level.worldError >= chain.levels[i].worldError);
+        CHECK(level.worldError > 0.0f);
+
+        const StaticMeshAsset wood = woodOf(meshes[i]);
+        if (!wood.vertices.empty()) CHECK(defect(wood) == "");
+        std::string why;
+        cardsOf(meshes[i], wood, why);
+        CHECK(why == "");
+    }
+    if (species.lodCount > 1) CHECK(chain.levels.back().triangles <= 8);
+    if (out) *out = std::move(meshes);
+    return chain;
+}
+
+} // namespace
+
+TEST_CASE("VegetationMesh: the triangles fall with every level, down to 8 at most")
+{
+    for (const VegetationSpecies& species : vegetationPresets())
+    {
+        CAPTURE(species.name);
+        const AutoLod::Chain chain = checkedLods(species);
+        CHECK(chain.levels.size() == static_cast<size_t>(species.lodCount)); // no level of a preset is lost
+        for (const AutoLod::Level& level : chain.levels) MESSAGE(species.name << ": " << level.triangles << " triangles, off by " << level.worldError << " m");
+    }
+}
+
+TEST_CASE("VegetationMesh: the levels are valid at the edge of a species' ranges")
+{
+    for (const VegetationSpecies& preset : vegetationPresets())
+        for (const int lods : { 1, 2, 8 })
+            for (const int cards : { 0, 1, 2, 3, 7, 400 })
+            {
+                CAPTURE(preset.name);
+                CAPTURE(lods);
+                CAPTURE(cards);
+                VegetationSpecies species = preset;
+                species.lodCount  = lods;
+                species.leafCards = cards;
+                checkedLods(species);
+            }
+
+    VegetationSpecies species = vegetationPresets().front();
+    species.lodCount = 8;
+    for (const float curve : { 180.0f, -180.0f }) // the last trunk is one piece all the same
+    {
+        CAPTURE(curve);
+        species.trunkCurve = curve;
+        checkedLods(species);
+    }
+    species.branches = { { 5, 0.5f, 0.0f, 90.0f, 3 }, { 3, 0.5f, 180.0f, -180.0f, 1 }, { 2, 0.5f, 45.0f, 0.0f, 1 } };
+    checkedLods(species);
+    species.branches.clear();
+    checkedLods(species);
+}
+
+TEST_CASE("VegetationMesh: a level keeps the plant's size and the data of the cards it keeps")
+{
+    const auto extent = [](const StaticMeshAsset& mesh)
+    {
+        glm::vec3 lo(1e9f), hi(-1e9f);
+        for (size_t v = 0; v < mesh.vertices.size(); v += 3)
+        {
+            lo = glm::min(lo, glm::make_vec3(&mesh.vertices[v]));
+            hi = glm::max(hi, glm::make_vec3(&mesh.vertices[v]));
+        }
+        return hi - lo;
+    };
+    std::vector<VegetationSpecies> plants = vegetationPresets();
+    plants.push_back(plants[2]); // a patch of grass: its levels must not shrink to its middle
+    plants.back().name      = "Patch";
+    plants.back().leafCards = 200;
+    plants.back().lodCount  = 5;
+    for (const VegetationSpecies& species : plants)
+    {
+        CAPTURE(species.name);
+        const StaticMeshAsset lod0 = buildVegetationMesh(species);
+        std::string why;
+        const std::vector<CardView> all = cardsOf(lod0, woodOf(lod0), why);
+        for (const CardView& card : all) CHECK(card.repeats == 0.0f);
+        std::vector<StaticMeshAsset> meshes;
+        checkedLods(species, &meshes);
+        for (size_t i = 0; i < meshes.size(); ++i)
+        {
+            CAPTURE(i);
+            const glm::vec3 a = extent(lod0), b = extent(meshes[i]);
+            CHECK(b.y == doctest::Approx(a.y).epsilon(0.25));
+            CHECK(std::max(b.x, b.z) > 0.6f * std::max(a.x, a.z));
+            CHECK(std::max(b.x, b.z) < 1.4f * std::max(a.x, a.z));
+
+            const bool crown = i + 1 == meshes.size() && species.trunkHeight > 0.0f;
+            for (const CardView& card : cardsOf(meshes[i], woodOf(meshes[i]), why))
+                if (crown) CHECK(card.repeats > 0.0f); // leaves near their size at LOD 0, not one mask over it all
+                else CHECK(std::any_of(all.begin(), all.end(), [&](const CardView& c)
+                                       { return c.random == card.random && c.phase == card.phase && card.repeats == 0.0f; }));
+        }
+    }
+}
+
+// The file that the Static Mesh tab, a mesh entity and a foliage layer read an Auto-LOD chain from.
+TEST_CASE("VegetationMesh: the levels are stored and found like an Auto-LOD chain")
+{
+    const fs::path root = fs::temp_directory_path() / "he_test_vegetation_lods";
+    std::error_code ec;
+    for (VegetationSpecies species : vegetationPresets())
+    {
+        CAPTURE(species.name);
+        fs::remove_all(root, ec);
+        fs::create_directories(root);
+
+        const auto store = [&]
+        {
+            StaticMeshAsset mesh = buildVegetationMesh(species);
+            mesh.path         = "Plant.hasset";
+            mesh.materialPath = "PlantMat.hasset";
+            std::vector<StaticMeshAsset> meshes;
+            const AutoLod::Chain chain = buildVegetationLods(species, mesh, meshes);
+            return AutoLod::store(mesh, chain, std::move(meshes), root);
+        };
+        const AutoLod::Chain chain = store();
+        REQUIRE(chain.error == "");
+
+        std::vector<HE::AutoLodApply::Level> levels;
+        for (const StaticMeshAsset::Lod& lod : AutoLod::levelsInFile(root, "Plant.hasset")) levels.push_back({ lod.id, lod.worldError });
+        REQUIRE(levels.size() == static_cast<size_t>(species.lodCount) - 1);
+
+        ContentManager content(root.string());
+        content.scanContentDirectory();
+        for (size_t i = 0; i < levels.size(); ++i)
+        {
+            CAPTURE(i);
+            REQUIRE(content.ensureResident(levels[i].mesh));
+            const StaticMeshAsset* level = content.getStaticMesh(levels[i].mesh);
+            REQUIRE(level);
+            CHECK(triangleCount(*level) == chain.levels[i + 1].triangles);
+            CHECK(level->materialPath == "PlantMat.hasset");
+            CHECK(content.lodBaseOf(levels[i].mesh) == content.idForPath("Plant.hasset"));
+        }
+
+        // A layer as it comes: no level starts behind its draw distance.
+        FoliageLayer layer;
+        CHECK(HE::AutoLodApply::fillFoliageLayer(layer, levels, {}) == levels.size());
+
+        const AutoLod::Chain again = store();
+        REQUIRE(again.levels.size() == chain.levels.size());
+        for (size_t i = 1; i < chain.levels.size(); ++i) CHECK(again.levels[i].id == chain.levels[i].id);
+
+        species.lodCount = 1; // the levels of the last run do not stay behind
+        CHECK(store().error == "");
+        CHECK(AutoLod::levelCount(root, "Plant.hasset") == 0);
+    }
+    fs::remove_all(root, ec);
 }
 
 // The way mesh_gen writes its meshes. The card data must come back to the bit.
