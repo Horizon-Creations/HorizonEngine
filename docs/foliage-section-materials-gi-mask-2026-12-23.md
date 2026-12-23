@@ -20,14 +20,17 @@ so a material that arrives late shows up under a standing camera.
 
 ## 2. A tree card stood in a box
 
-**Not a foliage fault and not a missing mask in the picture.** The card was cut out; its *sun shadow* was a box. Same view, same
-editor: GI off = no boxes, GI on = boxes. An entity with the same card gets them too. Two causes in the GI pre-pass (position and
-normal of what the camera sees, where the shadow rays start):
+**Not a foliage fault and not a missing mask in the picture.** The card was cut out; the box was in the ray-traced *sun shadow mask*.
+Same view, same editor: GI off = no boxes, GI on = boxes. An entity with the same card has them too. Two causes in the GI pre-pass
+(position and normal of what the camera sees, where the shadow rays start):
 
-1. It drew Masked surfaces solid. Every pixel of the card's rectangle got the shadow of the card, also where the picture shows the
-   ground behind it (open point in `gi-rendering-gaps-2026-12-22.md`).
-2. It wrote the triangle's normal. The shadow kernel answers "dark" for a surface that faces away from the sun, so every plane of a
-   crossed card that does was black, although its graph lights it with an upward normal.
+1. It drew Masked surfaces solid, so the mask held the card's answer for its whole rectangle, also where the picture shows the ground
+   or another tree behind it (an open point of `gi-rendering-gaps-2026-12-22.md`).
+2. It wrote the triangle's normal. The shadow kernel answers "dark" without a ray for a surface that faces away from the sun
+   (`dot(N, L) <= 0`), so every plane of a crossed card that does was dark, although its graph lights it with an upward normal.
+
+Foliage clusters are in no ray tracing scene: no ray hits them, their dark boxes came from 2 spread over the rectangle by 1. An entity's
+card is in it and shades itself as well; that stays (a tree has a dark side), tree-shaped now.
 
 D3D12 and Vulkan now draw Masked surfaces there with the material's own mask, and behind it the position and the normal **the
 material shades with** (`MaterialShaderLibrary::maskedGiFragment`: the G-buffer fragment up to its `heN`).
@@ -43,12 +46,15 @@ material shades with** (`MaterialShaderLibrary::maskedGiFragment`: the G-buffer 
   `VulkanRenderer.cpp` (`runGi`, `shadowMaterial`)
 - **Verified:** he_tests 7014 of 7014 (22 skipped); the three new foliage cases fail with the material lookup switched off. D3D12 on WARP
   (software) in a copy of the game that showed the faults, same view, old and new editor: trees and cards of a layer without a material
-  have their colours, the boxes are gone with a card material and with none
+  have their colours, the boxes are gone with a card material and with none. Three entities on a floor (card with its two sections, card
+  under one material, tree): rectangles before, tree shapes after, no speckle where a card's ray starts in its own plane
 - **Not verified:** Vulkan at run time (its shaders compile in the tests, no picture), D3D12 on a real GPU, frame times: the machine's GPU was
-  in use
+  in use. An exported game in the FORWARD path: a baked material has no instanced twin there, so a batch is drawn plant by plant and at
+  most 1024 graph draws fit a frame. That held for layers with a graph material before; a layer without one used the built-in instanced
+  draw and now has the same limit
 - **Decisions taken:** the normal of the material, not of the triangle, for Masked surfaces only (solid meshes keep theirs)
 - **Pending, not done:** D3D11, OpenGL and Metal still draw Masked surfaces solid in their GI pre-pass (the same fault there);
-  the SSAO position pre-pass draws them solid on every backend; an ENTITY whose mesh has one section and no `MaterialComponent`
+  the SSAO position pre-pass draws them solid (D3D12 for certain); an ENTITY whose mesh has one section and no `MaterialComponent`
   still draws without its material's graph
 - **Traps:** `HE_D3D_ADAPTER=1414` runs D3D12 on WARP (no GPU needed; GI then needs `HE_GI_FORCE_SW=1` and reflections off). A scene
   with a `terrain` component is converted to a tile landscape on opening and everything moves by half its size. Camera angles in
