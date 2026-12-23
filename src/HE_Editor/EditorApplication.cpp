@@ -11541,6 +11541,12 @@ void EditorApplication::setupMcpTools()
 		if (m_physicsWorld)
 			m_physicsWorld->setCollisionLayers(m_projectManager.currentProject().collisionLayers);
 	};
+	settings.applyAudioBuses = [this](const std::string& gone) {
+		if (!m_audioEngine.isInitialized()) return false;
+		if (!gone.empty()) m_audioEngine.removeBus(gone);
+		m_audioEngine.applyBusConfig(m_projectManager.currentProject().audioBuses);
+		return true;
+	};
 	settings.editorConfig = [this] { return &m_editorConfig; };
 	// The editor writes config.json in OnShutdown and nowhere else, so without
 	// this hook the honest answer would be "in effect now, on disk later". With

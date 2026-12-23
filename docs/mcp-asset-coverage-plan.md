@@ -323,6 +323,7 @@ und **anlegt** (A):
 | `McpToolsClip.cpp` | `clip_info`, `clip_notify_set/remove`, `clip_root_motion_set` | Dauer/Kanäle/Notifies | Notifies, Root-Motion | – (importiert) |
 | `McpToolsBuild.cpp` | `project_package`, `project_build`, `project_build_status` | Status | Build/Export starten | – |
 | `McpToolsSettings.cpp` | `settings_get`, `settings_set` | .heproj + Prefs | ✓ | – |
+| `McpToolsSettings.cpp` (seit 23.12.2026, nicht in den 84) | `audio_bus_list`, `audio_bus_set`, `audio_bus_remove` | Master, Busse, EQ (.heproj) | ✓, auch umbenennen/entfernen | Bus |
 | `McpToolsApi.cpp` | `api_list` + `api_*` | Registry | reine Funktionen aufrufen | – |
 
 ### 3.2 Die Lücken-Tabelle: alle 26 Asset-Typen

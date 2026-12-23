@@ -4201,7 +4201,7 @@ namespace
 	{ "Audio Mixer/Name", "",
 	  "The name of the bus to add. It is what a source's Bus field and a "
 	  "script's Set Bus Volume refer to, so keep it short and spell it the same "
-	  "way everywhere.",
+	  "way everywhere. Master is taken: that is the fader in front of all buses.",
 	  "", "systems#audio" },
 	{ "Audio Mixer/EQ", "Bus EQ",
 	  "Opens this bus's EQ under the strips; press again to close it. Lit while "

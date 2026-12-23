@@ -1216,6 +1216,11 @@ void registerBuildTools(McpToolRegistry& registry, McpBuildHooks hooks);
 // .heproj manifest — what the project IS and what it allows) and `editor` (this
 // editor's own preferences).
 //
+// Three more for the project's mixer, which is a list and not a key: `audio_bus_list`,
+// `audio_bus_set` and `audio_bus_remove` (the Audio Mixer window's faders, EQ, Add and
+// Remove). Same rules as below: no play-mode gate, saved with the project, applied to
+// what is running through a callback.
+//
 // ── Why both scopes are one pair of tools ────────────────────────────────────
 // Because that is how the editor presents them: there is no project settings
 // surface, so the project pages live in Preferences next to the editor ones
@@ -1244,8 +1249,8 @@ void registerBuildTools(McpToolRegistry& registry, McpBuildHooks hooks);
 //   • There is no play-mode gate, deliberately. A human can open Preferences
 //     while a preview runs, and a gate MCP has but the UI does not would be a
 //     behaviour change dressed as plumbing. Where a value only reaches a RUNNING
-//     simulation through a callback (the collision matrix), the callback is
-//     called — see applyCollisionLayers.
+//     simulation through a callback (the collision matrix, the audio buses), the
+//     callback is called — see applyCollisionLayers and applyAudioBuses.
 //
 // ── Persistence is reported, never assumed ───────────────────────────────────
 // A project write is followed by ProjectManager::saveProject; the result says
@@ -1265,6 +1270,11 @@ struct McpSettingsHooks
 	// as the Collision Layers page does after its own save. A no-op outside play
 	// mode, which is correct: the next play start reads the matrix afresh.
 	std::function<void()> applyCollisionLayers;
+	// The same for the project's audio buses, in and out of play: the editor has one
+	// mixer. `gone` is the bus that was removed or renamed away ("" = none); its voices
+	// are stopped and it is torn down first, because applyBusConfig leaves a bus it does
+	// not know alone. False = no audio device, so nothing is playing either.
+	std::function<bool(const std::string& gone)> applyAudioBuses;
 
 	// ── editor scope ────────────────────────────────────────────────────────
 	// The live config. Null = no editor (a test that only exercises the project

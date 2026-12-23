@@ -3,6 +3,7 @@
 #include "McpToolHooks.h"
 
 #include "ProjectManager.h"            // ProjectData, ExportProfile, HE::tools::toString
+#include <Audio/AudioBusConfig.h>
 #include <Physics/CollisionLayers.h>
 #include <Renderer/UIFont.h>           // UIFontScriptGreek / UIFontScriptCyrillic
 
@@ -813,12 +814,284 @@ void addSet(McpToolRegistry& registry, const McpSettingsHooks& h)
 	registry.add(std::move(t));
 }
 
+// ─── audio_bus_list / audio_bus_set / audio_bus_remove ───────────────────────
+// The project's mixer. A list, so it gets its own tools instead of key shapes: a
+// bus is created, renamed and removed, which no settings_set key can say.
+constexpr const char* kMaster       = HE::AudioBusConfig::kMasterName;
+constexpr double      kMaxBusVolume = 2.0;   // the end of the mixer's fader and of Audio.Mixer.setVolume
+
+json busToJson(const HE::AudioBusDef& b)
+{
+	json eq;
+	b.eq.toJson(eq);
+	return json{ { "name", b.name }, { "volume", b.volume }, { "eq", std::move(eq) } };
+}
+
+ToolResult failUnknownBus(const HE::AudioBusConfig& cfg, const std::string& name)
+{
+	std::string have;
+	for (const HE::AudioBusDef& b : cfg.buses) have += (have.empty() ? "" : ", ") + b.name;
+	return ToolResult::fail("not_found",
+		"the project has no audio bus named '" + name + "' — it has: "
+		+ (have.empty() ? std::string("none") : have));
+}
+
+json eqSchema()
+{
+	using Band = HE::AudioEqBand;
+	const auto range = [](float lo, float hi, const char* what) {
+		return json{ { "type", "number" }, { "minimum", lo }, { "maximum", hi }, { "description", what } };
+	};
+	return json{
+		{ "type", "object" },
+		{ "description", "The bus's whole EQ, in the form the .heproj has. It replaces the one that is "
+		                 "there; an empty `bands` takes the EQ off." },
+		{ "properties", json{
+			{ "enabled", json{ { "type", "boolean" }, { "description", "false = bypassed. Default true." } } },
+			{ "bands", json{
+				{ "type", "array" },
+				{ "maxItems", HE::AudioEq::kMaxBands },
+				{ "items", json{
+					{ "type", "object" },
+					{ "properties", json{
+						{ "type", json{ { "type", "string" },
+							{ "enum", json::array({ "peak", "lowShelf", "highShelf", "lowPass", "highPass" }) } } },
+						{ "freq",    range(Band::kMinFreqHz, Band::kMaxFreqHz, "Hz") },
+						{ "gainDb",  range(Band::kMinGainDb, Band::kMaxGainDb, "dB; the passes ignore it") },
+						{ "q",       range(Band::kMinQ, Band::kMaxQ, "width of a peak, resonance of a pass") },
+						{ "enabled", json{ { "type", "boolean" } } },
+					} },
+					{ "additionalProperties", false },
+				} },
+			} },
+		} },
+		{ "required", json::array({ "bands" }) },
+		{ "additionalProperties", false },
+	};
+}
+
+// AudioEq::fromJson repairs what it reads: an unknown type becomes a peak, a number is
+// clamped, a ninth band is dropped. Right for a file, wrong for a caller who then believes
+// it was taken as sent. So: read it, write it back, refuse the first value that changed.
+bool readEq(const json& in, HE::AudioEq& out, std::string& err)
+{
+	const auto bands = in.is_object() ? in.find("bands") : in.end();
+	if (!in.is_object() || bands == in.end() || !bands->is_array())
+	{
+		err = "`eq` has to be an object with an array `bands` — it replaces the whole EQ, "
+		      "{\"bands\": []} takes it off";
+		return false;
+	}
+	if (bands->size() > HE::AudioEq::kMaxBands)
+	{
+		err = "eq.bands has " + std::to_string(bands->size()) + " bands, a bus takes at most "
+		    + std::to_string(HE::AudioEq::kMaxBands);
+		return false;
+	}
+	out.fromJson(in);
+	json kept;
+	out.toJson(kept);
+
+	const auto same = [&err](const json& sent, const json& read, const std::string& where) {
+		for (const auto& [key, v] : sent.items())
+		{
+			if (key == "bands") continue;   // compared one by one below
+			const auto r = read.find(key);
+			if (r == read.end())
+			{
+				err = where + "." + key + " is not a field of an EQ";
+				return false;
+			}
+			// As floats: that is what the config keeps, and 0.1 is not 0.1f.
+			if (v.is_number() && r->is_number() ? v.get<float>() == r->get<float>() : v == *r) continue;
+			err = where + "." + key + ": " + v.dump() + " is not allowed, "
+			    + (key == "type" ? std::string("a band is a peak, lowShelf, highShelf, lowPass or highPass")
+			                     : "it would be read as " + r->dump());
+			return false;
+		}
+		return true;
+	};
+	if (!same(in, kept, "eq")) return false;
+	for (std::size_t i = 0; i < bands->size(); ++i)
+	{
+		const std::string where = "eq.bands[" + std::to_string(i) + "]";
+		if (!(*bands)[i].is_object()) { err = where + " has to be an object"; return false; }
+		if (!same((*bands)[i], kept["bands"][i], where)) return false;
+	}
+	return true;
+}
+
+// The mixer first, then the file: if the manifest cannot be written, what is heard and
+// what the editor holds still agree.
+ToolResult finishBusWrite(const McpSettingsHooks& hooks, const std::string& gone, json result)
+{
+	result["appliedToRunningEngine"] = hooks.applyAudioBuses && hooks.applyAudioBuses(gone);
+	if (hooks.saveProject && !hooks.saveProject())
+		return ToolResult::fail("write_failed",
+			"the audio buses were changed in memory but the .heproj manifest could not "
+			"be written — the change will be lost when the project closes");
+	result["persisted"] = hooks.saveProject != nullptr;
+	if (!gone.empty())
+		result["note"] = "sources and clips that name '" + gone + "' play on the master now; "
+		                 "sounds that were playing on it were stopped";
+	return ToolResult::ok(std::move(result));
+}
+
+void addAudioBusList(McpToolRegistry& registry, const McpSettingsHooks& h)
+{
+	McpTool t;
+	t.name = "audio_bus_list";
+	t.description =
+		"Read the project's audio mixer: the master volume and every bus with its volume and "
+		"EQ, in the mixer's order. A sound plays on the bus its audio source names, else on the "
+		"one its clip names; a name that is not here is skipped, and without one it plays on "
+		"the master.";
+	t.mutates = false;
+	t.inputSchema = objectSchema(json::object(), {});
+
+	McpSettingsHooks hooks = h;
+	t.handler = [hooks](const json&) -> ToolResult
+	{
+		const ProjectData* proj = hooks.project ? hooks.project() : nullptr;
+		if (!proj) return failNoProject();
+		const HE::AudioBusConfig& cfg = proj->audioBuses;
+		json buses = json::array();
+		for (const HE::AudioBusDef& b : cfg.buses) buses.push_back(busToJson(b));
+		json out{ { "master", cfg.masterVolume }, { "buses", std::move(buses) } };
+		if (cfg.find(kMaster))
+			out["note"] = "this project has a bus called 'Master' from before that name was reserved; "
+			              "scripts reach only the master fader by it. audio_bus_set with name "
+			              "'Master' and `rename` gives the bus another name";
+		return ToolResult::ok(std::move(out));
+	};
+	registry.add(std::move(t));
+}
+
+void addAudioBusSet(McpToolRegistry& registry, const McpSettingsHooks& h)
+{
+	McpTool t;
+	t.name = "audio_bus_set";
+	t.description =
+		"Create an audio bus of the project, or change one: volume, name, EQ. What is not "
+		"given stays as it is; a new bus starts at volume 1 without an EQ. The name 'Master' "
+		"is the master fader in front of every bus and takes a volume only. Saved to the "
+		".heproj and heard at once, also during Play. RENAMING DOES NOT FOLLOW REFERENCES: "
+		"audio sources, clips and scripts that name the old bus are not changed and fall back "
+		"to the master, and sounds playing on the bus at that moment stop.";
+	t.mutates = true;
+	t.inputSchema = objectSchema(json{
+		{ "name",   stringProp("The bus. One that does not exist is created. Names are case-sensitive.") },
+		{ "volume", json{ { "type", "number" }, { "minimum", 0 }, { "maximum", kMaxBusVolume },
+			{ "description", "Linear gain: 0 = silent, 1 = unchanged, 2 = +6 dB." } } },
+		{ "rename", stringProp("The bus's new name. Not 'Master' and not one that exists.") },
+		{ "eq",     eqSchema() },
+	}, { "name" });
+
+	McpSettingsHooks hooks = h;
+	t.handler = [hooks](const json& args) -> ToolResult
+	{
+		const auto invalid = [](std::string why) {
+			return ToolResult::fail("invalid_argument", std::move(why));
+		};
+		const std::string name = strArg(args, "name");
+		if (name.empty()) return invalid("`name` is required");
+		ProjectData* proj = hooks.project ? hooks.project() : nullptr;
+		if (!proj) return failNoProject();
+		HE::AudioBusConfig& cfg = proj->audioBuses;
+
+		// Everything is checked before anything is written: a refusal changes nothing.
+		const bool hasVolume = hasArg(args, "volume");
+		const bool hasRename = hasArg(args, "rename");
+		const bool hasEq     = hasArg(args, "eq");
+		const double volume  = numArg(args, "volume", 1.0);
+		if (hasVolume && (!args["volume"].is_number() || !(volume >= 0.0 && volume <= kMaxBusVolume)))
+			return invalid("`volume` has to be a number from 0 to 2, it was " + args["volume"].dump());
+		HE::AudioEq eq;
+		if (std::string err; hasEq && !readEq(args["eq"], eq, err)) return invalid(err);
+
+		HE::AudioBusDef* bus = cfg.find(name);
+		// The fader cannot be renamed, so `rename` on it can only mean a bus of that name from
+		// an older file (audio_bus_list says when there is one).
+		if (name == kMaster && !(hasRename && bus))
+		{
+			if (hasRename || hasEq)
+				return invalid("'Master' is the master fader, not a bus: it has a volume and no "
+				               "EQ, and cannot be renamed");
+			if (!hasVolume) return invalid("`volume` is required for 'Master', it has nothing else");
+			const float v = static_cast<float>(volume);
+			const bool changed = cfg.masterVolume != v;
+			cfg.masterVolume = v;
+			return finishBusWrite(hooks, {}, json{ { "master", v }, { "created", false }, { "changed", changed } });
+		}
+
+		const std::string newName = hasRename ? strArg(args, "rename") : name;
+		if (hasRename)
+		{
+			if (!bus) return failUnknownBus(cfg, name);
+			if (newName.empty()) return invalid("`rename` has to be a non-empty string");
+			if (newName == kMaster)
+				return invalid("a bus cannot be named 'Master', that is the master fader");
+			if (newName != name && cfg.find(newName))
+				return ToolResult::fail("already_exists",
+					"the project already has an audio bus named '" + newName + "'");
+		}
+
+		const bool created = !bus;
+		if (created)
+		{
+			cfg.add(name);
+			bus = cfg.find(name);
+		}
+		const json before = busToJson(*bus);
+		if (hasVolume) bus->volume = static_cast<float>(volume);
+		if (hasEq)     bus->eq = eq;
+		bus->name = newName;
+		json now = busToJson(*bus);
+		const bool changed = created || now != before;
+		return finishBusWrite(hooks, newName == name ? std::string() : name,
+			json{ { "bus", std::move(now) }, { "created", created }, { "changed", changed } });
+	};
+	registry.add(std::move(t));
+}
+
+void addAudioBusRemove(McpToolRegistry& registry, const McpSettingsHooks& h)
+{
+	McpTool t;
+	t.name = "audio_bus_remove";
+	t.description =
+		"Remove an audio bus from the project. Sounds playing on it are stopped; audio sources, "
+		"clips and scripts that name it are not changed and fall back to the master. Saved to "
+		"the .heproj, also during Play. 'Master' cannot be removed.";
+	t.mutates = true;
+	t.inputSchema = objectSchema(json{
+		{ "name", stringProp("The bus, as audio_bus_list spells it.") },
+	}, { "name" });
+
+	McpSettingsHooks hooks = h;
+	t.handler = [hooks](const json& args) -> ToolResult
+	{
+		const std::string name = strArg(args, "name");
+		if (name.empty()) return ToolResult::fail("invalid_argument", "`name` is required");
+		ProjectData* proj = hooks.project ? hooks.project() : nullptr;
+		if (!proj) return failNoProject();
+		if (name == kMaster)
+			return ToolResult::fail("invalid_argument",
+				"'Master' is the master fader and cannot be removed");
+		if (!proj->audioBuses.remove(name)) return failUnknownBus(proj->audioBuses, name);
+		return finishBusWrite(hooks, name, json{ { "removed", name } });
+	};
+	registry.add(std::move(t));
+}
+
 } // namespace
 
 void registerSettingsTools(McpToolRegistry& registry, McpSettingsHooks hooks)
 {
 	addGet(registry, hooks);
 	addSet(registry, hooks);
+	addAudioBusList(registry, hooks);
+	addAudioBusSet(registry, hooks);
+	addAudioBusRemove(registry, hooks);
 }
 
 } // namespace HE::Ed

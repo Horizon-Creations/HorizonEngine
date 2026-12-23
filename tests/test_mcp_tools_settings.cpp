@@ -6,6 +6,7 @@
 #include "ProjectManager.h"
 #include "TestFsUtil.h"
 
+#include <HorizonScene/AudioEngine.h>
 #include <Physics/CollisionLayers.h>
 #include <Renderer/UIFont.h>
 
@@ -76,6 +77,7 @@ struct Fixture
 	int         persistCount  = 0;
 	std::vector<std::string> applied;   // the `apply` names that were honoured
 	bool        vsync = true;
+	AudioEngine audio;                  // init(true) in the tests that listen to it
 
 	explicit Fixture(const std::string& name, bool withProject = true)
 	{
@@ -97,6 +99,13 @@ struct Fixture
 			return pm.saveProject(pm.currentProject().path);
 		};
 		h.applyCollisionLayers = [this] { ++layersApplied; };
+		// EditorApplication's body, over a mixer without a device.
+		h.applyAudioBuses = [this](const std::string& gone) {
+			if (!audio.isInitialized()) return false;
+			if (!gone.empty()) audio.removeBus(gone);
+			audio.applyBusConfig(pm.currentProject().audioBuses);
+			return true;
+		};
 		h.editorConfig         = [this] { return &cfg; };
 		h.persistEditorConfig  = [this] { ++persistCount; return true; };
 		h.readExternalSetting  = [this](const std::string& key, json& out) {
@@ -176,10 +185,11 @@ json otherValue(const HE::Ed::SettingDesc& d, const EditorConfig& cfg)
 
 } // namespace
 
-TEST_CASE("settings tools: both register with legal names and schemas")
+TEST_CASE("settings tools: all of them register with legal names and schemas")
 {
 	Fixture f("reg");
-	for (const char* n : { "settings_get", "settings_set" })
+	for (const char* n : { "settings_get", "settings_set",
+	                       "audio_bus_list", "audio_bus_set", "audio_bus_remove" })
 	{
 		const McpTool* t = f.registry.find(n);
 		REQUIRE_MESSAGE(t != nullptr, "missing tool: " << n);
@@ -188,6 +198,9 @@ TEST_CASE("settings tools: both register with legal names and schemas")
 	}
 	CHECK_FALSE(f.registry.find("settings_get")->mutates);
 	CHECK(f.registry.find("settings_set")->mutates);
+	CHECK_FALSE(f.registry.find("audio_bus_list")->mutates);
+	CHECK(f.registry.find("audio_bus_set")->mutates);
+	CHECK(f.registry.find("audio_bus_remove")->mutates);
 }
 
 TEST_CASE("the editor catalogue is internally consistent")
@@ -540,6 +553,195 @@ TEST_CASE("settings_set: the collision matrix stays symmetric and reaches the si
 	CHECK(codeOf(f.set("project.collisionLayers.collides.1", json(false)))  == "invalid_argument");
 	CHECK(codeOf(f.set("project.collisionLayers.collides.1.99", json(false))) == "invalid_argument");
 	CHECK(codeOf(f.set("project.collisionLayers.name.1", json(7)))          == "invalid_argument");
+}
+
+// ─── The mixer ───────────────────────────────────────────────────────────────
+
+TEST_CASE("audio_bus_*: create, change, rename and remove reach the manifest and the running mixer")
+{
+	Fixture f("buses");
+	REQUIRE(f.audio.init(true));
+	const std::vector<std::uint8_t> second(48000 * 2, 0);   // looped: still playing when counted
+	const auto playOn = [&](const char* bus) {
+		REQUIRE(f.audio.play(second, 48000, 1, 1.0f, 1.0f, true, bus) != 0);
+	};
+
+	ToolResult r = f.call("audio_bus_set", json{ { "name", "Music" }, { "volume", 0.5 } });
+	REQUIRE_MESSAGE(codeOf(r) == "<ok>", r.errorMessage);
+	CHECK(r.content["created"] == true);
+	CHECK(r.content["changed"] == true);
+	CHECK(r.content["persisted"] == true);
+	CHECK(r.content["appliedToRunningEngine"] == true);
+	REQUIRE(codeOf(f.call("audio_bus_set", json{ { "name", "SFX" } })) == "<ok>");
+	{
+		const HE::AudioBusConfig c = f.reload().audioBuses;
+		REQUIRE(c.buses.size() == 2);
+		CHECK(c.buses[0].volume == doctest::Approx(0.5f));
+		CHECK(c.buses[1].name == "SFX");
+		CHECK(c.buses[1].volume == doctest::Approx(1.0f));
+	}
+	CHECK(f.audio.getBusVolume("Music") == doctest::Approx(0.5f));
+
+	// A change is a change of that bus only, and stops nothing.
+	playOn("Music");
+	playOn("SFX");
+	r = f.call("audio_bus_set", json{ { "name", "Music" },
+		{ "eq", { { "bands", json::array({ { { "type", "lowPass" }, { "freq", 800 }, { "q", 0.1 } } }) } } } });
+	REQUIRE_MESSAGE(codeOf(r) == "<ok>", r.errorMessage);
+	CHECK(r.content["created"] == false);
+	CHECK(r.content["bus"]["volume"] == 0.5);
+	CHECK(f.audio.hasBusEq("Music"));
+	CHECK(f.audio.busVoiceCount("Music") == 1);
+	{
+		const HE::AudioBusConfig c = f.reload().audioBuses;
+		REQUIRE(c.buses.size() == 2);
+		CHECK(c.buses[0].volume == doctest::Approx(0.5f));
+		REQUIRE(c.buses[0].eq.bands.size() == 1);
+		CHECK(c.buses[0].eq.bands[0].type == HE::AudioEqBandType::LowPass);
+		CHECK(c.buses[0].eq.bands[0].freqHz == doctest::Approx(800.0f));
+	}
+
+	// What the list answers can be sent back as it is, and then nothing changes.
+	r = f.call("audio_bus_list");
+	REQUIRE(codeOf(r) == "<ok>");
+	CHECK(r.content["master"] == 1.0);
+	CHECK_FALSE(r.content.contains("note"));
+	REQUIRE(r.content["buses"].size() == 2);
+	for (const json& bus : r.content["buses"])
+	{
+		const ToolResult again = f.call("audio_bus_set", bus);
+		REQUIRE_MESSAGE(codeOf(again) == "<ok>", again.errorMessage);
+		CHECK(again.content["changed"] == false);
+	}
+
+	// Renamed in place: one bus, same volume and EQ, same position, the old one gone.
+	r = f.call("audio_bus_set", json{ { "name", "Music" }, { "rename", "Score" } });
+	REQUIRE_MESSAGE(codeOf(r) == "<ok>", r.errorMessage);
+	CHECK(r.content["bus"]["name"] == "Score");
+	CHECK(r.content["created"] == false);
+	CHECK(r.content["note"].get<std::string>().find("'Music'") != std::string::npos);
+	{
+		const HE::AudioBusConfig c = f.reload().audioBuses;
+		REQUIRE(c.buses.size() == 2);
+		CHECK(c.buses[0].name == "Score");
+		CHECK(c.buses[0].volume == doctest::Approx(0.5f));
+		CHECK(c.buses[0].eq.bands.size() == 1);
+	}
+	CHECK(f.audio.busNames() == std::vector<std::string>{ "SFX", "Score" });
+	CHECK(f.audio.busVoiceCount("Music") == 0);
+	CHECK(f.audio.hasBusEq("Score"));
+	CHECK(f.audio.busVoiceCount("SFX") == 1);   // the other bus plays on
+
+	// Removed, voices and all; with the last one the key leaves the file.
+	REQUIRE(codeOf(f.call("audio_bus_remove", json{ { "name", "SFX" } })) == "<ok>");
+	CHECK(f.audio.busVoiceCount("SFX") == 0);
+	r = f.call("audio_bus_remove", json{ { "name", "Score" } });
+	REQUIRE(codeOf(r) == "<ok>");
+	CHECK(r.content["removed"] == "Score");
+	CHECK(f.audio.busNames().empty());
+	CHECK(f.reload().audioBuses.isDefault());
+}
+
+TEST_CASE("audio_bus_*: Master is the fader — a volume, and nothing else")
+{
+	Fixture f("master");
+	const ToolResult w = f.call("audio_bus_set", json{ { "name", "Master" }, { "volume", 0.25 } });
+	REQUIRE_MESSAGE(codeOf(w) == "<ok>", w.errorMessage);
+	CHECK(w.content["master"] == 0.25);
+	CHECK(w.content["appliedToRunningEngine"] == false);   // this fixture opened no device
+	CHECK(f.reload().audioBuses.masterVolume == doctest::Approx(0.25f));
+	CHECK(f.reload().audioBuses.buses.empty());
+	CHECK(f.call("audio_bus_list").content["master"] == 0.25);
+
+	const int saves = f.saveCount;
+	for (const json& args : { json{ { "name", "Master" } },
+	                          json{ { "name", "Master" }, { "volume", 1 }, { "rename", "Main" } },
+	                          json{ { "name", "Master" }, { "volume", 1 }, { "eq", { { "bands", json::array() } } } } })
+	{
+		CAPTURE(args.dump());
+		CHECK(codeOf(f.call("audio_bus_set", args)) == "invalid_argument");
+	}
+	CHECK(codeOf(f.call("audio_bus_remove", json{ { "name", "Master" } })) == "invalid_argument");
+	CHECK(f.saveCount == saves);
+	CHECK(f.pm.currentProject().audioBuses.masterVolume == doctest::Approx(0.25f));
+}
+
+TEST_CASE("audio_bus_set: a bus called Master from an older file is shown and can be renamed")
+{
+	Fixture f("oldmaster");
+	f.pm.currentProject().audioBuses.fromJson(
+		json::parse(R"({"master":1.0,"buses":[{"name":"Master","volume":0.25}]})"));
+	const ToolResult l = f.call("audio_bus_list");
+	REQUIRE(l.content["buses"].size() == 1);
+	CHECK(l.content["note"].get<std::string>().find("rename") != std::string::npos);
+
+	// Without `rename` the name still means the fader.
+	REQUIRE(codeOf(f.call("audio_bus_set", json{ { "name", "Master" }, { "volume", 0.5 } })) == "<ok>");
+	REQUIRE(codeOf(f.call("audio_bus_set", json{ { "name", "Master" }, { "rename", "Main" } })) == "<ok>");
+	const HE::AudioBusConfig c = f.reload().audioBuses;
+	CHECK(c.masterVolume == doctest::Approx(0.5f));
+	REQUIRE(c.buses.size() == 1);
+	CHECK(c.buses[0].name == "Main");
+	CHECK(c.buses[0].volume == doctest::Approx(0.25f));
+}
+
+TEST_CASE("audio_bus_*: a refusal names the reason and changes nothing")
+{
+	Fixture f("busargs");
+	REQUIRE(codeOf(f.call("audio_bus_set", json{ { "name", "Music" }, { "volume", 0.5 } })) == "<ok>");
+	REQUIRE(codeOf(f.call("audio_bus_set", json{ { "name", "SFX" } })) == "<ok>");
+	const json before = f.call("audio_bus_list").content;
+	const int  saves  = f.saveCount;
+
+	const auto band = [](json b) { return json{ { "bands", json::array({ std::move(b) }) } }; };
+	json nine = json::array();
+	for (int i = 0; i < 9; ++i) nine.push_back(json{ { "type", "peak" } });
+
+	struct Case { json args; const char* code; const char* says; };
+	const Case cases[] = {
+		{ json::object(),                                                    "invalid_argument", "name" },
+		{ { { "name", 7 } },                                                 "invalid_argument", "name" },
+		{ { { "name", "Music" }, { "volume", 2.5 } },                        "invalid_argument", "2.5" },
+		{ { { "name", "Music" }, { "volume", -0.1 } },                       "invalid_argument", "0 to 2" },
+		{ { { "name", "Music" }, { "volume", "loud" } },                     "invalid_argument", "loud" },
+		{ { { "name", "Music" }, { "rename", "SFX" } },                      "already_exists",   "SFX" },
+		{ { { "name", "Music" }, { "rename", "Master" } },                   "invalid_argument", "fader" },
+		{ { { "name", "Music" }, { "rename", "" } },                         "invalid_argument", "rename" },
+		{ { { "name", "Nope" },  { "rename", "Voice" } },                    "not_found",        "Music, SFX" },
+		{ { { "name", "Music" }, { "eq", "flat" } },                         "invalid_argument", "bands" },
+		// `enabled` alone would throw the bus's bands away.
+		{ { { "name", "Music" }, { "eq", { { "enabled", false } } } },       "invalid_argument", "bands" },
+		{ { { "name", "Music" }, { "eq", { { "bands", nine } } } },          "invalid_argument", "8" },
+		{ { { "name", "Music" }, { "eq", band("peak") } },                   "invalid_argument", "eq.bands[0]" },
+		{ { { "name", "Music" }, { "eq", band({ { "type", "notch" } }) } },  "invalid_argument", "lowShelf" },
+		{ { { "name", "Music" }, { "eq", band({ { "freq", 5 } }) } },        "invalid_argument", "eq.bands[0].freq" },
+		{ { { "name", "Music" }, { "eq", band({ { "gainDb", "x" } }) } },    "invalid_argument", "gainDb" },
+		{ { { "name", "Music" }, { "eq", band({ { "gain", 3 } }) } },        "invalid_argument", "gain is not" },
+		// A refused change does not leave the bus it would have created behind.
+		{ { { "name", "New" },   { "volume", 9 } },                          "invalid_argument", "volume" },
+	};
+	for (const Case& c : cases)
+	{
+		CAPTURE(c.args.dump());
+		const ToolResult r = f.call("audio_bus_set", c.args);
+		CHECK(codeOf(r) == c.code);
+		CHECK_MESSAGE(r.errorMessage.find(c.says) != std::string::npos, r.errorMessage);
+	}
+	CHECK(codeOf(f.call("audio_bus_remove")) == "invalid_argument");
+	const ToolResult unknown = f.call("audio_bus_remove", json{ { "name", "Nope" } });
+	CHECK(codeOf(unknown) == "not_found");
+	CHECK(unknown.errorMessage.find("Music, SFX") != std::string::npos);
+	CHECK(f.call("audio_bus_list").content == before);
+	CHECK(f.saveCount == saves);
+
+	f.saveFails = true;
+	CHECK(codeOf(f.call("audio_bus_set", json{ { "name", "Music" }, { "volume", 1 } })) == "write_failed");
+	CHECK(codeOf(f.call("audio_bus_remove", json{ { "name", "Music" } }))               == "write_failed");
+
+	f.haveProject = false;
+	CHECK(codeOf(f.call("audio_bus_list")) == "no_project");
+	CHECK(codeOf(f.call("audio_bus_set", json{ { "name", "Music" } }))    == "no_project");
+	CHECK(codeOf(f.call("audio_bus_remove", json{ { "name", "Music" } })) == "no_project");
 }
 
 TEST_CASE("settings_get: a category filter answers only that page")

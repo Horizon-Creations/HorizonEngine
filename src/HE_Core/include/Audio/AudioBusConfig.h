@@ -65,6 +65,10 @@ struct HE_API AudioSteamOptions
 
 struct HE_API AudioBusConfig
 {
+    // What the scripts (and the mixer) call the fader in front of every bus. Never the
+    // name of a new bus: Audio.Mixer.setVolume("Master") could not reach it.
+    static constexpr const char* kMasterName = "Master";
+
     // In authoring order — the order the mixer shows them in, and the order the
     // engine creates them in. Names are unique (add() refuses a duplicate).
     std::vector<AudioBusDef> buses;
@@ -87,7 +91,7 @@ struct HE_API AudioBusConfig
     const AudioBusDef* find(const std::string& name) const;
     AudioBusDef*       find(const std::string& name);
 
-    // False for an empty name or one that already exists — the mixer reports
+    // False for an empty name, kMasterName or one that already exists — the mixer reports
     // that rather than creating a second "Music" that half the sources hit.
     bool add(const std::string& name, float volume = 1.0f);
     bool remove(const std::string& name);
@@ -100,6 +104,8 @@ struct HE_API AudioBusConfig
     // The same JSON shape on both sides of the road (.heproj and .hcfg):
     // { "master": 1.0, "spatial": "steamaudio" (only when not the default), "steam": { "airAbsorption": true, … } (only the ones that are on), "buses": [ { "name": "Music", "volume": 0.8 }, … ] },
     // a bus with an EQ also { …, "eq": { "enabled": true, "bands": [ … ] } }.
+    // fromJson keeps a bus called kMasterName that an older file holds (its sources play
+    // through it, at its volume and EQ) and says so in the log.
     void toJson(nlohmann::json& out) const;
     void fromJson(const nlohmann::json& in);
 };

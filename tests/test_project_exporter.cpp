@@ -279,6 +279,30 @@ TEST_CASE("AudioBusConfig: names are unique, JSON round-trips, garbage is droppe
     CHECK(fromJunk.buses[1].volume == doctest::Approx(1.0f));   // a string volume reads as unity
 }
 
+TEST_CASE("AudioBusConfig: Master is the fader's name, and a file that already has such a bus keeps it")
+{
+    HE::AudioBusConfig cfg;
+    CHECK_FALSE(cfg.add("Master"));     // every script API means the fader by it
+    CHECK(cfg.isDefault());
+
+    // Written before the name was reserved: volume and EQ are somebody's mix.
+    const nlohmann::json old = nlohmann::json::parse(
+        R"({"master": 1.0, "buses": [{"name":"Master","volume":0.25,"eq":{"enabled":true,"bands":[{"type":"lowPass","freq":500}]}},)"
+        R"({"name":"Master","volume":1.0}, {"name":"Music"}]})");
+    cfg.fromJson(old);
+    nlohmann::json saved = nlohmann::json::object();
+    cfg.toJson(saved);
+    HE::AudioBusConfig back;
+    back.fromJson(saved);
+    REQUIRE(back.buses.size() == 2);
+    CHECK(back.buses[0].name == "Master");
+    CHECK(back.buses[0].volume == doctest::Approx(0.25f));
+    REQUIRE(back.buses[0].eq.bands.size() == 1);
+    CHECK(back.buses[0].eq.bands[0].freqHz == doctest::Approx(500.0f));
+    CHECK(back.buses[1].name == "Music");
+    CHECK(back.remove("Master"));
+}
+
 TEST_CASE("ProjectConfigLoader returns false for missing file")
 {
     ProjectConfig cfg;

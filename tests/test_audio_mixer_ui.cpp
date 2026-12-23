@@ -312,6 +312,36 @@ TEST_CASE("audio mixer ui: the project's buses become strips, M mutes and S solo
 		CHECK(fresh.currentProject().audioBuses.buses[0].volume == doctest::Approx(0.5f));
 	}
 
+	// The soloed bus goes away behind the window's back (audio_bus_remove over MCP does
+	// exactly this): with nothing soloed any more, the others have to be heard again.
+	clickAt(ctx, sfxM.mid, mRowY);
+	clickAt(ctx, musicS.mid, mRowY);
+	REQUIRE(audio.isBusMuted("SFX"));
+	REQUIRE(cfg.remove("Music"));
+	REQUIRE(audio.removeBus("Music"));
+	frame(ctx, false);
+	CHECK_FALSE(audio.isBusMuted("SFX"));
+
+	// A typed name becomes a bus and is saved. "Master" is the fader's: no bus, no save.
+	const std::string heproj = pm.currentProject().path;
+	const auto typeBus = [&](const char* name) {
+		std::filesystem::remove(heproj);   // whether it comes back says whether the panel saved
+		ImGui::ActivateItemByID(ImGui::FindWindowByName("Audio Mixer")->GetID("##newbus"));
+		frame(ctx, false);
+		frame(ctx, false);
+		ImGui::GetIO().AddInputCharactersUTF8(name);
+		frame(ctx, false);
+		ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+		frame(ctx, false);
+		ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+		frame(ctx, false);
+		return cfg.find(name) != nullptr;
+	};
+	CHECK(typeBus("Voice"));
+	CHECK(std::filesystem::exists(heproj));
+	CHECK_FALSE(typeBus("Master"));
+	CHECK_FALSE(std::filesystem::exists(heproj));
+
 	audio.shutdown();
 	he_test::removeAllQuiet(dir);
 }

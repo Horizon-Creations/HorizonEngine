@@ -26,6 +26,8 @@
 #include <HorizonCode/HorizonCodeRuntime.h>
 #include <Diagnostics/Log.h>   // addSink — the error-report tests read what reached the log
 #include <filesystem>   // the save-backed container round trips need a sandbox root
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 #include <system_error>
@@ -218,6 +220,40 @@ TEST_CASE("ScriptContext: Engine.Settings reaches the player's settings store (L
     CHECK(engine.getGlobalNumber("_vfx") == doctest::Approx(1.0));       // backlog C item 25
     CHECK(engine.getGlobalNumber("_density") == doctest::Approx(0.5));
     CHECK(seen.particleDensity == doctest::Approx(0.5f));
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
+}
+
+TEST_CASE("ScriptContext: Engine.Settings.Audio lists the buses and moves their volumes (Lua)")
+{
+    // The sound page of a settings menu: one slider per name in buses(), Master first.
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
+    std::map<std::string, float> applied;
+    HE::impl::settings::Host host;
+    host.buses       = [] { return std::vector<std::string>{ "Music", "SFX" }; };
+    host.applyVolume = [&](const std::string& bus, std::optional<float> v) { applied[bus] = v.value_or(-1.0f); };
+    HE::impl::settings::install(std::move(host));
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    auto& engine = ctx.engine();
+    REQUIRE(engine.exec(
+        "local A = Engine.Settings.Audio\n"
+        "_G._list   = table.concat(A.buses(), ',')\n"
+        "_G._before = A.volume('Music')\n"
+        "A.setVolume('Music', 0.25)\n"
+        "A.setVolume('Master', 5)\n"        // clamped to the slider's end
+        "A.setVolume('Nope', 0.5)\n"        // not a bus of the project: ignored
+        "_G._music  = A.volume('Music')\n"
+        "_G._master = A.volume('Master')\n"
+        "_G._sfx    = A.volume('SFX')\n"));
+    CHECK(engine.getGlobalString("_list") == "Master,Music,SFX");
+    CHECK(engine.getGlobalNumber("_before") == doctest::Approx(1.0));
+    CHECK(engine.getGlobalNumber("_music")  == doctest::Approx(0.25));
+    CHECK(engine.getGlobalNumber("_master") == doctest::Approx(2.0));
+    CHECK(engine.getGlobalNumber("_sfx")    == doctest::Approx(1.0));
+    CHECK(applied == std::map<std::string, float>{ { "Master", 2.0f }, { "Music", 0.25f } });
     HE::impl::settings::uninstall();
     HE::impl::settings::resetToDefaults();
 }

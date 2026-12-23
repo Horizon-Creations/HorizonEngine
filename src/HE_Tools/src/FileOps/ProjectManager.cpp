@@ -2449,7 +2449,11 @@ bool ProjectManager::saveProject(const std::string& projectPath)
 	j["fontWeightBold"]        = m_currentProject.fontWeightBold;
 	// Only once the matrix was actually touched, like theme/bundleId above: a
 	// default config would write a key that says "everything collides", which is
-	// what its absence already says, into every .heproj in existence.
+	// what its absence already says, into every .heproj in existence. Erased first, because
+	// `j` is what the file held: a matrix put back to its default would return on the next
+	// load, and so would the last bus somebody removed.
+	j.erase("collisionLayers");
+	j.erase("audioBuses");
 	if (!m_currentProject.collisionLayers.isDefault())
 	{
 		json layers = json::object();

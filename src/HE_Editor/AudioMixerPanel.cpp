@@ -250,6 +250,9 @@ void DrawAudioMixer(AppContext& ctx)
 	// runs applyListenState, and an insert from inside it would move the
 	// vector under the pointers the strip being drawn still holds.
 	for (const HE::AudioBusDef& b : cfg.buses) listenFor(b.name);
+	// Every frame, like applyBusConfig: if the soloed bus was removed or renamed from the
+	// MCP side, nothing else would unmute the others.
+	applyListenState(audio, cfg);
 
 	bool        commit    = false;
 	std::string removeBus;
@@ -354,7 +357,8 @@ void DrawAudioMixer(AppContext& ctx)
 	                                              ImGuiInputTextFlags_EnterReturnsTrue);
 	EditorWidgets::helpForKey("Audio Mixer/Name");
 	ImGui::SameLine();
-	const bool canAdd = !s_newBusName.empty() && !cfg.find(s_newBusName);
+	const bool reserved = s_newBusName == HE::AudioBusConfig::kMasterName;
+	const bool canAdd = !s_newBusName.empty() && !reserved && !cfg.find(s_newBusName);
 	ImGui::BeginDisabled(!canAdd);
 	const bool addPressed = EditorWidgets::button("Add Bus");
 	ImGui::EndDisabled();
@@ -364,10 +368,10 @@ void DrawAudioMixer(AppContext& ctx)
 		s_newBusName.clear();
 		commit = true;
 	}
-	else if (!s_newBusName.empty() && cfg.find(s_newBusName))
+	else if (!s_newBusName.empty() && !canAdd)
 	{
 		ImGui::SameLine();
-		ImGui::TextDisabled("already exists");
+		ImGui::TextDisabled("%s", reserved ? "is the master fader" : "already exists");
 	}
 
 	// ── Spatial audio ────────────────────────────────────────────────────────

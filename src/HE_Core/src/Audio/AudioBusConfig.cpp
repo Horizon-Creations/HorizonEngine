@@ -1,4 +1,5 @@
 #include "Audio/AudioBusConfig.h"
+#include "Diagnostics/Log.h"
 
 #include <nlohmann/json.hpp>
 
@@ -22,7 +23,7 @@ AudioBusDef* AudioBusConfig::find(const std::string& name)
 
 bool AudioBusConfig::add(const std::string& name, float volume)
 {
-    if (name.empty() || find(name)) return false;
+    if (name.empty() || name == kMasterName || find(name)) return false;
     buses.push_back({ name, std::max(0.0f, volume) });
     return true;
 }
@@ -94,11 +95,19 @@ void AudioBusConfig::fromJson(const nlohmann::json& in)
         if (!b.is_object() || !b.contains("name") || !b["name"].is_string()) continue;
         const float volume = b.contains("volume") && b["volume"].is_number()
                                  ? b["volume"].get<float>() : 1.0f;
-        // add() drops an empty or repeated name, so a hand-edited file cannot
+        // An empty or repeated name is dropped, so a hand-edited file cannot
         // produce two groups the mixer would show as one.
-        if (add(b["name"].get<std::string>(), volume))
-            if (const auto eq = b.find("eq"); eq != b.end())
-                buses.back().eq.fromJson(*eq);
+        const std::string name = b["name"].get<std::string>();
+        if (name.empty() || find(name)) continue;
+        // Not add(): it refuses kMasterName, and a file from before that has sources
+        // playing through such a bus — the next save would throw its mix away.
+        if (name == kMasterName)
+            HE_LOG_WARN(Audio, "The project has an audio bus called '%s', which is the master fader's "
+                               "name: it plays as before, but scripts cannot reach it — give it "
+                               "another name", kMasterName);
+        buses.push_back({ name, std::max(0.0f, volume), {} });
+        if (const auto eq = b.find("eq"); eq != b.end())
+            buses.back().eq.fromJson(*eq);
     }
 }
 

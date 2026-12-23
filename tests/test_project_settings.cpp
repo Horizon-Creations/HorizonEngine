@@ -289,6 +289,41 @@ TEST_CASE("ProjectManager: settings load beside the .heproj and are saved by sav
 	CHECK_FALSE(again.saveProjectSettings());   // no project open
 }
 
+TEST_CASE("ProjectManager: a mixer or collision matrix put back to its default leaves the .heproj")
+{
+	// saveProject reads the manifest, changes it and writes it back. A default config is
+	// not written, so the key of the save before has to go, or the removed bus and the
+	// blocked pair are back after the next load.
+	TempRoot t("erase");
+	ProjectManager pm;
+	REQUIRE(pm.createNewProject((t.root / "Demo").string(), "Demo"));
+	const std::string heproj = pm.currentProject().path;
+	ProjectData& p = pm.currentProject();
+
+	REQUIRE(p.audioBuses.add("Music", 0.5f));
+	p.collisionLayers.setCollides(1, 2, false);
+	REQUIRE(pm.saveProject(heproj));
+	{
+		const json j = json::parse(readAll(heproj));
+		REQUIRE(j.contains("audioBuses"));
+		REQUIRE(j.contains("collisionLayers"));
+	}
+
+	REQUIRE(p.audioBuses.remove("Music"));
+	p.collisionLayers.setCollides(1, 2, true);
+	REQUIRE(p.audioBuses.isDefault());
+	REQUIRE(p.collisionLayers.isDefault());
+	REQUIRE(pm.saveProject(heproj));
+
+	const json j = json::parse(readAll(heproj));
+	CHECK_FALSE(j.contains("audioBuses"));
+	CHECK_FALSE(j.contains("collisionLayers"));
+	ProjectManager again;
+	REQUIRE(again.loadProject(heproj));
+	CHECK(again.currentProject().audioBuses.buses.empty());
+	CHECK(again.currentProject().collisionLayers.collides(1, 2));
+}
+
 TEST_CASE("ProjectSettings: the splash rides in the game section and reads back")
 {
 	HE::ProjectSettings a;
