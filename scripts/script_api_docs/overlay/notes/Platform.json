@@ -3,6 +3,13 @@
   "Platform.App.setAutostart": {
     "perm": "Run other programs"
   },
+  "Platform.App.holdLoadingScreen": {
+    "examples": {
+      "file": "build_level",
+      "lua": "local M = {}\nlocal ROOMS = 40\n\nfunction M.onBeginPlay(self)\n    self.built = 0\n    Engine.Platform.App.holdLoadingScreen(true)\nend\n\nfunction M.onTick(self, dt)\n    if self.built >= ROOMS then return end\n    self.built = self.built + 1                    -- one room a frame: the bar moves\n    Engine.World.Entity.spawn(self.entity, \"Room \" .. self.built)\n    Engine.Platform.App.setLoadingProgress(self.built / ROOMS)\n    if self.built == ROOMS then Engine.Platform.App.holdLoadingScreen(false) end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nROOMS = 40\n\nclass BuildLevel(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.built = 0\n        Engine.Platform.App.holdLoadingScreen(True)\n\n    def onTick(self, dt):\n        if self.built >= ROOMS:\n            return\n        self.built += 1  # one room a frame: the bar moves\n        Engine.World.Entity.spawn(self.entity, f\"Room {self.built}\")\n        Engine.Platform.App.setLoadingProgress(self.built / ROOMS)\n        if self.built == ROOMS:\n            Engine.Platform.App.holdLoadingScreen(False)\n"
+    }
+  },
   "Platform.Process.run": {
     "perm": "Run other programs",
     "script_returns": "result: ProcessResult",

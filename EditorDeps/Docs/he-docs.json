@@ -34513,7 +34513,7 @@
          [
           {
            "s": "",
-           "t": "4"
+           "t": "6"
           }
          ],
          [
@@ -34906,7 +34906,7 @@
      ],
      "eyebrow": "The whole API at a glance",
      "id": "modules",
-     "text": "Submodule Functions C++ header Core.Log 3 <Engine/Core/Log.h> Core.Time 13 <Engine/Core/Time.h> Core.Timer 5 <Engine/Core/Timer.h> Core.Math 31 <Engine/Core/Math.h> Core.Random 5 <Engine/Core/Random.h> Core.String 13 <Engine/Core/String.h> Core.Json 8 <Engine/Core/Json.h> Core.DateTime 17 <Engine/Core/DateTime.h> Core.Debug 5 <Engine/Core/Debug.h> World.Level 6 <Engine/World/Level.h> World.Level.Zone 6 <Engine/World/Level.h> World.Entity 18 <Engine/World/Entity.h> World.Transform 12 <Engine/World/Transform.h> World.Streaming 4 <Engine/World/Streaming.h> World.Streaming.StreamingPin 2 <Engine/World/Streaming.h> World.Water 21 <Engine/World/Water.h> World.Water.WaterBody 1 <Engine/World/Water.h> World.Environment 130 <Engine/World/Environment.h> World.Weather 12 <Engine/World/Weather.h> World.Trails 8 <Engine/World/Trails.h> Content.Assets 4 <Engine/Content/Assets.h> Physics.Query 8 <Engine/Physics/Query.h> Physics.Body 11 <Engine/Physics/Body.h> Physics.Joint 6 <Engine/Physics/Joint.h> Physics.Simulation 2 <Engine/Physics/Simulation.h> Animation.Animator 8 <Engine/Animation/Animator.h> Animation.Sequence 8 <Engine/Animation/Sequence.h> Gameplay.Movement 6 <Engine/Gameplay/Movement.h> Gameplay.Locomotion 8 <Engine/Gameplay/Locomotion.h> Gameplay.Navigation 6 <Engine/Gameplay/Navigation.h> Gameplay.Player 9 <Engine/Gameplay/Player.h> Rendering 3 <Engine/Rendering.h> Rendering.DLSS.Upscaling 4 <Engine/Rendering/DLSS.h> Rendering.DLSS.FrameGen 7 <Engine/Rendering/DLSS.h> Rendering.DLSS.LowLatency 4 <Engine/Rendering/DLSS.h> Rendering.FSR.Upscaling 4 <Engine/Rendering/FSR.h> Rendering.FSR.FrameGen 4 <Engine/Rendering/FSR.h> Rendering.FSR.LowLatency 4 <Engine/Rendering/FSR.h> Rendering.XeSS.Upscaling 4 <Engine/Rendering/XeSS.h> Rendering.XeSS.FrameGen 4 <Engine/Rendering/XeSS.h> Rendering.MetalFX.Upscaling 4 <Engine/Rendering/MetalFX.h> Rendering.MetalFX.FrameGen 4 <Engine/Rendering/MetalFX.h> Rendering.Camera 28 <Engine/Rendering/Camera.h> Rendering.Camera.CameraShake 2 <Engine/Rendering/Camera.h> Rendering.Material 2 <Engine/Rendering/Material.h> Rendering.Effects 1 <Engine/Rendering/Effects.h> Rendering.Effects.ParticleEmitter 4 <Engine/Rendering/Effects.h> Audio.Playback 3 <Engine/Audio/Playback.h> Audio.Playback.Sound 16 <Engine/Audio/Playback.h> Audio.Mixer 2 <Engine/Audio/Mixer.h> Audio.AudioBus 3 <Engine/Audio/AudioBus.h> Input.Keyboard 1 <Engine/Input/Keyboard.h> Input.Mouse 4 <Engine/Input/Mouse.h> Input.Gamepad 6 <Engine/Input/Gamepad.h> Input.Actions 12 <Engine/Input/Actions.h> Input.Routing 2 <Engine/Input/Routing.h> UI.Widget 32 <Engine/UI/Widget.h> UI.WidgetElement 16 <Engine/UI/WidgetElement.h> UI.Hud 11 <Engine/UI/Hud.h> UI.Theme 6 <Engine/UI/Theme.h> UI.Cursor 3 <Engine/UI/Cursor.h> UI.Dialog 5 <Engine/UI/Dialog.h> Net.Session 21 <Engine/Net/Session.h> Net.Session.LanSession 2 <Engine/Net/Session.h> Net.Replication 18 <Engine/Net/Replication.h> Net.Rpc 5 <Engine/Net/Rpc.h> Net.Http 3 <Engine/Net/Http.h> Net.Http.HttpRequest 7 <Engine/Net/Http.h> Net.AntiCheat 5 <Engine/Net/AntiCheat.h> Net.AntiCheat.AntiCheatReport 8 <Engine/Net/AntiCheat.h> Storage.Prefs 10 <Engine/Storage/Prefs.h> Storage.FileSystem 12 <Engine/Storage/FileSystem.h> Storage.FileSystem.FileWatch 2 <Engine/Storage/FileSystem.h> Storage.Database 1 <Engine/Storage/Database.h> Storage.Database.Connection 7 <Engine/Storage/Database.h> Storage.SaveGame 24 <Engine/Storage/SaveGame.h> Storage.SaveGame.Save 7 <Engine/Storage/SaveGame.h> Platform.App 4 <Engine/Platform/App.h> Platform.Window 5 <Engine/Platform/Window.h> Platform.Window.Window 6 <Engine/Platform/Window.h> Platform.Tray 4 <Engine/Platform/Tray.h> Platform.Menu 8 <Engine/Platform/Menu.h> Platform.Notification 2 <Engine/Platform/Notification.h> Platform.Clipboard 3 <Engine/Platform/Clipboard.h> Platform.Process 3 <Engine/Platform/Process.h> Platform.Permissions 3 <Engine/Platform/Permissions.h> Platform.Printing 3 <Engine/Platform/Printing.h> Platform.Hardware 33 <Engine/Platform/Hardware.h> Settings 2 <Engine/Settings.h> Settings.Graphics 11 <Engine/Settings/Graphics.h> Settings.Audio 3 <Engine/Settings/Audio.h> Settings.Display 7 <Engine/Settings/Display.h> Settings.Controls 10 <Engine/Settings/Controls.h> Scripting 1 <Engine/Scripting.h> Scripting.Object 1 <Engine/Scripting/Object.h> Scripting.HorizonCode 3 <Engine/Scripting/HorizonCode.h>",
+     "text": "Submodule Functions C++ header Core.Log 3 <Engine/Core/Log.h> Core.Time 13 <Engine/Core/Time.h> Core.Timer 5 <Engine/Core/Timer.h> Core.Math 31 <Engine/Core/Math.h> Core.Random 5 <Engine/Core/Random.h> Core.String 13 <Engine/Core/String.h> Core.Json 8 <Engine/Core/Json.h> Core.DateTime 17 <Engine/Core/DateTime.h> Core.Debug 5 <Engine/Core/Debug.h> World.Level 6 <Engine/World/Level.h> World.Level.Zone 6 <Engine/World/Level.h> World.Entity 18 <Engine/World/Entity.h> World.Transform 12 <Engine/World/Transform.h> World.Streaming 4 <Engine/World/Streaming.h> World.Streaming.StreamingPin 2 <Engine/World/Streaming.h> World.Water 21 <Engine/World/Water.h> World.Water.WaterBody 1 <Engine/World/Water.h> World.Environment 130 <Engine/World/Environment.h> World.Weather 12 <Engine/World/Weather.h> World.Trails 8 <Engine/World/Trails.h> Content.Assets 4 <Engine/Content/Assets.h> Physics.Query 8 <Engine/Physics/Query.h> Physics.Body 11 <Engine/Physics/Body.h> Physics.Joint 6 <Engine/Physics/Joint.h> Physics.Simulation 2 <Engine/Physics/Simulation.h> Animation.Animator 8 <Engine/Animation/Animator.h> Animation.Sequence 8 <Engine/Animation/Sequence.h> Gameplay.Movement 6 <Engine/Gameplay/Movement.h> Gameplay.Locomotion 8 <Engine/Gameplay/Locomotion.h> Gameplay.Navigation 6 <Engine/Gameplay/Navigation.h> Gameplay.Player 9 <Engine/Gameplay/Player.h> Rendering 3 <Engine/Rendering.h> Rendering.DLSS.Upscaling 4 <Engine/Rendering/DLSS.h> Rendering.DLSS.FrameGen 7 <Engine/Rendering/DLSS.h> Rendering.DLSS.LowLatency 4 <Engine/Rendering/DLSS.h> Rendering.FSR.Upscaling 4 <Engine/Rendering/FSR.h> Rendering.FSR.FrameGen 4 <Engine/Rendering/FSR.h> Rendering.FSR.LowLatency 4 <Engine/Rendering/FSR.h> Rendering.XeSS.Upscaling 4 <Engine/Rendering/XeSS.h> Rendering.XeSS.FrameGen 4 <Engine/Rendering/XeSS.h> Rendering.MetalFX.Upscaling 4 <Engine/Rendering/MetalFX.h> Rendering.MetalFX.FrameGen 4 <Engine/Rendering/MetalFX.h> Rendering.Camera 28 <Engine/Rendering/Camera.h> Rendering.Camera.CameraShake 2 <Engine/Rendering/Camera.h> Rendering.Material 2 <Engine/Rendering/Material.h> Rendering.Effects 1 <Engine/Rendering/Effects.h> Rendering.Effects.ParticleEmitter 4 <Engine/Rendering/Effects.h> Audio.Playback 3 <Engine/Audio/Playback.h> Audio.Playback.Sound 16 <Engine/Audio/Playback.h> Audio.Mixer 2 <Engine/Audio/Mixer.h> Audio.AudioBus 3 <Engine/Audio/AudioBus.h> Input.Keyboard 1 <Engine/Input/Keyboard.h> Input.Mouse 4 <Engine/Input/Mouse.h> Input.Gamepad 6 <Engine/Input/Gamepad.h> Input.Actions 12 <Engine/Input/Actions.h> Input.Routing 2 <Engine/Input/Routing.h> UI.Widget 32 <Engine/UI/Widget.h> UI.WidgetElement 16 <Engine/UI/WidgetElement.h> UI.Hud 11 <Engine/UI/Hud.h> UI.Theme 6 <Engine/UI/Theme.h> UI.Cursor 3 <Engine/UI/Cursor.h> UI.Dialog 5 <Engine/UI/Dialog.h> Net.Session 21 <Engine/Net/Session.h> Net.Session.LanSession 2 <Engine/Net/Session.h> Net.Replication 18 <Engine/Net/Replication.h> Net.Rpc 5 <Engine/Net/Rpc.h> Net.Http 3 <Engine/Net/Http.h> Net.Http.HttpRequest 7 <Engine/Net/Http.h> Net.AntiCheat 5 <Engine/Net/AntiCheat.h> Net.AntiCheat.AntiCheatReport 8 <Engine/Net/AntiCheat.h> Storage.Prefs 10 <Engine/Storage/Prefs.h> Storage.FileSystem 12 <Engine/Storage/FileSystem.h> Storage.FileSystem.FileWatch 2 <Engine/Storage/FileSystem.h> Storage.Database 1 <Engine/Storage/Database.h> Storage.Database.Connection 7 <Engine/Storage/Database.h> Storage.SaveGame 24 <Engine/Storage/SaveGame.h> Storage.SaveGame.Save 7 <Engine/Storage/SaveGame.h> Platform.App 6 <Engine/Platform/App.h> Platform.Window 5 <Engine/Platform/Window.h> Platform.Window.Window 6 <Engine/Platform/Window.h> Platform.Tray 4 <Engine/Platform/Tray.h> Platform.Menu 8 <Engine/Platform/Menu.h> Platform.Notification 2 <Engine/Platform/Notification.h> Platform.Clipboard 3 <Engine/Platform/Clipboard.h> Platform.Process 3 <Engine/Platform/Process.h> Platform.Permissions 3 <Engine/Platform/Permissions.h> Platform.Printing 3 <Engine/Platform/Printing.h> Platform.Hardware 33 <Engine/Platform/Hardware.h> Settings 2 <Engine/Settings.h> Settings.Graphics 11 <Engine/Settings/Graphics.h> Settings.Audio 3 <Engine/Settings/Audio.h> Settings.Display 7 <Engine/Settings/Display.h> Settings.Controls 10 <Engine/Settings/Controls.h> Scripting 1 <Engine/Scripting.h> Scripting.Object 1 <Engine/Scripting/Object.h> Scripting.HorizonCode 3 <Engine/Scripting/HorizonCode.h>",
      "title": "All Modules"
     },
     {
@@ -84042,6 +84042,94 @@
          [
           {
            "s": "c",
+           "t": "holdLoadingScreen(hold: bool)"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "—"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "Keeps the game's loading picture up (on), or lets it go (off). The picture goes by itself once the first frames are on screen; a game that still builds its level then holds it from On Begin Play and lets go when it is ready. The game runs and draws under it meanwhile, but hears no input. Forgotten, it goes 60 seconds after the engine was ready. Does nothing in the editor, and when the project shows no splash.\nC++ "
+          },
+          {
+           "s": "c",
+           "t": "Engine::Platform::App::holdLoadingScreen"
+          },
+          {
+           "s": "",
+           "t": " · Lua/Python "
+          },
+          {
+           "s": "c",
+           "t": "Engine.Platform.App.holdLoadingScreen(hold)"
+          },
+          {
+           "s": "",
+           "t": " · HorizonCode "
+          },
+          {
+           "s": "i",
+           "t": "Hold Loading Screen"
+          },
+          {
+           "s": "",
+           "t": " · action"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "c",
+           "t": "setLoadingProgress(progress: float)"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "—"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "Moves the bar on the loading picture, 0 to 1, for what the game loads by itself. The bar goes from where it stood at the first call to its end, never back, and the engine's own steps no longer move it. Use it together with Hold Loading Screen.\nC++ "
+          },
+          {
+           "s": "c",
+           "t": "Engine::Platform::App::setLoadingProgress"
+          },
+          {
+           "s": "",
+           "t": " · Lua/Python "
+          },
+          {
+           "s": "c",
+           "t": "Engine.Platform.App.setLoadingProgress(progress)"
+          },
+          {
+           "s": "",
+           "t": " · HorizonCode "
+          },
+          {
+           "s": "i",
+           "t": "Set Loading Progress"
+          },
+          {
+           "s": "",
+           "t": " · action"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "c",
            "t": "setAutostart(enabled: bool)"
           }
          ],
@@ -84134,9 +84222,9 @@
        ]
       }
      ],
-     "eyebrow": "Platform · 4 functions",
+     "eyebrow": "Platform · 6 functions",
      "id": "Platform-App",
-     "text": "C++: Engine::Platform::App::<function> · Lua / Python: Engine.Platform.App.<function> The application around the game. Platform.App and its neighbours Window, Tray, Menu and Notification exist for desktop applications built with the engine and need a host that provides each piece. The exported application provides all of them; in the editor's Play mode quit stops play mode, a second window is refused, and the tray and notifications are not there. Their events (onMenuItem(self, id), onTrayItem(self, id), onWindowClosed(self, window), onWindowFocusChanged(self, focused)) reach Lua and Python like every other event, and the functions act the same from a graph, C++, Lua and Python. setAutostart needs the project permission Run other programs; reading isAutostartEnabled needs none. Function Returns Description quit() — Ends the application. In the editor it stops play mode instead, so a quit button can be tested without closing the editor.\nC++ Engine::Platform::App::quit · Lua/Python Engine.Platform.App.quit() · HorizonCode Quit Application · action requestRedraw() — Draws one more frame. An application sleeps until something happens, so anything that changes the screen without an input event behind it — a timer, a finished load — has to say so here.\nC++ Engine::Platform::App::requestRedraw · Lua/Python Engine.Platform.App.requestRedraw() · HorizonCode Request Redraw · action setAutostart(enabled: bool) — Arranges for this application to start when the user logs in, or takes that back. It needs the project's \"Run other programs\" permission: it asks the SYSTEM to run a program at every login, which is more than running one now, not less.\nC++ Engine::Platform::App::setAutostart · Lua/Python Engine.Platform.App.setAutostart(enabled) · HorizonCode Set Start at Login · action · needs permission Run other programs isAutostartEnabled() enabled: bool Whether this application is currently set to start at login. Reads what the system was told, not what the application believes — so a checkbox bound to it stays right even after somebody changed it elsewhere.\nC++ Engine::Platform::App::isAutostartEnabled · Lua/Python Engine.Platform.App.isAutostartEnabled() · HorizonCode Starts at Login · query",
+     "text": "C++: Engine::Platform::App::<function> · Lua / Python: Engine.Platform.App.<function> The application around the game. Platform.App and its neighbours Window, Tray, Menu and Notification exist for desktop applications built with the engine and need a host that provides each piece. The exported application provides all of them; in the editor's Play mode quit stops play mode, a second window is refused, and the tray and notifications are not there. Their events (onMenuItem(self, id), onTrayItem(self, id), onWindowClosed(self, window), onWindowFocusChanged(self, focused)) reach Lua and Python like every other event, and the functions act the same from a graph, C++, Lua and Python. setAutostart needs the project permission Run other programs; reading isAutostartEnabled needs none. Function Returns Description quit() — Ends the application. In the editor it stops play mode instead, so a quit button can be tested without closing the editor.\nC++ Engine::Platform::App::quit · Lua/Python Engine.Platform.App.quit() · HorizonCode Quit Application · action requestRedraw() — Draws one more frame. An application sleeps until something happens, so anything that changes the screen without an input event behind it — a timer, a finished load — has to say so here.\nC++ Engine::Platform::App::requestRedraw · Lua/Python Engine.Platform.App.requestRedraw() · HorizonCode Request Redraw · action holdLoadingScreen(hold: bool) — Keeps the game's loading picture up (on), or lets it go (off). The picture goes by itself once the first frames are on screen; a game that still builds its level then holds it from On Begin Play and lets go when it is ready. The game runs and draws under it meanwhile, but hears no input. Forgotten, it goes 60 seconds after the engine was ready. Does nothing in the editor, and when the project shows no splash.\nC++ Engine::Platform::App::holdLoadingScreen · Lua/Python Engine.Platform.App.holdLoadingScreen(hold) · HorizonCode Hold Loading Screen · action setLoadingProgress(progress: float) — Moves the bar on the loading picture, 0 to 1, for what the game loads by itself. The bar goes from where it stood at the first call to its end, never back, and the engine's own steps no longer move it. Use it together with Hold Loading Screen.\nC++ Engine::Platform::App::setLoadingProgress · Lua/Python Engine.Platform.App.setLoadingProgress(progress) · HorizonCode Set Loading Progress · action setAutostart(enabled: bool) — Arranges for this application to start when the user logs in, or takes that back. It needs the project's \"Run other programs\" permission: it asks the SYSTEM to run a program at every login, which is more than running one now, not less.\nC++ Engine::Platform::App::setAutostart · Lua/Python Engine.Platform.App.setAutostart(enabled) · HorizonCode Set Start at Login · action · needs permission Run other programs isAutostartEnabled() enabled: bool Whether this application is currently set to start at login. Reads what the system was told, not what the application believes — so a checkbox bound to it stays right even after somebody changed it elsewhere.\nC++ Engine::Platform::App::isAutostartEnabled · Lua/Python Engine.Platform.App.isAutostartEnabled() · HorizonCode Starts at Login · query",
      "title": "Platform.App"
     },
     {

@@ -130,6 +130,12 @@ struct Ctx
     // sleeps until something happens, and a script changing a widget is exactly
     // the kind of "something" that carries no OS event with it.
     std::function<void()> requestRedraw;
+    // The loading picture over a starting game (HE::SplashScreen): keep it up
+    // although frames are drawn under it, and move its bar. Unbound where there is
+    // none (the editor's Play, a test), which is silent: a game that holds it must
+    // run there too.
+    std::function<void(bool hold)>      holdLoadingScreen;
+    std::function<void(float progress)> setLoadingProgress;
     // The tray icon (docs/he-apps-plan.md A7). Callbacks like the window rows
     // above, and unbound in the editor for the same reason: a previewed graph
     // must not put an icon in the menu bar of the machine somebody is working on.
@@ -1179,6 +1185,8 @@ namespace app {
     void      setSize(Ctx&, int width, int height);
     glm::vec2 size(Ctx&);                 // logical points; (0,0) when unbound
     void      requestRedraw(Ctx&);        // draw one more frame (event-driven apps)
+    void      holdLoadingScreen(Ctx&, bool hold);        // see Ctx; silent when unbound
+    void      setLoadingProgress(Ctx&, float progress);  // 0..1
 
     // ── The other two title-bar buttons (plan F3) ───────────────────────────
     // A window that draws its own frame draws three buttons. Close has been

@@ -29,6 +29,8 @@ int apiId(::Engine::Window w) { return w.isMain() ? 0 : static_cast<int>(w.id())
 namespace Platform::App {
 void quit()                       { HE::impl::app::quit(c()); }
 void requestRedraw()              { HE::impl::app::requestRedraw(c()); }
+void holdLoadingScreen(bool hold)       { HE::impl::app::holdLoadingScreen(c(), hold); }
+void setLoadingProgress(float progress) { HE::impl::app::setLoadingProgress(c(), progress); }
 void setAutostart(bool enabled)   { HE::impl::app::setAutostart(c(), enabled); }
 bool isAutostartEnabled()         { return HE::impl::app::autostart(c()); }
 } // namespace Platform::App

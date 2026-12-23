@@ -1062,6 +1062,18 @@ namespace
 	  "Draws one more frame. An application sleeps until something happens, so "
 	  "anything that changes the screen without an input event behind it — a "
 	  "timer, a finished load — has to say so here." },
+	{ "Platform.App.holdLoadingScreen",
+	  "Keeps the game's loading picture up (on), or lets it go (off). The picture "
+	  "goes by itself once the first frames are on screen; a game that still "
+	  "builds its level then holds it from On Begin Play and lets go when it is "
+	  "ready. The game runs and draws under it meanwhile, but hears no input. "
+	  "Forgotten, it goes 60 seconds after the engine was ready. Does nothing in "
+	  "the editor, and when the project shows no splash." },
+	{ "Platform.App.setLoadingProgress",
+	  "Moves the bar on the loading picture, 0 to 1, for what the game loads by "
+	  "itself. The bar goes from where it stood at the first call to its end, "
+	  "never back, and the engine's own steps no longer move it. Use it together "
+	  "with Hold Loading Screen." },
 	{ "Platform.Tray.show",
 	  "Puts the application's icon in the system tray (the menu bar on macOS) "
 	  "with a tooltip. Called again while it is up, it only changes the tooltip. "

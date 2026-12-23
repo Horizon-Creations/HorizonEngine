@@ -2245,6 +2245,18 @@ void requestRedraw(Ctx& c)
     // harmless no-op rather than a mistake worth reporting.
     if (c.requestRedraw) c.requestRedraw();
 }
+
+// Silent when unbound, both: in the editor's Play there is no loading picture, and
+// the script that holds one in the shipped game is not making a mistake there.
+void holdLoadingScreen(Ctx& c, bool hold)
+{
+    if (c.holdLoadingScreen) c.holdLoadingScreen(hold);
+}
+
+void setLoadingProgress(Ctx& c, float progress)
+{
+    if (c.setLoadingProgress) c.setLoadingProgress(progress);
+}
 } // namespace app
 
 // ── A second window (A5, docs/he-apps-plan.md §13.3) ─────────────────────────
@@ -9074,6 +9086,10 @@ const std::vector<ApiFn>& registry()
             row("Platform.App.quit", "App", true, {}, {}, [](Ctx&, const VV&){ Ap::quit(); return VV{}; });
             row("Platform.App.requestRedraw", "App", true, {}, {},
                 [](Ctx&, const VV&){ Ap::requestRedraw(); return VV{}; });
+            row("Platform.App.holdLoadingScreen", "App", true, { {"hold", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Ap::holdLoadingScreen(aB(a, 0)); return VV{}; });
+            row("Platform.App.setLoadingProgress", "App", true, { {"progress", P::Float} }, {},
+                [](Ctx&, const VV& a){ Ap::setLoadingProgress(aF(a, 0)); return VV{}; });
             row("Platform.App.setAutostart", "App", true, { {"enabled", P::Bool} }, {},
                 [](Ctx&, const VV& a){ Ap::setAutostart(aB(a, 0)); return VV{}; });
             row("Platform.App.isAutostartEnabled", "App", false, {}, {{"enabled", P::Bool}},
@@ -9595,6 +9611,8 @@ const std::vector<ApiFn>& registry()
             { "UI.WidgetElement.stopAllAnimations", "Stop All Element Animations" },
             { "Platform.App.quit", "Quit Application" },
             { "Platform.App.requestRedraw", "Request Redraw" },
+            { "Platform.App.holdLoadingScreen", "Hold Loading Screen" },
+            { "Platform.App.setLoadingProgress", "Set Loading Progress" },
             { "Platform.App.setAutostart", "Set Start at Login" },
             { "Platform.App.isAutostartEnabled", "Starts at Login" },
             { "Platform.Window.open", "Open Window" },          { "Platform.Window.main", "Main Window" },

@@ -1913,6 +1913,9 @@ class PlatformUser(Engine.Scripting.Behavior):
         W.setMaximized(True)
         assert W.isMaximized() is True
         P.App.requestRedraw()
+        P.App.holdLoadingScreen(True)
+        P.App.setLoadingProgress(0.5)
+        P.App.holdLoadingScreen(False)
         P.App.setAutostart(True)
         assert P.App.isAutostartEnabled() is True
         P.Tray.show("Tip")

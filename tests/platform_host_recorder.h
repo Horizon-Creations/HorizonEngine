@@ -24,6 +24,8 @@ struct PlatformHostRecorder
             c.setWindowSize      = [this, wh](uint32_t w, uint32_t h) { log.push_back("size " + wh(w, h)); };
             c.windowSize         = [] { return glm::vec2(1280.0f, 720.0f); };
             c.requestRedraw      = [this] { log.push_back("redraw"); };
+            c.holdLoadingScreen  = [this](bool on) { log.push_back(on ? "loading hold" : "loading release"); };
+            c.setLoadingProgress = [this](float p) { log.push_back("loading " + std::to_string(static_cast<int>(p * 100.0f + 0.5f)) + "%"); };
             c.minimizeWindow     = [this] { log.push_back("minimize"); };
             c.setWindowMaximized = [this](bool on) { maximized = on; log.push_back(on ? "maximize" : "restore"); };
             c.windowMaximized    = [this] { return maximized; };
@@ -59,7 +61,8 @@ struct PlatformHostRecorder
     static std::vector<std::string> expected()
     {
         return { "title Notes", "size 800x600", "open Tools", "titleOf 7 Palette", "sizeOf 7 640x480",
-                 "close 7", "minimize", "maximize", "redraw", "autostart on", "tray Tip",
+                 "close 7", "minimize", "maximize", "redraw", "loading hold", "loading 50%", "loading release",
+                 "autostart on", "tray Tip",
                  "trayItem show Show", "trayClear", "trayHide", "menu file File",
                  "item file save Save Ctrl+S", "separator file", "menuClear", "notify Hi Body" };
     }
