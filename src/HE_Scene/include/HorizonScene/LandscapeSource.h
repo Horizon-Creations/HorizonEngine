@@ -110,6 +110,9 @@ public:
 	virtual int  tilesZ() const = 0;
 	// Decodes the first `maxLevels` levels (< 0: all). False: the tile is missing or unreadable.
 	virtual bool load(LandscapeTileKey key, int maxLevels, LandscapeTile& out) const = 0;
+	// The tile's water rasters, for a reader that wants every tile of the world (LandscapeFarWater); the rest of `out` is unspecified. As
+	// thread-safe as load().
+	virtual bool loadWater(LandscapeTileKey key, LandscapeTile& out) const { return load(key, 1, out); }
 	// Metres of a stored height 0 and of 65535 above it. False when the source does not say (the caller then needs its own).
 	virtual bool heightRange(float& minM, float& scaleM) const { (void)minM; (void)scaleM; return false; }
 	// The always-resident coarse world, or null when the source has none (a version 1 pack). Valid as long as the source.
@@ -269,6 +272,7 @@ public:
 	int  tilesX() const override { return m_tilesX; }
 	int  tilesZ() const override { return m_tilesZ; }
 	bool load(LandscapeTileKey key, int maxLevels, LandscapeTile& out) const override;
+	bool loadWater(LandscapeTileKey key, LandscapeTile& out) const override { return load(key, kLandscapeWaterOnly, out); }
 	// Null for a pack that keeps its coarse world in regions (a world larger than a render window): ask coarseWindow.
 	const LandscapeCoarseWorld* coarse() const override { return m_coarse.valid() ? &m_coarse : nullptr; }
 	std::shared_ptr<const LandscapeCoarseWorld> coarseWindow(LandscapeTileKey origin, int tilesX, int tilesZ) const override;

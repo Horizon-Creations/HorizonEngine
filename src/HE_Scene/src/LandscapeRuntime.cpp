@@ -362,6 +362,7 @@ void LandscapeRuntime::reset()
 	if (m_physics) m_ground.clear(*m_physics);
 	m_foliage.clear();
 	m_water.clear();
+	m_farWater.clear();
 	m_gi.clear();
 	if (m_nav) m_nav->clear();
 	m_foliageKey = 0;
@@ -545,6 +546,8 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 		m_foliage.update(*m_store, { cameraAbsolute }, m_config.heightMinM, m_config.heightScaleM);
 	}
 	m_water.update(*m_store, cameraAbsolute, { m_config.heightMinM, m_config.heightScaleM }, m_source->water());
+	static const bool farWaterOn = [] { const char* e = std::getenv("HE_FAR_WATER"); return !(e && *e == '0'); }();   // =0: the A/B
+	if (farWaterOn) m_farWater.update(m_source, m_source->water());
 	m_gi.update(*m_store, cameraAbsolute, { m_config.heightMinM, m_config.heightScaleM });
 	m_gi.updateFar(m_winCoarse.get(), m_winTile, m_coarseRevision, cameraAbsolute, { m_config.heightMinM, m_config.heightScaleM });
 	if (m_nav) m_nav->update(*m_store, m_navAnchors, m_config.heightMinM, m_config.heightScaleM);
@@ -577,6 +580,7 @@ void LandscapeRuntime::tileChanged(const std::vector<LandscapeTileKey>& keys)
 {
 	if (!active()) return;
 	m_store->invalidate(keys);
+	m_farWater.tilesChanged(keys);
 }
 
 void LandscapeRuntime::setNavigation(const LandscapeNavConfig* config)

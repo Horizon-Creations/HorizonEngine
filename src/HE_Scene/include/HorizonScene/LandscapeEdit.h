@@ -57,6 +57,7 @@ public:
 	int  tilesX() const override { return m_base->tilesX(); }
 	int  tilesZ() const override { return m_base->tilesZ(); }
 	bool load(LandscapeTileKey key, int maxLevels, LandscapeTile& out) const override;   // job pool: the map is behind a mutex
+	bool loadWater(LandscapeTileKey key, LandscapeTile& out) const override;
 	bool heightRange(float& minM, float& scaleM) const override { return m_base->heightRange(minM, scaleM); }
 	const LandscapeCoarseWorld* coarse() const override { return m_coarse.valid() ? &m_coarse : m_base->coarse(); }
 	// The base's window with the edited tiles inside it laid over. For a base that has a whole coarse world this is a crop of the

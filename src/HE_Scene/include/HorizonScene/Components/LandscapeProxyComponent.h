@@ -8,7 +8,7 @@
 // chunk or a water surface it is NEVER serialized and HIDDEN from the Outliner (isTerrainGenerated, TerrainChunkComponent.h): the tile landscape
 // (LandscapeRuntime) owns what it stands for and builds it again every time the camera moves on.
 struct LandscapeProxyComponent {
-    enum class Kind : uint8_t { Foliage, Water, Hlod };
+    enum class Kind : uint8_t { Foliage, Water, Hlod, FarWater };   // FarWater: a block of LandscapeFarWater, kilometres wide
     Kind       kind = Kind::Foliage;
     // The absolute position of the entity's local origin. The entity stands at centre - world.origin(), refreshed every sync, so the
     // floating origin can move without anything being rebuilt.

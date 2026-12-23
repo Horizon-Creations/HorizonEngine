@@ -108,6 +108,7 @@ inline AABB GIProbeSceneBounds(const std::vector<RenderObject>& objects, int* un
 	int  missing = 0;
 	for (const RenderObject& obj : objects)
 	{
+		if (obj.backdrop) continue;
 		if (obj.worldBounds.isValid()) box.expand(obj.worldBounds);
 		else                           ++missing;
 	}

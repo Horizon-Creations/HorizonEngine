@@ -101,6 +101,9 @@ struct RenderObject {
     // they are NOT instanced) — and so rain/snow don't wrongly cast shadows or darken AO.
     bool         castsShadow    = true;
     bool         contributesAO  = true;
+    // A backdrop kilometres wide (LandscapeFarWater's blocks): drawn like any object, left out of the boxes that are fitted around
+    // the scene (the sun shadow's, the GI probe grid's), which would otherwise spread over the whole world.
+    bool         backdrop       = false;
     // Authored per-mesh opt-out (MeshComponent/SkeletalMeshComponent). False =
     // the object is lit as if nothing occluded it: every shadow source drops out
     // of its shading (cascades, the point/spot atlas, the ray-traced GI masks and

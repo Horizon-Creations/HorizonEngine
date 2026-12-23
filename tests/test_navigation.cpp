@@ -487,5 +487,6 @@ TEST_CASE("NavigationSystem::collectStaticGeometry leaves out a tile landscape's
     NavMeshGeometry geo;
     REQUIRE(NavigationSystem::collectStaticGeometry(world, cm, geo) == 1);
     place(LandscapeProxyComponent::Kind::Water);
+    place(LandscapeProxyComponent::Kind::FarWater);
     CHECK(NavigationSystem::collectStaticGeometry(world, cm, geo) == 1);
 }

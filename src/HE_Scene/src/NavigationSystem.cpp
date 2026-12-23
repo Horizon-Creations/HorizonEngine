@@ -131,7 +131,7 @@ std::size_t NavigationSystem::collectStaticGeometry(HorizonWorld& world, Content
         if (!mc.visible) continue;
         // Water is something you wade through or swim in, not walk on: the sheet
         // at a lake's level must not make the lake a walkable floor.
-        if (const auto* px = reg.try_get<LandscapeProxyComponent>(e); px && px->kind == LandscapeProxyComponent::Kind::Water) continue;
+        if (const auto* px = reg.try_get<LandscapeProxyComponent>(e); px && (px->kind == LandscapeProxyComponent::Kind::Water || px->kind == LandscapeProxyComponent::Kind::FarWater)) continue;
         if (const auto* col = reg.try_get<ColliderComponent>(e); col && col->isTrigger) continue;
         if (movesAtRuntime(reg, e)) continue;
 
