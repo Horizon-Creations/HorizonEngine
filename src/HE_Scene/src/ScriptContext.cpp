@@ -242,7 +242,7 @@ static void luaPushFieldValue(lua_State* L, const HorizonCode::Value& v, int dep
     case P::Int:    lua_pushinteger(L, v.i); break;
     case P::Enum:   lua_pushinteger(L, v.i); break;
     case P::Ref:    lua_pushinteger(L, static_cast<lua_Integer>(v.ref)); break;   // an object reference
-    case P::String: lua_pushstring(L, v.s.c_str()); break;
+    case P::String: lua_pushlstring(L, v.s.data(), v.s.size()); break;   // may hold zero bytes (string.pack)
     case P::Vec2:
         lua_createtable(L, 2, 0);
         lua_pushnumber(L, v.v2.x); lua_rawseti(L, -2, 1);
@@ -704,6 +704,17 @@ static int lua_engine_dispatch(lua_State* L)
     return pushed;
 }
 
+// A container travels with ONE element type, its first element's (ValueWire).
+// {1.5, 2} is a Float and an Int to luaGuessValue, and the 2 would arrive as 0:
+// numbers of both kinds in one container are all made Float.
+static void luaUnifyNumbers(std::vector<HorizonCode::Value>& items)
+{
+    using P = HorizonCode::PinType;
+    if (std::none_of(items.begin(), items.end(), [](const auto& v) { return v.type == P::Float; })) return;
+    for (HorizonCode::Value& v : items)
+        if (v.type == P::Int && !v.isArray) v = HorizonCode::Value::ofFloat((float)v.i);
+}
+
 // ── The three rows the generic dispatcher cannot express (plan §7.2) ─────────
 // Every other row has a fixed parameter list, and the dispatcher reads exactly
 // that many values off the stack. A remote call's arguments are whatever the
@@ -722,11 +733,21 @@ static HorizonCode::Value luaGuessValue(lua_State* L, int idx, int depth)
     using P = HorizonCode::PinType;
     using V = HorizonCode::Value;
     if (depth > 8) return V{};
-    if (lua_isboolean(L, idx)) return V::ofBool(lua_toboolean(L, idx) != 0);
-    if (lua_isnumber(L, idx))
+    // By the value's own type: lua_isnumber also says yes to the string "1337".
+    switch (lua_type(L, idx))
+    {
+    case LUA_TBOOLEAN: return V::ofBool(lua_toboolean(L, idx) != 0);
+    case LUA_TNUMBER:
         return lua_isinteger(L, idx) ? V::ofInt((int)lua_tointeger(L, idx))
                                      : V::ofFloat((float)lua_tonumber(L, idx));
-    if (lua_isstring(L, idx)) return V::ofString(lua_tostring(L, idx));
+    case LUA_TSTRING:
+    {
+        size_t len = 0;
+        const char* s = lua_tolstring(L, idx, &len);
+        return V::ofString(std::string(s, len));   // whole, zero bytes included
+    }
+    default: break;
+    }
     if (!lua_istable(L, idx)) return V{};
 
     const int t = lua_absindex(L, idx);
@@ -788,6 +809,7 @@ static HorizonCode::Value luaGuessValue(lua_State* L, int idx, int depth)
             map.keyType = k.type;
             map.keys.push_back(std::move(k));
         }
+        luaUnifyNumbers(map.items);
         if (!map.items.empty()) map.type = map.items.front().type;
         lua_pop(L, 1);                               // __keys
         return map;
@@ -804,6 +826,7 @@ static HorizonCode::Value luaGuessValue(lua_State* L, int idx, int depth)
         arr.items.push_back(luaGuessValue(L, lua_gettop(L), depth + 1));
         lua_pop(L, 1);
     }
+    luaUnifyNumbers(arr.items);
     // An EMPTY table has no element to read a type off. Float is the engine's
     // own default everywhere else a type is missing, so it is the answer here.
     arr.type = arr.items.empty() ? P::Float : arr.items.front().type;
@@ -894,7 +917,7 @@ static int lua_net_variable(lua_State* L)
         case HorizonCode::PinType::Bool:   lua_pushboolean(L, v.b ? 1 : 0); return 1;
         case HorizonCode::PinType::Int:    lua_pushinteger(L, v.i); return 1;
         case HorizonCode::PinType::Float:  lua_pushnumber(L, v.f); return 1;
-        case HorizonCode::PinType::String: lua_pushstring(L, v.s.c_str()); return 1;
+        case HorizonCode::PinType::String: lua_pushlstring(L, v.s.data(), v.s.size()); return 1;
         case HorizonCode::PinType::Vec3:
             lua_getglobal(L, "Engine");
             lua_getfield(L, -1, "Vec3");

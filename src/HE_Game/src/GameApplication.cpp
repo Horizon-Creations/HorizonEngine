@@ -1909,34 +1909,12 @@ void GameApplication::dispatchNetEvents()
 		NetEvents::dispatch(ev, &m_gameInstance.runtime(), m_world.get(),
 		                    m_scriptContext.get(), &m_scriptInstances);
 
-	// OnRep, after the session events and still before the script tick (plan
-	// §6.4). Only a client ever has any: the replicator queues nothing on the
-	// authority, which set the value itself.
-	if (PropertyReplicator* props = m_netSession.properties())
-	{
-		PropertyReplicator::Notification rep;
-		while (props->takeNotification(rep))
-			NetEvents::dispatchRep(rep, &m_gameInstance.runtime(),
-			                       m_entityHost.instanceOf(rep.entity),
-			                       m_scriptContext.get(), &m_scriptInstances);
-	}
-
-	// ── Remote calls, after OnRep and still before the script tick ──
-	// The router only QUEUES what arrived (plan §7.2); this is the loop that
-	// runs it. Without it every call would pass all four of the host's checks,
-	// be accepted, and then sit in the queue forever — the one failure the
-	// tests cannot see, because their harness drains it themselves.
-	//
-	// After OnRep deliberately: a handler triggered from another machine should
-	// see the values that arrived in the same frame, not the previous frame's.
-	if (RpcRouter* rpc = m_netSession.rpc())
-	{
-		RpcRouter::Call call;
-		while (rpc->takeCall(call))
-			NetEvents::dispatchRpc(call, &m_gameInstance.runtime(),
-			                       m_entityHost.instanceOf(call.entity),
-			                       m_scriptContext.get(), &m_scriptInstances);
-	}
+	// OnRep and the remote calls, after the session events and still before the
+	// script tick (plan §6.4, §7.2). Without this line every call would pass all
+	// four of the host's checks, be accepted, and then sit in the queue forever.
+	NetEvents::drain(m_netSession, &m_gameInstance.runtime(),
+	                 [this](Entity e) { return m_entityHost.instanceOf(e); },
+	                 m_scriptContext.get(), &m_scriptInstances);
 }
 
 void GameApplication::applyNetLaunchArguments()
@@ -2995,7 +2973,10 @@ bool GameApplication::OnEvent(const SDL_Event& event)
 	{
 		if (m_gameInstance.setWindowFocus(false))
 			PlatformEvents::focusChanged(false, m_scriptContext.get(), &m_scriptInstances);
-		if (m_pauseOnFocusLoss) HE::impl::time::pause(HE::impl::time::PauseReason::FocusLost);
+		// Not in a session: the others play on, and a host that Alt+Tabs to send
+		// its join code would stop the world for all of them.
+		if (m_pauseOnFocusLoss && !m_netSession.isActive())
+			HE::impl::time::pause(HE::impl::time::PauseReason::FocusLost);
 	}
 
 	// The desktop switched between light and dark while we were running. An
@@ -3645,8 +3626,11 @@ void GameApplication::OnRender(float deltaTime)
 	// and a host's incoming input are both INPUTS to this frame, so they belong
 	// in front of everything that reads world state. Inert and nearly free while
 	// no session is open, which is every single-player frame ever run.
+	// Real time: the others' clocks do not stop with ours. On gameDt a pause or
+	// slow motion here held back the snapshots and the calls-per-second window,
+	// so a host in a pause refused every client's calls after two seconds' worth.
 	m_netSession.setWorld(m_world.get());
-	m_netSession.update(gameDt);
+	m_netSession.update(deltaTime);
 
 	MouseFrame playerMouse = input().mouse();
 	// …except while a rebind listens: a settings menu is UI-only by nature and

@@ -5693,33 +5693,12 @@ void EditorApplication::dispatchNetEvents()
 		NetEvents::dispatchHttp(ticket, &m_gameInstance.runtime(), m_editorWorld.get(),
 		                        m_scriptContext.get(), &m_scriptInstances);
 
-	// The same OnRep drain the packaged game has, in the same place — a handler
-	// that works in the preview has to work in the shipped build (plan §6.4).
-	if (PropertyReplicator* props = m_netSession.properties())
-	{
-		PropertyReplicator::Notification rep;
-		while (props->takeNotification(rep))
-			NetEvents::dispatchRep(rep, &m_gameInstance.runtime(),
-			                       m_entityHost.instanceOf(rep.entity),
-			                       m_scriptContext.get(), &m_scriptInstances);
-	}
-
-	// ── Remote calls, after OnRep and still before the script tick ──
-	// The router only QUEUES what arrived (plan §7.2); this is the loop that
-	// runs it. Without it every call would pass all four of the host's checks,
-	// be accepted, and then sit in the queue forever — the one failure the
-	// tests cannot see, because their harness drains it themselves.
-	//
-	// After OnRep deliberately: a handler triggered from another machine should
-	// see the values that arrived in the same frame, not the previous frame's.
-	if (RpcRouter* rpc = m_netSession.rpc())
-	{
-		RpcRouter::Call call;
-		while (rpc->takeCall(call))
-			NetEvents::dispatchRpc(call, &m_gameInstance.runtime(),
-			                       m_entityHost.instanceOf(call.entity),
-			                       m_scriptContext.get(), &m_scriptInstances);
-	}
+	// The same OnRep and remote call drain the packaged game has, in the same
+	// place — a handler that works in the preview has to work in the shipped
+	// build (plan §6.4, §7.2).
+	NetEvents::drain(m_netSession, &m_gameInstance.runtime(),
+	                 [this](Entity e) { return m_entityHost.instanceOf(e); },
+	                 m_scriptContext.get(), &m_scriptInstances);
 }
 
 void EditorApplication::startPlayNetSession()
