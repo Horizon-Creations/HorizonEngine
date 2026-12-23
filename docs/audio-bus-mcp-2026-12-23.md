@@ -14,8 +14,8 @@ not from an MCP client. Three tools in `McpToolsSettings.cpp` close that:
 replaces the bus's whole EQ. `bands` is therefore required: `{"enabled": false}` alone would throw the bands
 away. An entry of `audio_bus_list` can be sent to `audio_bus_set` as it is.
 
-Rules, the same as `settings_set`'s: no Play gate, every write saves the project, the answer carries `changed`,
-`persisted` and `appliedToRunningEngine` (false without an audio device). Everything is checked before anything
+Rules, the same as `settings_set`'s: no Play gate, every write saves the project, the answer carries `persisted`
+and `appliedToRunningEngine` (false without an audio device), a set also `created` and `changed`. Everything is checked before anything
 is written, so a refusal changes nothing. Codes: `invalid_argument`, `not_found`, `already_exists`, `no_project`,
 `write_failed`.
 
@@ -34,7 +34,9 @@ its description and in its answer.
   `audio_bus_set {name: "Master", rename: …}` gives it another name (that is the one case where `rename` on
   "Master" is allowed).
 - **Solo outlived its bus.** Solo a bus in the mixer window, remove it over MCP, and every other bus stayed muted.
-  The window now applies its mute/solo state every frame.
+  The window now applies its mute/solo state every frame. Limit: only while it is drawn, so with the window closed
+  the others stay muted until it is opened. And it remembers M and S by name, so a bus made again under the name of
+  one that was removed over MCP starts with that one's M and S. Both end with the editor session.
 
 ## Handoff
 
