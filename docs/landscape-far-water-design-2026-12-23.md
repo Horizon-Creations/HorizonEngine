@@ -21,7 +21,7 @@ Status: **proposal, nothing built.** Waiting for the owner's decision (section 6
 |---|---|
 | ![](landscape-far-water-2026-12-23/before-caldor_kueste.jpg) | ![](landscape-far-water-2026-12-23/before-westbruecke.jpg) |
 
-(Taken by the game's own tools with the same engine commit, D3D12 or Vulkan not recorded. The build repeats them per backend.)
+(D3D12, editor, GI on, same engine commit; from the Catania project. They are taken again per backend once the first step is built.)
 
 ## 2. What the test world needs (measured, CPU only)
 
@@ -102,7 +102,8 @@ Tests: near area + far area = the body's area with no overlap; every inner edge 
 
 **Step 2 (streams on tiles), outline only:** find what makes `buildSurface` grow like that for a stream and fix it, then give stream sheets
 the material's Flow + Stream switches in `LandscapeWorldProxies`. Then far streams, if wanted. Not yet confirmed in the game's own world: the
-Catania pack holds no stream body today, so the reported case was not rebuilt.
+Catania pack holds no stream body today. Its author saw a dry bed at 70290, 36480 with one `stream` body and replaced it with flat reaches; to
+rebuild the case, go back to a stream body in a copy of `F:\Catania\Tools\kartenbau\main.cpp`.
 
 ## Handoff
 
@@ -114,7 +115,9 @@ Catania pack holds no stream body today, so the reported case was not rebuilt.
 - **Not verified:** every GPU statement. A game was running on NN-WS03, so no GPU work was done. The risks of section 5 are read from code
 - **Decisions suggested, not taken:** section 6
 - **Traps:** Release tree is `F:\hwfw` with its own `DEPLOY_DIR`. Copy Catania without `.ad` / `.ad-spiel` (a junction to the real engine
-  content cache), `Export` and `Shots`. The game's camera has a far plane of 60 km, the editor's is 250 km
+  content cache), `Export` and `Shots`. The game's camera has near 0.15 m and far 60 km, the editor's 0.1 m and 250 km. The highest ground is
+  about 3 000 m and can be reached on foot, so the high view is a real one. Before measuring, check for `Catania.exe` and `HorizonEditor.exe`:
+  the Catania session uses the same GPU
 - **Next steps:** 1. owner's answers. 2. `LandscapeFarWater` (map + block meshes) beside `LandscapeWater`, hooked into
   `LandscapeRuntime::updateAt` and `LandscapeWorldProxies::sync`, with its tests. 3. Pictures of Westbruecke, Caldor and a high view on
   D3D12 and Vulkan, then the risks of section 5. 4. Frame times with and without `HE_FAR_WATER=0`, at least three paired runs.
