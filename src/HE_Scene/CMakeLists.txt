@@ -136,6 +136,19 @@ add_library(HorizonScene ${HE_ENGINE_LIB_TYPE}
     src/PhysicsWorld.cpp
 )
 
+# Editor-only: the HorizonCode C++ export (cmake and a compiler behind a shell), the
+# landscape pack builder (its own thread, std::async) and the animation preview. Nothing
+# in the runtime calls them, and in the browser there is no shell and no thread.
+if(HE_PLATFORM_WEB)
+    get_target_property(_he_web_sources HorizonScene SOURCES)
+    list(REMOVE_ITEM _he_web_sources
+        src/AnimationPreview.cpp
+        src/HcCodegen.cpp
+        src/HiddenShell.cpp
+        src/LandscapePackBuild.cpp)
+    set_target_properties(HorizonScene PROPERTIES SOURCES "${_he_web_sources}")
+endif()
+
 target_include_directories(HorizonScene
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
             ${CMAKE_CURRENT_SOURCE_DIR}/vendor

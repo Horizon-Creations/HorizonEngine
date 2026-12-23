@@ -1457,6 +1457,7 @@ static void registerRemovedHorizonRoot(lua_State* L)
 
 // ─── ScriptContext ────────────────────────────────────────────────────────────
 
+#ifndef __EMSCRIPTEN__   // the web build has no Python: nothing to look for, nothing to load
 namespace
 {
 // ── The Python plugin is loaded once per process and NEVER unloaded ──────────
@@ -1512,6 +1513,7 @@ std::filesystem::path thisLibraryDir()
 #endif
 }
 } // namespace
+#endif // __EMSCRIPTEN__
 
 ScriptContext::ScriptContext(HorizonWorld& world)
     : m_world(&world)
@@ -1522,6 +1524,9 @@ ScriptContext::ScriptContext(HorizonWorld& world)
 
 void ScriptContext::loadPythonPlugin()
 {
+#ifdef __EMSCRIPTEN__
+    HE_LOG_ONCE(Script, Info, "%s", "No Python in the web build — Lua only");
+#else
     PythonPlugin& plugin = pythonPlugin();
 
     // Resolve once per process; every later ScriptContext reuses the answer,
@@ -1591,6 +1596,7 @@ void ScriptContext::loadPythonPlugin()
     }
     m_py = std::unique_ptr<IScriptBackend, PyBackendDeleter>(
         backend, PyBackendDeleter{plugin.destroy});
+#endif
 }
 
 void ScriptContext::registerHorizonApi()
