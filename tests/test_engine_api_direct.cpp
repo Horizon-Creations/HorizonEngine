@@ -50,17 +50,20 @@ std::string subgroupOf(const char* id)
 // Groups whose rows are compiled but not RUN here, because running them does
 // something to the machine (dialogs, processes, files, the network, the window)
 // or reads process-wide state that two consecutive calls see differently (a
-// timer handle, a random draw, the clock). A group is a registry group or a
-// public Module.Submodule. The list is asserted below, so it cannot grow
-// without somebody reading this.
+// timer handle, a random draw, the clock, the machine's free memory). A group is
+// a registry group, a public Module.Submodule or one row's id. The list is
+// asserted below, so it cannot grow without somebody reading this.
 const std::set<std::string> kNotRun = {
     "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
-    "Core.Timer", "Net", "Platform.App", "Platform.Clipboard", "Platform.Menu",
+    "Core.Timer", "Net", "Platform.App", "Platform.Clipboard", "Platform.Hardware.ramFreeMB", "Platform.Menu",
     "Platform.Notification", "Platform.Printing", "Platform.Process", "Platform.Tray",
     "Platform.Window",
     "Settings", "Storage", "UI.Cursor", "UI.Dialog", "World.Level", "World.Streaming",
 };
-bool notRun(const char* id) { return kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)); }
+bool notRun(const char* id)
+{
+    return kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)) || kNotRun.count(id);
+}
 
 // A deterministic argument of the pin's type. Ints are the probe entity, so the
 // rows that act on an entity act on a real one in the world pass.
@@ -226,7 +229,8 @@ TEST_CASE("Engine API direct: every engine event's hook has the signature the em
 TEST_CASE("Engine API direct: the groups that are compiled but not run are real groups")
 {
     std::set<std::string> groups;
-    for (const auto& fn : HE::impl::registry()) { groups.insert(groupOf(fn.id)); groups.insert(subgroupOf(fn.id)); }
+    for (const auto& fn : HE::impl::registry())
+        for (const std::string& g : { groupOf(fn.id), subgroupOf(fn.id), std::string(fn.id) }) groups.insert(g);
     for (const std::string& g : kNotRun)
     {
         INFO("group: " << g);
