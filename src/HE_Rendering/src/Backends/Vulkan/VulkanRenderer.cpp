@@ -4754,6 +4754,11 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
         }
         return VK_NULL_HANDLE;
     }
+    // An interface material that blurs what lies behind it has its own pipelines
+    // (GetOrBuildUIMaterialPipeline). Its backdrop is a sampler at binding 9, where a scene's
+    // layout holds a uniform buffer: NVIDIA builds that all the same, AMD answers
+    // VK_ERROR_UNKNOWN. The warm-up asks for every material of the project, so not here.
+    if (frag.find("heBackdrop") != std::string::npos) return VK_NULL_HANDLE;
     // Cache key mixes the shader hash with the render-target + blend variant so LDR (swapchain)
     // / HDR (RGBA16F offscreen) / opaque / transparent pipelines never collide.
     const uint64_t key = hash ^ (hdr ? 0x9E3779B97F4A7C15ULL : 0ULL)
@@ -5027,9 +5032,9 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     }
     if (pr != VK_SUCCESS)
     {
-        HE_LOG_ERROR(RHI, "%s", instanced
-            ? "VulkanRenderer: A4 instanced material pipeline creation failed, its batches draw per instance"
-            : "VulkanRenderer: A4 material pipeline creation failed");
+        HE_LOG_ERROR(RHI, "VulkanRenderer: A4 %s (VkResult %d)", instanced
+            ? "instanced material pipeline creation failed, its batches draw per instance"
+            : "material pipeline creation failed", static_cast<int>(pr));
         pipe = VK_NULL_HANDLE;
     }
     else if (pci.stageCount == 4u)
@@ -14491,16 +14496,19 @@ void VulkanRenderer::createSkyPipeline()
     vkCheck(vkCreatePipelineLayout(m_device, &plci, nullptr, &m_skyPipelineLayout),
             "sky pipeline layout");
 
-    // ── Descriptor pool (k_maxFramesInFlight UBOs + 2 samplers/set: moon + noise) ─
-    // Per frame: the main sky + six reflection-cube faces (2 samplers each) + the clouds-over-geometry set
-    // (3: moon, noise, depth).
-    VkDescriptorPoolSize poolSizes[2]{};
-    poolSizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    poolSizes[0].descriptorCount = k_maxFramesInFlight * 8;
-    poolSizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[1].descriptorCount = k_maxFramesInFlight * (7 * 2 + 3);
+    // ── Descriptor pool ─────────────────────────────────────────────────────
+    // Per frame: the main sky + six reflection-cube faces + the clouds-over-geometry set.
+    // A set takes every binding of its LAYOUT from the pool, also the depth that only the clouds'
+    // set writes. Counted from the layout, because a pool too small only shows on some drivers:
+    // NVIDIA hands the set out all the same, AMD answers VK_ERROR_OUT_OF_POOL_MEMORY.
+    constexpr uint32_t kSkySets = k_maxFramesInFlight * 8;
+    VkDescriptorPoolSize poolSizes[2]{ { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0 },
+                                       { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 0 } };
+    for (const VkDescriptorSetLayoutBinding& b : bindings)
+        for (VkDescriptorPoolSize& size : poolSizes)
+            if (size.type == b.descriptorType) size.descriptorCount += b.descriptorCount * kSkySets;
     VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    dpci.maxSets       = k_maxFramesInFlight * 8;
+    dpci.maxSets       = kSkySets;
     dpci.poolSizeCount = 2;
     dpci.pPoolSizes    = poolSizes;
     vkCheck(vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_skyDSPool), "sky descriptor pool");
