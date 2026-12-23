@@ -13,6 +13,7 @@
 #include <Net/BitStream.h>
 #include <Net/ITransport.h>
 #include <Net/LossyTransport.h>
+#include <Net/SecureTransport.h>
 #include <Project/ProjectSettings.h>
 
 #include <chrono>
@@ -955,12 +956,14 @@ TEST_CASE("net session: the project's multiplayer settings are what host and joi
     mp.reconcileSmoothing    = 8.0f;
     mp.maxPendingInputs      = 32;
     mp.discoverLan           = false;
+    mp.relayAddress          = "relay.test:7777";
     s.setProjectDefaults(mp);
 
     const NetGameSession::HostOptions h = s.defaultHostOptions();
     CHECK(h.port == 40123);
     CHECK(h.maxPlayers == 4u);
     CHECK(h.announceLan == false);
+    CHECK(h.relayAddress == "relay.test:7777");
     CHECK(h.timeoutSec == doctest::Approx(12.0f));
     CHECK(h.replication.tickHz == doctest::Approx(60.0f));
     CHECK(h.replication.worldExtent == doctest::Approx(1024.0f));
@@ -980,6 +983,7 @@ TEST_CASE("net session: the project's multiplayer settings are what host and joi
     // else from the page — it does not open a port or hold seats.
     const NetGameSession::JoinOptions j = s.defaultJoinOptions();
     CHECK(j.timeoutSec == doctest::Approx(12.0f));
+    CHECK(j.relayAddress == "relay.test:7777");
     CHECK(j.replication.tickHz == doctest::Approx(60.0f));
     CHECK(j.replication.maxPendingInputs == std::size_t(32));
 
@@ -1035,4 +1039,91 @@ TEST_CASE("net session: host() and joinDirect() complete over real UDP sockets")
     CHECK(client.localPlayer() == 2u);
     CHECK(host.roster().size() == 2u);
     CHECK(host.stats().joinsAccepted == 1u);
+}
+
+TEST_CASE("net session: a direct join without an answer or with a wrong code ends in Failed, with the reason") {
+    NetGameSession::HostOptions hostOpts = defaultHost();
+    hostOpts.port        = 0;
+    hostOpts.announceLan = false;
+    HorizonWorld   hostWorld, clientWorld;
+    NetGameSession host, client;
+    host.setWorld(&hostWorld);
+    client.setWorld(&clientWorld);
+    if (!host.host(hostOpts)) {
+        MESSAGE("no local UDP socket available: " << host.lastError());
+        return;
+    }
+    const std::uint16_t port = host.boundPort();
+
+    NetGameSession::JoinOptions joinOpts = defaultJoin("Anna");
+    joinOpts.joinCode   = host.joinCode();
+    joinOpts.timeoutSec = 0.5f;
+    std::string expected;
+    SUBCASE("a wrong code") {
+        joinOpts.joinCode = "00000000000000000000000000";
+        expected = "did not accept the join code";
+    }
+    SUBCASE("nobody there") {
+        host.leave();   // the port is free again, and nothing listens on it
+        expected = "could not be reached";
+    }
+    REQUIRE(client.joinDirect("127.0.0.1", port, joinOpts));
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (client.status() == NetGameSession::Status::Connecting &&
+           std::chrono::steady_clock::now() < deadline) {
+        host.update(1.0f / 60.0f);
+        client.update(1.0f / 60.0f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(client.status() == NetGameSession::Status::Failed);
+    INFO(client.lastError());
+    CHECK(client.lastError().find(expected) != std::string::npos);
+
+    // Said once, and a next attempt starts clean.
+    for (int i = 0; i < 5; ++i) client.update(1.0f / 60.0f);
+    int disconnected = 0;
+    NetGameSession::Event e;
+    while (client.takeEvent(e)) disconnected += e.kind == NetGameSession::Event::Kind::Disconnected;
+    CHECK(disconnected == 1);
+    REQUIRE(client.joinDirect("127.0.0.1", port, joinOpts));
+    CHECK(client.status() == NetGameSession::Status::Connecting);
+    CHECK(client.lastError().empty());
+}
+
+TEST_CASE("net session: a host may bring its join code, but not a guessable one") {
+    NetGameSession::HostOptions opts = defaultHost();
+    opts.port        = 0;
+    opts.announceLan = false;
+    HorizonWorld   world;
+    NetGameSession host;
+    host.setWorld(&world);
+
+    for (const char* weak : { "KEPTC0DE0123456789A",                 // 19 characters
+                              "keptc0de0123456789ab",                // lower case is another code
+                              "KEPTCODE0123456789AB",                // O is not in the alphabet
+                              "KEPTC0DE-0123456789-AB" }) {
+        INFO(std::string(weak));
+        opts.joinCode = weak;
+        CHECK_FALSE(host.host(opts));
+        CHECK(host.status() == NetGameSession::Status::Failed);
+        CHECK(host.lastError().find("at least 20 characters") != std::string::npos);
+        CHECK(host.lastError().find(weak) == std::string::npos);   // the log gets this text
+    }
+
+    opts.joinCode = "KEPTC0DE0123456789AB";
+    if (!host.host(opts)) {
+        MESSAGE("no local UDP socket available: " << host.lastError());
+        return;
+    }
+    CHECK(host.joinCode() == opts.joinCode);
+    CHECK(host.lastError().empty());
+
+    // Empty as ever: a new one each time, strong enough to be brought back.
+    opts.joinCode.clear();
+    REQUIRE(host.host(opts));
+    const std::string generated = host.joinCode();
+    CHECK(SecureTransport::isUsableJoinSecret(generated));
+    REQUIRE(host.host(opts));
+    CHECK(host.joinCode() != generated);
 }

@@ -5713,6 +5713,8 @@ void EditorApplication::startPlayNetSession()
 		m_netSession.setProjectDefaults(m_projectManager.currentProject().settings.multiplayer);
 		m_netSession.setProjectAntiCheat(m_projectManager.currentProject().settings.antiCheat);
 	}
+	// The session outlives a Play run; a script's choice must not reach the next one.
+	m_netSession.setUseRelay(true);
 	if (m_playNetIntent == PlayNetIntent::None) return;
 	const PlayNetIntent intent = m_playNetIntent;
 	m_playNetIntent = PlayNetIntent::None;   // one click, one attempt

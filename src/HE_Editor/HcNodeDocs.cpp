@@ -2464,12 +2464,25 @@ namespace
 	  "which is where the seats, the tick rate and the rest come from too. If "
 	  "that is 0 as well the system picks one, and no node reads it back, so a "
 	  "game that tells joiners its port hosts on a fixed one; hand them the Join "
-	  "Code too. Hosting again ends the running session first. Everyone who "
-	  "joins plays in YOUR world: the host decides what really happened." },
+	  "Code too. Leave Join Code empty for a new one each time, or give one the "
+	  "players keep, so that a friend enters it once: at least 20 characters, "
+	  "only digits and capital letters without I, L, O and U, or hosting fails "
+	  "and Session Error says so. Hosting again ends the running session first. "
+	  "Everyone who joins plays in YOUR world: the host decides what really "
+	  "happened." },
+	{ "Net.Session.setUseRelay",
+	  "Whether the next Host Session, Join By Address and Join LAN Session go "
+	  "through the project's relay server (Project Settings, Game, Multiplayer). "
+	  "On is the start value. Off connects directly: the session has a port on "
+	  "this machine and is announced on the local network, so Refresh LAN "
+	  "Sessions finds it and no internet is needed. Stays until it is set again. "
+	  "Changes nothing in a project without a relay server." },
 	{ "Net.Session.joinDirect",
 	  "Joins a session by address and port, with the host's Join Code. The code "
 	  "is not a password you can guess past: without the right one the "
-	  "connection never completes at all." },
+	  "connection never completes. An attempt nobody answers, or one with a "
+	  "wrong code, ends in Failed, and Session Error says which. Through a relay "
+	  "server only the code counts." },
 	{ "Net.Session.joinLan",
 	  "Joins the session at this index in the LAN list (Refresh LAN Sessions "
 	  "first). Same Join Code as a direct join." },
@@ -2483,7 +2496,9 @@ namespace
 	  "wait for it before it hands over to the game." },
 	{ "Net.Session.lastError",
 	  "Why the last host or join attempt failed, in words meant for a player. "
-	  "Empty when nothing has failed." },
+	  "Empty when nothing has failed. While you host through a relay server it "
+	  "says why nobody can join yet (the relay does not answer, or still holds a "
+	  "session with your code) and turns empty once they can." },
 	{ "Net.Session.sessionId",
 	  "This session's short id, for showing to somebody who is about to join. "
 	  "Only the host has it: empty on a client and outside a session." },

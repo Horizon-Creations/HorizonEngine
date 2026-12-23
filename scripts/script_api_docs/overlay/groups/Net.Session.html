@@ -17,7 +17,7 @@
           </p>
           <ul>
             <li>
-              <strong>Hosting.</strong> <code>host(port, name)</code> answers
+              <strong>Hosting.</strong> <code>host(port, name, code)</code> answers
               <code>true</code> once the socket is open; the status is Hosting at once
               and the host's scripts get <code>onSessionStarted</code>. Port 0 takes
               the project's Default port (Project Settings, Game, Multiplayer, 47824 in
@@ -26,14 +26,34 @@
               Hosting again while a session runs ends it first.
             </li>
             <li>
+              <strong>The join code.</strong> Left off, every session gets a new one. A
+              code the players keep, so that a friend enters it once, is the third
+              argument: make it with <code>joinCode()</code> the first time and store
+              it. The engine refuses one that can be guessed
+              (<code>false</code> and <code>lastError()</code>): it needs at least 20
+              characters, only digits and capital letters without I, L, O and U.
+            </li>
+            <li>
+              <strong>Relay server or local network.</strong> With a relay server in the
+              project (Project Settings, Game, Multiplayer) the join code alone finds the
+              host, over the internet, and address and port are ignored.
+              <code>host</code> answers before the relay has taken the session: until
+              then, and whenever the relay is lost, <code>lastError()</code> says why
+              nobody can join, so show the code once it is <code>""</code>. Such a
+              session is not on the LAN list. <code>setUseRelay(false)</code> makes the
+              next <code>host</code>, <code>joinDirect</code> and <code>joinLan</code>
+              go direct instead, without internet.
+            </li>
+            <li>
               <strong>Joining.</strong> <code>joinDirect(address, port, code,
               name)</code> answers <code>true</code> when the attempt has started
               (status Connecting); <code>false</code> for port 0 or above 65535, and
               <code>joinLan</code> for an index with no LAN entry. The client's scripts
               get <code>onConnected</code> once the whole world has arrived (status
-              Joined), the host's get <code>onPlayerJoined(player)</code>. Time an
-              attempt out yourself, as
-              <a href="#ex-Net-Session-joinDirect">the lobby example</a> does.
+              Joined), the host's get <code>onPlayerJoined(player)</code>. An attempt
+              nobody answers ends after the project's Timeout, one with a wrong code at
+              once: status Failed, <code>onDisconnected(Timeout)</code> and the reason in
+              <code>lastError()</code>.
             </li>
             <li>
               <strong>LAN browsing</strong> needs the system's permission to use the
@@ -51,6 +71,11 @@
               scripts get <code>onPlayerLeft(player)</code>, by which time the player's
               name is already empty.
             </li>
+            <li>
+              <strong>Pause.</strong> A session runs on real time: a pause or slow motion
+              on one machine does not hold back what it sends and receives, and while a
+              session runs the game does not pause when its window loses focus.
+            </li>
           </ul>
           <div class="docs-table-wrap">
             <table class="docs-table">
@@ -63,7 +88,7 @@
                 <tr><td><code>playerCount</code> / <code>playerAt</code></td><td>1 / this machine's player</td><td>everybody, in join order</td><td>1: a client knows only itself</td></tr>
                 <tr><td><code>playerName</code></td><td><code>""</code></td><td>every player's</td><td>only its own</td></tr>
                 <tr><td><code>ping</code></td><td>0</td><td>round trip to each client, ms</td><td>always 0</td></tr>
-                <tr><td><code>sessionId</code> / <code>joinCode</code></td><td><code>""</code></td><td>8 / 26 characters</td><td><code>""</code> / <code>""</code></td></tr>
+                <tr><td><code>sessionId</code> / <code>joinCode</code></td><td><code>""</code></td><td>8 characters / the code given to <code>host</code>, else 26 characters</td><td><code>""</code> / <code>""</code></td></tr>
               </tbody>
             </table>
           </div>

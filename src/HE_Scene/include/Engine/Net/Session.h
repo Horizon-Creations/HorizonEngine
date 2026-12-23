@@ -42,13 +42,23 @@ HE_ENGINE_ENUM(DisconnectReason, "Net.Session", Leave, Timeout, Kicked, Rejected
 
 // Open a session on `port` (0 = the project's default, which may let the OS
 // choose); `displayName` is what the others see. Hosting again ends the running one.
-bool host(int port, const std::string& displayName);
+// `joinCode` is a code the players keep, so that they enter it once: at least 20
+// of the characters 0-9 and A-Z without I, L, O, U, or it is refused (false,
+// lastError()). Empty: a new one each time.
+bool host(int port, const std::string& displayName, const std::string& joinCode = {});
+// false: the next host() and join calls go direct although the project has a relay
+// server, so the session is announced on the local network and has an address.
+// true (the start value): over the relay. No effect in a project without one.
+void setUseRelay(bool use);
 // Join by address; `code` is the host's join code (a secret). Port 1..65535.
+// true = the attempt has started. It ends in Joined, or in Failed with lastError().
 bool joinDirect(const std::string& address, int port, const std::string& code, const std::string& displayName);
 // Join the index'th session of the LAN list (lanSessions()).
 bool joinLan(int index, const std::string& code, const std::string& displayName);
 void leave();
 SessionStatus status();
+// Why hosting or joining failed. While hosting over a relay: why nobody can join
+// right now (the relay does not answer, or has not taken the session yet).
 std::string lastError();
 // The host's session id; empty on a client.
 std::string sessionId();

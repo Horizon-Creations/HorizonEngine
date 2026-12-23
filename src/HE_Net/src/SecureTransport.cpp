@@ -40,6 +40,10 @@ constexpr char kKeyLabel[]  = "HN-key-v2";
 constexpr std::uint32_t kDirHostToClient = 1;
 constexpr std::uint32_t kDirClientToHost = 2;
 
+// SecureTransport::failure() for the one cause a player can act on. Also when
+// the host's rejection itself did not arrive before the link closed.
+constexpr char kCodeNotAccepted[] = "the host did not accept the join code";
+
 // Fill with CSPRNG bytes, falling back to std::random_device when no crypto
 // backend is compiled in (nonces must still be unpredictable).
 void fillRandom(std::uint8_t* out, std::size_t n) {
@@ -90,10 +94,16 @@ void makeGcmNonce(std::uint8_t out[12], std::uint32_t direction, std::uint64_t c
 
 // ─── Construction ────────────────────────────────────────────────────────────
 
+// Crockford-ish base32 without I/L/O/U — unambiguous when read aloud or
+// retyped from a screen share. 26 chars ≈ 128 bits.
+static constexpr char kAlphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+bool SecureTransport::isUsableJoinSecret(const std::string& secret) {
+    return secret.size() >= kMinJoinSecret &&
+           secret.find_first_not_of(kAlphabet) == std::string::npos;
+}
+
 std::string SecureTransport::generateJoinSecret() {
-    // Crockford-ish base32 without I/L/O/U — unambiguous when read aloud or
-    // retyped from a screen share. 26 chars ≈ 128 bits.
-    static constexpr char kAlphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     std::uint8_t raw[16];
     fillRandom(raw, sizeof(raw));
 
@@ -186,6 +196,12 @@ void SecureTransport::drainInner() {
             // a link that died mid-handshake was never visible.
             const bool wasVisible =
                 (it != m_peers.end() && it->second.state == HandshakeState::Established);
+            if (!wasVisible && m_failure.empty()) {
+                m_failure = it == m_peers.end() ? "the host could not be reached"
+                          : it->second.state == HandshakeState::AwaitingAccept
+                              ? kCodeNotAccepted
+                              : "the connection broke off";
+            }
             if (it != m_peers.end()) m_peers.erase(it);
             if (wasVisible) {
                 HE_LOG_INFO(Net, "Authenticated peer disconnected (conn %llu)",
@@ -413,7 +429,7 @@ void SecureTransport::handleHandshake(ConnectionId conn, Peer& p,
     if (msg == kMsgReject) {
         HE_LOG_WARN(Net, "Host rejected us on conn %llu — the join code is most likely wrong",
                     static_cast<unsigned long long>(conn));
-        failPeer(conn, p, "rejected by host");
+        failPeer(conn, p, kCodeNotAccepted);
         return;
     }
 
@@ -430,6 +446,7 @@ void SecureTransport::failPeer(ConnectionId conn, Peer& p, const char* reason) {
                 static_cast<unsigned long long>(conn),
                 static_cast<int>(p.state), reason ? reason : "unspecified");
     p.state = HandshakeState::Failed;
+    if (reason) m_failure = reason;
     if (m_inner) m_inner->disconnect(conn);
     m_peers.erase(conn);
     // Nothing is emitted upward: an unauthenticated peer was never visible, so

@@ -128,6 +128,11 @@ public:
 		// relay under an id derived from the join code, and the session runs
 		// over that TCP link. Ignored by hostOn().
 		std::string relayAddress;
+
+		// The join code to use, or empty for a generated one. For players who
+		// keep one between sessions; host() refuses a guessable one
+		// (SecureTransport::isUsableJoinSecret). Ignored by hostOn().
+		std::string joinCode;
 	};
 
 	struct JoinOptions
@@ -209,9 +214,17 @@ public:
 	HostOptions defaultHostOptions() const;
 	JoinOptions defaultJoinOptions() const;
 
+	// Off = host() and joinDirect() (joinLan() too) go direct although a relay
+	// address is set, in the project or by HE_NET_RELAY: the player's choice
+	// between "Internet" and "home network". Read when a session is opened, kept
+	// until it is set again.
+	void setUseRelay(bool on) { m_useRelay = on; }
+
 	// ── Lifecycle ────────────────────────────────────────────────────────────
-	// Sockets: open a port, secure it, start the session. The join code is
-	// generated here and read back with joinCode().
+	// Sockets: open a port, secure it, start the session. The join code is the
+	// one the options name or generated here, and read back with joinCode().
+	// Through a relay this is true before the relay has taken the session:
+	// lastError() says so until it has, and again whenever it loses it.
 	bool host(const HostOptions& options);
 	// Sockets: connect, authenticate with the code, send the Hello.
 	bool joinDirect(const std::string& address, std::uint16_t port, const JoinOptions& options);
@@ -408,6 +421,8 @@ private:
 	void   completeJoin(HE::Net::ConnectionId conn, HE::Net::Game::PlayerId player);
 	void   onPeerGone(HE::Net::ConnectionId conn, DisconnectReason reason);
 	void   reapSeveredLinks();
+	// Through a relay: m_error says while the relay does not hold the session.
+	void   noteRelayState();
 
 	// Client
 	void   sendHello();
@@ -491,10 +506,16 @@ private:
 	HE::Net::UdpTransport*        m_udp = nullptr;
 	// host()/joinDirect() went through a relay server (HostOptions::relayAddress).
 	bool                          m_viaRelay = false;
-	// That relay link, non-owning like m_udp, for its refusal reason: a join the
-	// relay turns down (nobody hosts that code) dies inside the secure layer
-	// before it is a connection, and would otherwise sit in Connecting for good.
+	bool                          m_useRelay = true;   // see setUseRelay
+	// That relay link, non-owning like m_udp, for its reasons: a join the relay
+	// turns down (nobody hosts that code) dies inside the secure layer before it
+	// is a connection, and a host the relay has not taken looks like one nobody
+	// has joined yet.
 	HE::Net::RelayTransport*      m_relayLink = nullptr;
+	// Client: the secure layer of a direct or relayed join, non-owning, for
+	// SecureTransport::failure(). Without it a join that gets no answer, or has
+	// the wrong code, would sit in Connecting for good.
+	HE::Net::SecureTransport*     m_secureLink = nullptr;
 
 	// The project's Multiplayer page, copied at the moment it was handed over.
 	// Default-constructed until somebody does, which is the behaviour every

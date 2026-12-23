@@ -22,7 +22,9 @@ int id(const ::Engine::Entity& e)    { return static_cast<int>(e.id()); }
 
 // ── Session ──────────────────────────────────────────────────────────────────
 namespace Net::Session {
-bool host(int port, const std::string& displayName) { return ne::host(detail::ctx(), port, displayName); }
+bool host(int port, const std::string& displayName, const std::string& joinCode)
+{ return ne::host(detail::ctx(), port, displayName, joinCode); }
+void setUseRelay(bool use)   { ne::setUseRelay(detail::ctx(), use); }
 bool joinDirect(const std::string& address, int port, const std::string& code, const std::string& displayName)
 { return ne::joinDirect(detail::ctx(), address, port, code, displayName); }
 bool joinLan(int index, const std::string& code, const std::string& displayName)

@@ -3877,7 +3877,9 @@ NetGameSession::JoinOptions joinOptions(const NetGameSession& s, const std::stri
 }
 } // namespace
 
-bool host(Ctx& c, int port, const std::string& displayName)
+void setUseRelay(Ctx& c, bool use) { if (NetGameSession* s = any(c)) s->setUseRelay(use); }
+
+bool host(Ctx& c, int port, const std::string& displayName, const std::string& joinCode)
 {
     NetGameSession* s = any(c);
     if (!s) return false;
@@ -3886,6 +3888,7 @@ bool host(Ctx& c, int port, const std::string& displayName)
     NetGameSession::HostOptions o = s->defaultHostOptions();
     if (port > 0 && port < 65536) o.port = static_cast<std::uint16_t>(port);
     o.displayName = displayName.empty() ? std::string("Host") : displayName;
+    o.joinCode    = joinCode;
     return s->host(o);
 }
 
@@ -8645,8 +8648,12 @@ const std::vector<ApiFn>& registry()
             (void)engineEnumKey<Se::DisconnectReason>();
 
             // Session: opening, joining, the LAN list and the roster.
-            row("Net.Session.host", "Session", true, { {"port", P::Int}, {"displayName", P::String} }, {{"ok", P::Bool}},
-                [B](Ctx&, const VV& a){ return B(Se::host(aI(a, 0), aS(a, 1))); });
+            // joinCode came later: a saved Host Session node still sends two arguments.
+            row("Net.Session.host", "Session", true,
+                { {"port", P::Int}, {"displayName", P::String}, {"joinCode", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Se::host(aI(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Net.Session.setUseRelay", "Session", true, { {"use", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Se::setUseRelay(aB(a, 0)); return VV{}; });
             row("Net.Session.joinDirect", "Session", true,
                 { {"address", P::String}, {"port", P::Int}, {"code", P::String}, {"displayName", P::String} },
                 {{"ok", P::Bool}},
@@ -9841,6 +9848,7 @@ const std::vector<ApiFn>& registry()
             { "Net.AntiCheat.AntiCheatReport.reason", "Report Reason" },
             { "Net.AntiCheat.AntiCheatReport.respond", "Respond To Report" },
             { "Net.Session.host", "Host Session" },          { "Net.Session.joinDirect", "Join By Address" },
+            { "Net.Session.setUseRelay", "Set Use Relay" },
             { "Net.Session.joinLan", "Join LAN Session" },   { "Net.Session.leave", "Leave Session" },
             { "Net.Session.status", "Session Status" },      { "Net.Session.lastError", "Session Error" },
             { "Net.Session.sessionId", "Session Id" },       { "Net.Session.joinCode", "Join Code" },

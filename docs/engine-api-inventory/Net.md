@@ -87,7 +87,8 @@ Offline defaults stay: isAuthority = true, isClient = false, localPlayer = 1, pl
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
-| net.host | host(port: Int, displayName: String) -> ok: Bool (exec) | Engine::Net::Session::host | host(port: int, displayName: String) -> bool | Host Session | keep (done, step 9) | Port 0 = project default (may be OS-assigned). Hosting again ends the running session. |
+| net.host | host(port: Int, displayName: String) -> ok: Bool (exec) | Engine::Net::Session::host | host(port: int, displayName: String, joinCode: String = "") -> bool | Host Session | keep (done, step 9) | Port 0 = project default (may be OS-assigned). Hosting again ends the running session. joinCode (2026-12-23): empty = generated; else at least 20 characters of the generator's alphabet, or refused with lastError. |
+| - | (new, 2026-12-23) | Engine::Net::Session::setUseRelay | setUseRelay(use: bool) -> void | Set Use Relay | new | false: the next host/join goes direct although the project has a relay server. Default true, kept until set again. |
 | net.joinDirect | joinDirect(address: String, port: Int, code: String, displayName: String) -> ok: Bool (exec) | Engine::Net::Session::joinDirect | joinDirect(address: String, port: int, code: String, displayName: String) -> bool | Join By Address | keep (done, step 9) | Port 1..65535. code is a secret. |
 | net.joinLan | joinLan(index: Int, code: String, displayName: String) -> ok: Bool (exec) | Engine::Net::Session::joinLan | joinLan(index: int, code: String, displayName: String) -> bool | Join LAN Session | keep (done, step 9) | index from refreshLan list. |
 | net.leave | leave() -> void (exec) | Engine::Net::Session::leave | leave() -> void | Leave Session | keep (done, step 9) |  |

@@ -3439,7 +3439,8 @@ TEST_CASE("Net.Session: the neutral answers are what makes one graph run online 
         return nullptr;
     };
     for (const char* id : { "Net.Session.host", "Net.Session.joinDirect", "Net.Session.joinLan",
-                            "Net.Session.leave", "Net.Session.refreshLan", "Net.Session.kick" })
+                            "Net.Session.setUseRelay", "Net.Session.leave", "Net.Session.refreshLan",
+                            "Net.Session.kick" })
     {
         const HE::impl::ApiFn* f = row(id);
         REQUIRE_MESSAGE(f != nullptr, id);
@@ -3505,6 +3506,38 @@ TEST_CASE("Net.Session: the neutral answers are what makes one graph run online 
         CHECK_FALSE(row("Net.Session.isClient")->invoke(c, {})[0].b);
         CHECK(row("Net.Session.status")->invoke(c, {})[0].i == 0);
         CHECK(row("Net.Session.joinCode")->invoke(c, {})[0].s.empty());
+    }
+
+    SUBCASE("host takes the join code as a third argument, and setUseRelay turns the relay off")
+    {
+        HorizonWorld   world;
+        NetGameSession s;
+        s.setWorld(&world);
+        HE::ProjectMultiplayerSettings mp;
+        mp.defaultPort  = 0;       // whatever the OS has free
+        mp.discoverLan  = false;   // no broadcast from a test
+        mp.relayAddress = "127.0.0.1:1";
+        s.setProjectDefaults(mp);
+        Ctx c;
+        c.net = &s;
+        const auto host = [&](std::vector<Value> args) { return row("Net.Session.host")->invoke(c, args)[0].b; };
+
+        CHECK_FALSE(host({ Value::ofInt(0), Value::ofString("Anna"), Value::ofString("letmein") }));
+        CHECK(row("Net.Session.lastError")->invoke(c, {})[0].s.find("too easy to guess") != std::string::npos);
+
+        row("Net.Session.setUseRelay")->invoke(c, { Value::ofBool(false) });
+        const std::string kept = "KEPTC0DE0123456789AB";
+        if (!host({ Value::ofInt(0), Value::ofString("Anna"), Value::ofString(kept) }))
+        {
+            MESSAGE("no local UDP socket available: " << s.lastError());
+            return;
+        }
+        CHECK_FALSE(s.viaRelay());
+        CHECK(row("Net.Session.joinCode")->invoke(c, {})[0].s == kept);
+        // A node or script from before the third argument: a generated code.
+        REQUIRE(host({ Value::ofInt(0), Value::ofString("Anna") }));
+        CHECK(row("Net.Session.joinCode")->invoke(c, {})[0].s != kept);
+        s.leave();
     }
 
     SUBCASE("owner and isLocallyControlled read the component, not the session")

@@ -23,8 +23,9 @@ per-peer send loop for every transport that does not fan out.
   stream).
 - Address text: `parseRelayAddress("host:port" | "[v6]:port" | "host")`,
   default port 7777. `HE_NET_RELAY=<addr>` overrides every setting,
-  `HE_NET_RELAY=off` forces peer-to-peer (`effectiveRelayAddress`). The test
-  runner unsets it.
+  `HE_NET_RELAY=off` forces peer-to-peer (`effectiveRelayAddress`). One thing
+  is stronger: a game script's `Engine.Net.Session.setUseRelay(false)` goes
+  direct whatever is set. The test runner unsets the variable.
 - **Collaboration** (editor): Preferences > Team > *Team Server
   (host:port)* (was Collaboration > Relay Server before topic 197; the team
   server is the relay), stored as `CollabRelayAddress` in the editor config. With an

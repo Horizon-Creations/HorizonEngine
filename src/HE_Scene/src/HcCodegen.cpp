@@ -1441,11 +1441,15 @@ private:
                 n.hasArg != fn->isExec)
             {
                 warn("engine call '" + n.s + "' re-mirrored from the registry (stale asset)");
+                // A row that gained a parameter has moved every pin behind it.
+                const HorizonCode::LinkRemapSnapshot before =
+                    HorizonCode::captureLinkRemapSnapshot(m_g, { n.id });
                 n.hasArg = fn->isExec;
                 n.params.clear();
                 for (const auto& p : fn->params)  n.params.push_back(HE::impl::toFuncParam(p));
                 n.results.clear();
                 for (const auto& r : fn->results) n.results.push_back(HE::impl::toFuncParam(r));
+                HorizonCode::remapLinksFromSnapshot(m_g, before);
             }
         }
 
