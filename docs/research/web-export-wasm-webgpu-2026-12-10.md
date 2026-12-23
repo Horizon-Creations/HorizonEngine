@@ -237,7 +237,7 @@ WebGL2-Fallback.
   - Nur Editor (`src/HE_Scene/CMakeLists.txt`, Block `HE_PLATFORM_WEB`): `AnimationPreview`, `HcCodegen`, `HiddenShell`,
     `LandscapePackBuild` fehlen im Web-Archiv. Kein anderes Objekt der Lib braucht ein Symbol daraus (`llvm-nm`).
 - **Kein Guard nötig (Liste aus Schritt 3 geprüft):** `EngineApi.cpp` (HTTP) und `AntiCheatTelemetry.cpp` starten ihren Thread nur, wenn
-  `httpsAvailable()` wahr ist, im Web ist es falsch. Jolt legt unter wasm keine Threads an
+  `httpsAvailable()` wahr ist, im Web ist es falsch (`setPost` umgeht das, es rufen nur Tests auf). Jolt legt unter wasm keine Threads an
   (`JobSystemThreadPool::StartThreads`), `setThreadCount(4)` ist also ungefährlich; Log und Statistik nennen dann trotzdem 4.
 - **Verified:** Das ganze Archiv (`--whole-archive`) linkt ohne offene Symbole und läuft in node: von 1109 Fällen aus 75 HE_Scene-Testdateien
   (plus vier Web-Fällen: Python aus, Physik mit 4 Threads, HTTP, Audio ohne Gerät) sind 1083 grün. Rot: 4 Telemetrie-Fälle, die ihre
@@ -246,10 +246,13 @@ WebGL2-Fallback.
   `ctest -j6` 417 von 418 grün, Python-Tests eingeschlossen; `test_landscape_world_ui` lief dabei in das von Hand gesetzte
   Limit von 300 s und ist ohne Limit grün (16 von 16).
 - **Not verified:** im Browser (nur node), Ton über Web Audio (nur `init(true)` ohne Gerät), Debug-Build, Windows und Linux (CI).
-  36 weitere HE_Scene-Testdateien liefen nicht unter wasm, sie brauchen Editor-Header.
+  36 weitere HE_Scene-Testdateien bauten im Testprojekt nicht: Header aus Editor oder Tools fehlen dort,
+  oder ein Define (`HE_EDITOR_DEPS_DIR`), eine scheitert an einem doppelten doctest-Makro. Kein Fehler lag in einem Engine-Header.
 - **Traps:**
   - Prozedurale Landschaft (`ProceduralLandscapeSource`) rechnet im Web auf dem einen Thread im Frame: ein Testfall brauchte 11 s,
     82 % davon Rauschen (`fbm`). Gebackene Packs nehmen; sonst ruckelt das Spiel beim Kachelladen.
+  - Bekommt das Web ein HTTPS-Backend (fetch), werfen `EngineApi.cpp:3680` und `AntiCheatTelemetry.cpp:184` beim ersten
+    Request: beide starten dann ihren Thread. Den Weg ohne Thread mit dem Backend zusammen bauen.
   - `HE_Net` nutzt unter Emscripten POSIX-Sockets über WebSockets; in node fehlt dafür das Modul `ws`.
 - **Pending für Schritt 5:** `GameApplication.cpp:472` (Audio-Init, `std::async`), `SkyNoise3D.cpp:43` (HE_Rendering).
 - **Next steps:** 1. Schritt 5: Hauptschleife und Fenster. 2. `src/HE_Game/CMakeLists.txt`: Web-Zweig mit `WHOLE_ARCHIVE` (Handoff Schritt 2).
