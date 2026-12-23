@@ -1,0 +1,56 @@
+# Foliage with several materials, and tree cards under ray-traced sun shadows
+
+Two faults seen while building a game with forests on a tile landscape (D3D12 and Vulkan, deferred, GI on).
+
+## 1. A tree without a layer material was grey-blue
+
+`FoliageExtract.cpp` put only the layer's material on its clusters. With none, the draw carried a null material: the
+backends then shade with the built-in shader and the mesh's own texture, one for bark and leaves, and no material graph runs.
+
+A level whose material neither it nor the layer names now takes the mesh's own materials by the rules of an entity
+(`HE::meshOwnMaterials` in `RenderExtractor.cpp`, over `resolveEntitySlots`):
+
+- several sections: `RenderObject::sections`, so `GeometryPass` makes one instanced draw per section over the same plants
+- one section: that section's material on the whole draw (a null material would still miss the graph)
+- a slot that names no material falls back to the slot of the layer's own mesh, as an entity's detail level does
+
+Unchanged: a layer material replaces every section, and a level without a material takes the layer's.
+Looked up once per mesh and extract (a tile landscape has one component per tile and layer), and part of the replay key,
+so a material that arrives late shows up under a standing camera.
+
+## 2. A tree card stood in a box
+
+**Not a foliage fault and not a missing mask in the picture.** The card was cut out; its *sun shadow* was a box. Same view, same
+editor: GI off = no boxes, GI on = boxes. An entity with the same card gets them too. Two causes in the GI pre-pass (position and
+normal of what the camera sees, where the shadow rays start):
+
+1. It drew Masked surfaces solid. Every pixel of the card's rectangle got the shadow of the card, also where the picture shows the
+   ground behind it (open point in `gi-rendering-gaps-2026-12-22.md`).
+2. It wrote the triangle's normal. The shadow kernel answers "dark" for a surface that faces away from the sun, so every plane of a
+   crossed card that does was black, although its graph lights it with an upward normal.
+
+D3D12 and Vulkan now draw Masked surfaces there with the material's own mask, and behind it the position and the normal **the
+material shades with** (`MaterialShaderLibrary::maskedGiFragment`: the G-buffer fragment up to its `heN`).
+`HE_MASKED_SHADOWS=0` is the A/B, as for the shadow maps.
+
+## Handoff
+
+- **Topic / step:** foliage materials per section, Masked surfaces in the GI pre-pass; single step
+- **Branch / commit:** `claude/happy-burnell-bd1a78`, based on `release/0.9.0` 3837780c3 (pushed: no)
+- **Done:** see above
+- **Files a reader must open:** `FoliageExtract.cpp` (`OwnMaterialCache`, `levelsOf`, `addToKey`), `RenderExtractor.cpp`
+  (`meshOwnMaterials`), `MaterialShaderLibrary.cpp` (`maskedGiFragment`), `D3D12Renderer.cpp` (`runGiShadow`, `shadowMaterial`),
+  `VulkanRenderer.cpp` (`runGi`, `shadowMaterial`)
+- **Verified:** he_tests 7014 of 7014 (22 skipped); the three new foliage cases fail with the material lookup switched off. D3D12 on WARP
+  (software) in a copy of the game that showed the faults, same view, old and new editor: trees and cards of a layer without a material
+  have their colours, the boxes are gone with a card material and with none
+- **Not verified:** Vulkan at run time (its shaders compile in the tests, no picture), D3D12 on a real GPU, frame times: the machine's GPU was
+  in use
+- **Decisions taken:** the normal of the material, not of the triangle, for Masked surfaces only (solid meshes keep theirs)
+- **Pending, not done:** D3D11, OpenGL and Metal still draw Masked surfaces solid in their GI pre-pass (the same fault there);
+  the SSAO position pre-pass draws them solid on every backend; an ENTITY whose mesh has one section and no `MaterialComponent`
+  still draws without its material's graph
+- **Traps:** `HE_D3D_ADAPTER=1414` runs D3D12 on WARP (no GPU needed; GI then needs `HE_GI_FORCE_SW=1` and reflections off). A scene
+  with a `terrain` component is converted to a tile landscape on opening and everything moves by half its size. Camera angles in
+  `Saved/EditorView.json` are radians.
+- **Next steps:** 1. the same pre-pass in D3D11 and OpenGL (`shadowMaterial` / `drawMaskedDepth` are there), then Metal on a Mac.
