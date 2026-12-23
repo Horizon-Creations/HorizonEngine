@@ -16,7 +16,31 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#  include <windows.h>   // GetProcessTimes
+#endif
+
 namespace {
+// Milliseconds since the operating system started this process. That is the wait
+// the player has: loading the engine's libraries comes before main().
+// shortcut: other systems count from this library's load, a few ms late; read the
+// process's own start time there once somebody measures on one.
+const std::chrono::steady_clock::time_point g_libraryLoaded = std::chrono::steady_clock::now();
+double msSinceProcessStart()
+{
+#ifdef _WIN32
+	FILETIME created{}, exited{}, kernel{}, user{}, now{};
+	if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+	{
+		GetSystemTimePreciseAsFileTime(&now);
+		const auto ticks = [](const FILETIME& f) {
+			return (static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+		return static_cast<double>(ticks(now) - ticks(created)) * 1e-4;
+	}
+#endif
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_libraryLoaded).count();
+}
+
 const char* rhiName(HE::RendererBackend api)
 {
 	switch (api)
@@ -221,11 +245,88 @@ namespace HE
 		HE::Log::closeLogFile();
 	}
 
-	void Application::closeSplash()
+	bool Application::splashTakesEvent(const SDL_Event& e)
+	{
+		SDL_Window* const front = m_splash.window();
+		const SDL_WindowID id = front ? SDL_GetWindowID(front) : 0;
+		if (id && e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST && e.window.windowID == id)
+		{
+			// The splash's own window comings and goings mean nothing to the application:
+			// its focus loss would pause a game that is only just starting. Except that
+			// somebody who closes it means the program behind it.
+			if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) m_window->RequestClose();
+			return true;
+		}
+		switch (e.type)
+		{
+		// Pressed at the loading picture, so meant for nobody. Files that were dropped
+		// or opened with the program are not in this list: those are for it.
+		case SDL_EVENT_KEY_DOWN:          case SDL_EVENT_KEY_UP:
+		case SDL_EVENT_TEXT_INPUT:        case SDL_EVENT_TEXT_EDITING:
+		case SDL_EVENT_MOUSE_MOTION:      case SDL_EVENT_MOUSE_WHEEL:
+		case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
+		case SDL_EVENT_FINGER_DOWN:       case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_MOTION:
+			return true;
+		default: return false;
+		}
+	}
+
+	void Application::holdLoadingScreen(bool hold)
 	{
 		if (!m_splash.isOpen()) return;
+		m_splashLife.hold(hold);
+		HE_LOG_INFO(Core, "[startup] splash %s by the game, %.0f ms since process start",
+		            hold ? "held" : "released", msSinceProcessStart());
+	}
+
+	void Application::stepSplash(bool presented, double frameSeconds)
+	{
+		if (!m_splash.isOpen()) return;
+		const double now = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
+		if (presented)
+		{
+			m_splashLife.framePresented(now, frameSeconds, m_contentManager.asyncInFlightCount() > 0);
+			m_splash.setStatus("Loading", -1.0f, 0.97f);
+		}
+		if (!m_splashLife.done(now)) { m_splash.repaintIfDue(); return; }
+		m_splash.setStatus("Ready", 1.0f);
+		closeSplash(m_splashLife.reason());
+	}
+
+	void Application::closeSplash(const char* why)
+	{
+		if (!m_splash.isOpen()) return;
+		SDL_Window* const front = m_splash.window();
+		SDL_Window* const back  = m_window ? m_window->GetNativeWindow() : nullptr;
+		bool away = false;
+		if (front && back && !(SDL_GetWindowFlags(back) & SDL_WINDOW_HIDDEN))
+		{
+			// The application's window takes the focus BEFORE the splash goes, or the
+			// system hands it to some other program for a moment. Not when the player
+			// has gone to another program meanwhile: that one keeps it.
+			SDL_PumpEvents();
+			away = !((SDL_GetWindowFlags(front) | SDL_GetWindowFlags(back)) & SDL_WINDOW_INPUT_FOCUS);
+			if (!away) SDL_RaiseWindow(back);
+		}
 		const bool wasGL = m_splash.usedGL();
 		m_splash.close();
+		HE_LOG_INFO(Core, "[startup] splash closed: %s, %.0f ms since process start%s",
+		            why, msSinceProcessStart(), away ? ", another program has the focus" : "");
+		// What was typed and clicked until now goes with it.
+		SDL_ResetKeyboard();
+		SDL_PumpEvents();
+		SDL_FlushEvents(SDL_EVENT_KEY_DOWN, SDL_EVENT_TEXT_INPUT);
+		SDL_FlushEvents(SDL_EVENT_MOUSE_MOTION, SDL_EVENT_MOUSE_WHEEL);
+		SDL_FlushEvents(SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_MOTION);
+		if (away)
+		{
+			// This window never had the focus, so nothing tells the application that it
+			// is in the background. SDL reports the gain when the player comes back.
+			SDL_Event e{};
+			e.type            = SDL_EVENT_WINDOW_FOCUS_LOST;
+			e.window.windowID = SDL_GetWindowID(back);
+			SDL_PushEvent(&e);
+		}
 		// Destroying the splash's 2D renderer destroys whatever context it made
 		// current, and on the OpenGL backend that can leave NO context bound —
 		// the engine's next GL call would then go nowhere. Re-binding ours is
@@ -352,21 +453,18 @@ namespace HE
 			SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0");
 		}
 
-		// The splash goes up before anything else can take a second: on this
-		// machine the Metal renderer alone needs ~1.2 s (a Debug build ~80 s),
-		// and until now that time was spent staring at an empty window.
-		m_splash.open(cfg.splash);
-		m_splash.setStatus("Opening window", 0.05f);
-
 		WindowProps wp = cfg.windowprops;
 		wp.api = cfg.backend;
-		// Hold the primary window back while the splash is up. Nothing draws
-		// into it until the first frame anyway, and the renderer initialises
-		// against a hidden window just as well as a visible one.
-		wp.startHidden = wp.startHidden || m_splash.isOpen();
+		// The primary window first, but unseen: the splash takes its place, and only
+		// a window that exists has one (the display scale, the clamp to the usable
+		// screen and the window manager all have a say in it). Creating it costs
+		// little; everything that takes a second comes after the splash.
+		wp.startHidden = wp.startHidden || SplashScreen::wanted(cfg.splash);
+		m_splash.preload(cfg.splash);
 		m_window = std::make_unique<Window>(wp);
 		m_window->SetEventCallback([this](const SDL_Event& e)
 		{
+			if (m_splash.isOpen() && splashTakesEvent(e)) return;
 #if HE_FEATURE_PROFILER_CAPTURE
 			// HE_PERF_INPUT_LATENCY_HZ's own events stop here (no-op when off).
 			if (g_inputLatency.take(e)) return;
@@ -435,12 +533,47 @@ namespace HE
 
 		switch (cfg.windowprops.mode)
 		{
-			case WindowMode::Fullscreen: m_window->SetFullscreen(true);  break;
+			case WindowMode::Fullscreen:
+				// The exclusive mode first: SDL uses it the moment the window goes fullscreen.
+				if (wp.fullscreenWidth > 0)
+					m_window->SetFullscreenMode(wp.fullscreenWidth, wp.fullscreenHeight, wp.fullscreenRefreshRate);
+				m_window->SetFullscreen(true);
+				break;
 			case WindowMode::Borderless: m_window->SetBorderless(true);  break;
 			default: break;
 		}
 
-		m_splash.setStatus("Initialising renderer", 0.15f);
+		// ── The splash ───────────────────────────────────────────────────────
+		// Up before anything else can take a second: a renderer alone needs one to
+		// four, and until now that time was spent staring at an empty window.
+		const StartupClock::time_point splashT0 = StartupClock::now();
+		m_splashLife = SplashLife(/*untilCalm=*/cfg.splash.style == SplashStyle::Fullscreen);
+		if (m_splash.open(cfg.splash, m_window->GetNativeWindow()))
+		{
+			HE_LOG_INFO(Core, "[startup] splash presented: %.0f ms since process start (opened in %.1f ms)",
+			            msSinceProcessStart(), startupMs(splashT0));
+			if (m_splash.style() == SplashStyle::Fullscreen)
+			{
+				// The game's window goes up at once, covered: it has its final size before
+				// the renderer builds anything for it, and nothing has to appear later.
+				// The panel does not cover it, so there it waits for the end of OnInit.
+				m_window->ShowBehind(m_splash.window());
+				m_splash.placeOver(m_window->GetNativeWindow());
+				// The game decides about the cursor in its OnInit; over the picture it is
+				// only in the way.
+				if (m_splash.window()) SDL_HideCursor();
+				wp.startHidden = false;
+			}
+		}
+		else if (wp.startHidden && !cfg.windowprops.startHidden)
+		{
+			// It was to open and could not: then the window itself, as without one.
+			m_window->Show();
+			wp.startHidden = false;
+		}
+		m_window->InitGamepads();
+
+		m_splash.setStatus("Initialising renderer", 0.04f, 0.38f);
 		HE_LOG_INFO(Core, "[startup] app phase=window+splash ms=%.1f", startupMs(startupT0));
 		const StartupClock::time_point rendererT0 = StartupClock::now();
 		// The GPU choice (Thema 337), read before the renderer exists: the backends that can pick an adapter
@@ -490,20 +623,21 @@ namespace HE
 			// Before the message box, not after: the splash is always-on-top and
 			// would sit squarely over the one dialog that explains why there is
 			// no editor. RAII would take it down too late.
-			closeSplash();
+			closeSplash("the renderer failed");
 			HE_LOG_CRIT(Core, "%s", e.what());
 			showErrorBox("Renderer Init Failed", e.what());
 			return 1;
 		}
 
-		m_splash.setStatus("Starting up", 0.35f);
+		m_splash.setStatus("Starting up", 0.38f, 0.46f);
 		const StartupClock::time_point onInitT0 = StartupClock::now();
 		OnInit();
 		HE_LOG_INFO(Core, "[startup] app phase=OnInit ms=%.1f", startupMs(onInitT0));
 		HE_LOG_INFO(Core, "%s", "OnInit complete — entering main loop");
 
-		m_splash.setStatus("Ready", 1.0f);
-		closeSplash();
+		// The splash STAYS: the first frames build the pipelines and take as long
+		// again as everything before them. stepSplash() takes it down.
+		m_splash.setStatus("Drawing the first frame", 0.46f, 0.72f);
 		// In hidden mode the window was created hidden regardless of startHidden
 		// and Show() declines, so a hidden run stays hidden past this line.
 		if (wp.startHidden) m_window->Show();
@@ -1019,6 +1153,7 @@ namespace HE
 			catch (const std::exception& e)
 			{
 				HE_LOG_ERROR(Core, "%s", e.what());
+				closeSplash("a frame failed");   // it would cover the box
 				showErrorBox("Render Error", e.what());
 				m_running = false;
 				break;
@@ -1064,6 +1199,7 @@ namespace HE
 					HE_LOG_INFO(Core, "[startup] app slow frame=%llu busyMs=%.1f (%.1f since Run)",
 					            static_cast<unsigned long long>(m_frameIndex), busyMs, startupMs(startupT0));
 			}
+			stepSplash(present, static_cast<double>(SDL_GetTicksNS() - nowTick) * 1e-9);
 
 			// Pull per-frame GPU timing + render counters from the backend while a
 			// capture records (full per-pass) OR the editor's live HUD is open (cheap
@@ -1148,7 +1284,8 @@ namespace HE
 			// once on every later call. Restoring the window waits at most one
 			// interval.
 			{
-				bool unseen = m_window->IsInBackground();
+				// Covered by its own loading picture is not "nobody can see it": it is loading.
+				bool unseen = m_window->IsInBackground() && !m_splash.window();
 				for (const auto& [id, win] : m_secondaryWindows)
 					unseen = unseen && win->IsInBackground();
 				const uint64_t interval = backgroundFrameInterval();
@@ -1177,6 +1314,9 @@ namespace HE
 		g_inputLatency.stop();
 		g_inputLatency.report("final");
 #endif
+		// Before anything takes its time shutting down, and before the primary window
+		// goes, which would take the splash's window with it.
+		closeSplash("the application ends");
 		HE_LOG_INFO(Core, "%s", "Main loop exited — shutting down");
 		SDL_RemoveEventWatch(lifecycleWatch, this);
 		OnShutdown();

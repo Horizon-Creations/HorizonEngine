@@ -391,6 +391,9 @@ add_executable(he_tests
     test_ui_text_layout_digest.cpp
     test_app_icon.cpp
     test_hidden_window.cpp
+    test_splash_screen.cpp
+    # A real Application::Run on SDL's dummy video driver.
+    test_loading_screen_run.cpp
     test_document_types.cpp
     test_autostart.cpp
     test_software_raster.cpp

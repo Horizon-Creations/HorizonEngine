@@ -18,6 +18,7 @@
 // frame triggers (material warmup, on-demand passes). Until the first frame is
 // done every compile is logged; after it only the slow ones, which are the
 // hitches a user would notice mid-session.
+#include <Application/SplashScreen.h>   // startupPulse
 #include <Diagnostics/Log.h>
 
 #include "Backends/D3D_Shared/D3DShaderCache.h"
@@ -123,6 +124,7 @@ inline HRESULT timedD3DCompile(LPCVOID src, SIZE_T srcSize, LPCSTR sourceName,
                     sourceName ? sourceName : "-", entry ? entry : "-",
                     target ? target : "-", ms, static_cast<size_t>(srcSize),
                     hit ? " cached" : SUCCEEDED(hr) ? "" : " FAILED");
+    HE::startupPulse();   // the loading bar moves while shaders compile
     return hr;
 }
 

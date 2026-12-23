@@ -5498,13 +5498,23 @@ namespace
 	  "the project name, so retitling a game strands nobody's saves.",
 	  "", "editor#preferences" },
 	{ "Project General/Show a splash while starting", "Show a splash while starting",
-	  "A small always-on-top window with your picture and the game's title, "
-	  "shown while the game loads — the same splash the editor opens on its own "
-	  "start. Without it a shipped game shows a black rectangle for as long as "
-	  "the renderer takes to come up.\n\n"
+	  "Shows your picture while the game loads, from the first moment until its "
+	  "first frames are on screen. Without it a shipped game shows a black "
+	  "rectangle for as long as the renderer and the first frames take, which is "
+	  "seconds. A script can keep it up longer with Hold Loading Screen.\n\n"
 	  "It only opens when a picture is set: with no logo the splash would draw "
 	  "the engine's own wordmark, and the engine does not advertise itself "
 	  "inside your game. Saved to Config/ProjectSettings.json.",
+	  "", "export#overview" },
+	{ "Project General/Splash style", "Splash style",
+	  "Small window: a panel in the middle of the screen with your picture as a "
+	  "logo, the title, the subtitle and the name of the step that is running.\n\n"
+	  "Fills the game's window: a loading picture in the place of the game's own "
+	  "window, the whole screen in fullscreen. The picture is scaled to cover it "
+	  "and keeps its proportions, so its edges are cut off on a screen of another "
+	  "shape. Over it only a thin progress bar and the subtitle; no word of the "
+	  "engine's. Use a picture at least as large as the screen, and keep what "
+	  "matters away from the edges. Saved to Config/ProjectSettings.json.",
 	  "", "export#overview" },
 	{ "Project General/Local players", "Local players",
 	  "How many people play on this machine (couch co-op). When play starts the "
@@ -5550,9 +5560,10 @@ namespace
 	  "does not travel with the project — copy it into Content/ instead.",
 	  "", "export#overview" },
 	{ "Project General/Subtitle", "Subtitle",
-	  "The small line under the title on the splash — a version, a studio "
-	  "name, a tagline. Free text; it is not the bundle version, which never "
-	  "reaches the running game.",
+	  "The small line under the title on the splash, or over the progress bar "
+	  "when it fills the game's window — a version, a studio name, a tagline. "
+	  "Free text; it is not the bundle version, which never reaches the running "
+	  "game. Empty = no line.",
 	  "", "export#overview" },
 	{ "Project General/Browse...", "Browse",
 	  "Pick the PNG in a file dialog. Choosing one inside the project stores "
@@ -10014,13 +10025,23 @@ namespace
 	  "leave the field.",
 	  "", "editor#preferences" },
 	{ "Export/Show a splash while starting", "Show a splash while starting",
-	  "A small always-on-top window with your picture and the game's title, "
-	  "shown while the game loads — the same splash the editor opens on its own "
-	  "start. Without it a shipped game shows a black rectangle for as long as "
-	  "the renderer takes to come up.\n\n"
+	  "Shows your picture while the game loads, from the first moment until its "
+	  "first frames are on screen. Without it a shipped game shows a black "
+	  "rectangle for as long as the renderer and the first frames take, which is "
+	  "seconds. A script can keep it up longer with Hold Loading Screen.\n\n"
 	  "It only opens when a picture is set: with no logo the splash would draw "
 	  "the engine's own wordmark, and the engine does not advertise itself "
 	  "inside your game. Saved to Config/ProjectSettings.json.",
+	  "", "export#overview" },
+	{ "Export/Splash style", "Splash style",
+	  "Small window: a panel in the middle of the screen with your picture as a "
+	  "logo, the title, the subtitle and the name of the step that is running.\n\n"
+	  "Fills the game's window: a loading picture in the place of the game's own "
+	  "window, the whole screen in fullscreen. The picture is scaled to cover it "
+	  "and keeps its proportions, so its edges are cut off on a screen of another "
+	  "shape. Over it only a thin progress bar and the subtitle; no word of the "
+	  "engine's. Use a picture at least as large as the screen, and keep what "
+	  "matters away from the edges. Saved to Config/ProjectSettings.json.",
 	  "", "export#overview" },
 	{ "Export/Splash image", "Splash image",
 	  "A PNG the splash shows, project-relative (Content/Splash.png). The export "
@@ -10029,9 +10050,10 @@ namespace
 	  "does not travel with the project — copy it into Content/ instead.",
 	  "", "export#overview" },
 	{ "Export/Subtitle", "Subtitle",
-	  "The small line under the title on the splash — a version, a studio "
-	  "name, a tagline. Free text; it is not the bundle version, which never "
-	  "reaches the running game.",
+	  "The small line under the title on the splash, or over the progress bar "
+	  "when it fills the game's window — a version, a studio name, a tagline. "
+	  "Free text; it is not the bundle version, which never reaches the running "
+	  "game. Empty = no line.",
 	  "", "export#overview" },
 	{ "Export/Export", "",
 	  "Starts the export with the settings above and hands over to the Build "

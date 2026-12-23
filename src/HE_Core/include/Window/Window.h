@@ -32,8 +32,13 @@ namespace HE
         // (the renderer needs a surface to initialise against) for a full second
         // before there is anything drawn in it, and an empty black rectangle in
         // front of the splash is precisely what the splash is there to avoid.
-        // Application::Run shows it once OnInit returns.
+        // Application::Run shows it: under the loading picture at once (it is
+        // covered), behind the panel once OnInit returns.
         bool            startHidden = false;
+        // mode Fullscreen in this display mode, exclusively (the player's saved
+        // resolution), in pixels; width 0 = the desktop's. See SetFullscreenMode.
+        int             fullscreenWidth = 0, fullscreenHeight = 0;
+        float           fullscreenRefreshRate = 0.0f;
         // A remembered window rectangle (the editor's). width/height are then
         // SDL window coordinates taken as they are — NOT DIPs, so the content
         // scale and the usable-bounds clamp are skipped — and x/y place the
@@ -184,12 +189,23 @@ namespace HE
         // Reveal a window created with WindowProps::startHidden, and put it in
         // front — the splash it was hiding behind was always-on-top.
         void        Show();
+        // The same, but UNDER `front` (the loading picture) and without taking the
+        // focus from it. `front` becomes a window of this one's: it stays above it,
+        // and closes before it.
+        void        ShowBehind(SDL_Window* front);
+
+        // Look for controllers. Its own call because it takes 0.2 s on Windows, which
+        // the primary window's owner spends behind the splash and not before it. SDL
+        // announces the pads that are already connected in the event queue.
+        void        InitGamepads();
 
         bool        ShouldClose() const;
         // Veto a close request that PollEvents() already registered this frame.
         // Lets the application defer an OS-level quit (X / Cmd+Q / SDL_EVENT_QUIT)
         // until the user resolves a prompt (e.g. unsaved-changes confirmation).
         void        CancelClose()       { m_shouldClose = false; }
+        // The other way round: the same as the user closing it.
+        void        RequestClose()      { m_shouldClose = true; }
         bool        IsPrimary()   const { return m_isPrimary; }
         // The graphics API this window was CREATED for — the SDL flags follow
         // from it and cannot be changed afterwards. A secondary window has to
@@ -218,6 +234,8 @@ namespace HE
     private:
         void Init(const WindowProps& props);
         void Shutdown();
+        // The cached sizes from SDL, for when no resize event has been polled yet.
+        void ReadBackSize();
 
         SDL_Window*     m_window        = nullptr;
         void*           m_glContext     = nullptr;

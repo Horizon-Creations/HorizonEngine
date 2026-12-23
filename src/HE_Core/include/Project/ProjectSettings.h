@@ -81,11 +81,17 @@ struct HE_API ProjectGameSettings
     // itself, and a splash without a logo would draw exactly that. So the game
     // opens one only when `splashImage` names a picture.
     bool        splashEnabled = false;
+    // "panel" (the small window, what every project made before the key loads as)
+    // or "fullscreen": a loading picture in the place of the game's window, with a
+    // thin bar and the subtitle, up until the first frames are on screen or the
+    // game lets go of it (Platform.App.holdLoadingScreen).
+    std::string splashStyle = "panel";
     // PROJECT-relative path of a PNG ("Content/Splash.png", forward slashes).
     // The export copies it beside project.hcfg as Splash.png; the packaged game
     // reads it from there (GameApplication::GetConfig).
     std::string splashImage;
-    // The small line under the title — a version, a studio, a tagline. Free
+    // The small line under the title (over the bar in the fullscreen form) — a
+    // version, a studio, a tagline. Free
     // text and deliberately NOT the bundle version: that lives in the .heproj
     // and never reaches the runtime, and a subtitle somebody typed is honest.
     std::string splashSubtitle;

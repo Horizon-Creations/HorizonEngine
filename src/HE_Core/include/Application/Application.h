@@ -117,6 +117,16 @@ namespace HE
 			m_splash.setStatus(text, progress);
 		}
 
+		// The splash is still up: it stays until the first frames are on screen, or
+		// longer when the game holds it. What the player presses meanwhile is meant
+		// for nobody; events are dropped here, polled state is the caller's to ignore.
+		bool loadingScreenUp() const { return m_splash.isOpen(); }
+		// The game is not ready although it draws: keep the splash up (at most
+		// SplashLife::kHoldLimitSeconds more), and move its bar. Both do nothing once
+		// the splash is gone.
+		void holdLoadingScreen(bool hold);
+		void setLoadingProgress(float progress) { m_splash.setGameProgress(progress); }
+
 		// ── Engine systems exposed to subclasses ───────────────────────────
 		Window*          window()       const { return m_window.get(); }
 		GameLogicLoader& logicLoader()        { return m_logicLoader; }
@@ -243,9 +253,15 @@ namespace HE
 		static constexpr float     kMaxFrameSeconds   = 0.25f;
 
 	private:
-		// Takes the splash down and puts the engine's own GL context back —
-		// destroying the splash's 2D renderer can leave no context current.
-		void closeSplash();
+		// Takes the splash down, gives the primary window the focus it had, and puts
+		// the engine's own GL context back — destroying the splash's 2D renderer can
+		// leave no context current. `why` is for the log.
+		void closeSplash(const char* why);
+		// End of a frame: counts it, and closes the splash once the application is
+		// really on screen.
+		void stepSplash(bool presented, double frameSeconds);
+		// An event that belongs to the splash (its own window's, or input).
+		bool splashTakesEvent(const SDL_Event& e);
 
 		std::vector<std::string>   m_launchArgs;   // see launchArguments()
 		std::vector<std::string>   m_launchFlags;  // see launchFlags()
@@ -266,9 +282,10 @@ namespace HE
 		int                        m_nextWakeMs      = -1;    // see askWakeWithinMs
 		std::unique_ptr<Window>    m_window;
 		std::unique_ptr<IRenderer> m_renderer;
-		// Opened at the very top of Run(), closed before the main loop. A
+		// Opened at the top of Run(), closed by the first frames (stepSplash). A
 		// closed splash swallows setStatus, so splashStatus() stays callable.
 		SplashScreen               m_splash;
+		SplashLife                 m_splashLife;
 		Input                      m_input;
 		GameLogicLoader            m_logicLoader;
 		HorizonWorld*              m_world    = nullptr;

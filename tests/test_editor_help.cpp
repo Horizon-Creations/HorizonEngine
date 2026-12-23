@@ -1025,6 +1025,7 @@ TEST_CASE("editor help: the shared application-metadata rows are covered in ever
 		Help::Scope s(scope);
 		INFO("scope: " << scope);
 		CHECK(Help::find("Show a splash while starting") != nullptr);
+		CHECK(Help::find("Splash style##splashstyle") != nullptr);
 		CHECK(Help::find("Splash image##splashimage") != nullptr);
 		CHECK(Help::find("Subtitle##splashsubtitle") != nullptr);
 	}

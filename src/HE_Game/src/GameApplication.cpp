@@ -151,6 +151,9 @@ struct HostCtxParts
 	std::function<void(uint32_t, uint32_t)> setWindowSize;
 	std::function<glm::vec2()>              windowSize;
 	std::function<void()>                   requestRedraw;
+	// The loading picture over the game: hold it longer, move its bar.
+	std::function<void(bool)>               holdLoadingScreen;
+	std::function<void(float)>              setLoadingProgress;
 	// The other two title-bar buttons (plan F3), bound here for the reason the
 	// three rows above are: a Lua script and a graph must reach the same window.
 	std::function<void()>     minimizeWindow;
@@ -367,6 +370,8 @@ void bindHostCtx(HE::impl::Ctx& c)
 	c.setWindowSize  = g_host.setWindowSize;
 	c.windowSize     = g_host.windowSize;
 	c.requestRedraw  = g_host.requestRedraw;
+	c.holdLoadingScreen  = g_host.holdLoadingScreen;
+	c.setLoadingProgress = g_host.setLoadingProgress;
 	c.minimizeWindow     = g_host.minimizeWindow;
 	c.setWindowMaximized = g_host.setWindowMaximized;
 	c.windowMaximized    = g_host.windowMaximized;
@@ -528,15 +533,23 @@ void GameApplication::applyShippedConfig()
 			m_windowMode = HE::WindowMode::Windowed;
 		}
 		// The player's graphics-card choice (Thema 337) is a file of its own in the game's per-user folder: the
-		// shipped config.json is read-only, and the choice has to be known before the renderer exists. The folder
-		// is the one OnInit's sandbox sits in.
+		// shipped config.json is read-only, and the choice has to be known before the renderer exists.
 		{
 			const std::string app = peek.projectName.empty() ? std::string("HorizonGame") : peek.projectName;
 			if (char* pref = SDL_GetPrefPath("HorizonCreations", app.c_str()))
 			{
 				HE::setGpuChoiceDirectory(pref);
+				// fs/save sandbox: the same per-user dir (never the install dir, which may be
+				// read-only). All script/graph file I/O is jailed under <pref>/Saved. Long before
+				// fireInit and the player host's BeginPlay — "load the save on startup" is the most
+				// common save pattern, and with an empty root every fs/save call silently no-ops.
+				HE::impl::fs::setSandboxRoot((std::filesystem::path(pref) / "Saved").string());
 				SDL_free(pref);
 			}
+			// The player's settings live in the prefs file under that root. Read here because the
+			// window opens in the mode the player chose; the rest is APPLIED later
+			// (installPlayerSettings), once the audio device and its buses exist.
+			HE::impl::settings::load();
 		}
 
 		// Config/ProjectSettings.json, the project's own word on its title,
@@ -570,6 +583,11 @@ void GameApplication::applyShippedConfig()
 	    !mode.empty() && !windowModeFromName(mode, m_windowMode))
 		HE_LOG_WARN(Core, "GameApplication: unknown window mode '%s' — keeping the default",
 		            mode.c_str());
+	{
+		const HE::impl::settings::Values& chosen = HE::impl::settings::values();
+		m_startWindowMode = chosen.windowMode.value_or(m_windowMode);
+		if (m_startWindowMode == HE::WindowMode::Fullscreen) m_startResolution = chosen.resolution;
+	}
 	m_vsyncOn = gs.getCustomConfigBool("GameVSync", m_vsyncOn);
 	// Alt-tabbing out of a single-player game and coming back to a corpse is a
 	// complaint, not a feature, so this is on by default. It is still a switch
@@ -622,7 +640,13 @@ HE::ApplicationConfig GameApplication::GetConfig() const
 	cfg.windowprops.width  = m_windowWidth;
 	cfg.windowprops.height = m_windowHeight;
 	cfg.windowprops.vsync  = m_vsyncOn;
-	cfg.windowprops.mode   = m_windowMode;
+	cfg.windowprops.mode   = m_startWindowMode;
+	if (m_startResolution)
+	{
+		cfg.windowprops.fullscreenWidth       = m_startResolution->width;
+		cfg.windowprops.fullscreenHeight      = m_startResolution->height;
+		cfg.windowprops.fullscreenRefreshRate = m_startResolution->refreshRate;
+	}
 	cfg.backend            = m_backend;
 
 	// ── Splash ───────────────────────────────────────────────────────────────
@@ -640,6 +664,8 @@ HE::ApplicationConfig GameApplication::GetConfig() const
 			if (fs::is_regular_file(logo, ec))
 			{
 				cfg.splash.enabled  = true;
+				cfg.splash.style    = m_projectSettings.game.splashStyle == "fullscreen"
+				                    ? HE::SplashStyle::Fullscreen : HE::SplashStyle::Panel;
 				cfg.splash.logoPath = logo.string();
 				cfg.splash.title    = cfg.windowprops.title;
 				cfg.splash.subtitle = m_projectSettings.game.splashSubtitle;
@@ -854,6 +880,9 @@ void GameApplication::OnInit()
 	// an A/B memory comparison.
 	contentManager().setReleaseCpuPixelsAfterUpload(std::getenv("HE_KEEP_CPU_PIXELS") == nullptr);
 
+	// The loading bar's steps in here (Run() gives OnInit 0.38 to 0.46); the names
+	// show on the panel form of the splash only.
+	splashStatus("Opening the game data", 0.39f);
 	if (contentManager().mountPak(pakPath, pakKey))
 	{
 		HE_LOG_INFO(Core, "%s",
@@ -1056,25 +1085,8 @@ void GameApplication::OnInit()
 		}
 	}
 
-	// fs/save sandbox: the per-user pref dir (never the install dir, which may be
-	// read-only). All script/graph file I/O is jailed under <pref>/Saved. This
-	// MUST happen before fireInit and the player host's BeginPlay below — "load
-	// the save on startup" is the most common save pattern, and with an empty
-	// root every fs/save call silently no-ops.
-	{
-		const std::string org = "HorizonCreations";
-		const std::string app = m_config.projectName.empty() ? "HorizonGame" : m_config.projectName;
-		if (char* pref = SDL_GetPrefPath(org.c_str(), app.c_str()))
-		{
-			HE::impl::fs::setSandboxRoot((std::filesystem::path(pref) / "Saved").string());
-			SDL_free(pref);
-		}
-	}
-	// The player's settings live in the prefs file under that root, so they can
-	// be read from here on — before fireInit, so a start-up script asking
-	// settings.volume sees the saved value. APPLIED later (installPlayerSettings),
-	// once the audio device and its buses exist.
-	HE::impl::settings::load();
+	// The fs/save sandbox and the player's saved settings are in place since the
+	// constructor (applyShippedConfig).
 	// What this build may reach outside itself, straight off the hcfg. Set even
 	// when everything is false: perm::set replaces the whole struct, and a
 	// process that ran an application with permissions and then one without has
@@ -1225,6 +1237,8 @@ void GameApplication::OnInit()
 			         : glm::vec2(0.0f);
 		};
 		g_host.requestRedraw  = [this] { requestRedraw(); };
+		g_host.holdLoadingScreen  = [this](bool on) { holdLoadingScreen(on); };
+		g_host.setLoadingProgress = [this](float p) { setLoadingProgress(p); };
 		// The two title-bar buttons that had nothing to call (plan F3). Bound
 		// wherever setWindowSize is bound and for the same reason: the shipped
 		// game owns its window, so a graph that minimises it means it.
@@ -1493,6 +1507,7 @@ void GameApplication::OnInit()
 
 	// GameInstance OnInit fires before any scene. Its UI (m_widgets) and objects
 	// are app-level, so they're up from frame one and survive scene loads.
+	splashStatus("Loading the scene", 0.40f);
 	m_gameInstance.fireInit();
 
 	SceneSerializer serializer;
@@ -1526,6 +1541,7 @@ void GameApplication::OnInit()
 			HE_LOG_WARN(Core, "%s", ("GameApplication: failed to load scene " + scenePath.string()).c_str());
 	}
 	setWorld(m_world.get());
+	splashStatus("Preparing the world", 0.42f);
 
 	// Player controller classes + input events: discover the project's input
 	// assets, spawn the controllers on the shared runtime (Construct + BeginPlay)
@@ -1625,6 +1641,7 @@ void GameApplication::OnInit()
 
 	// ECS gameplay scripts (Lua/Python): the packaged game drives them exactly like
 	// the editor's play mode, so a shipped game behaves like PIE.
+	splashStatus("Starting the scripts", 0.45f);
 	startScripts();
 
 	// Level script "OnLevelLoaded" fires once the world + scripts are up; the
@@ -2589,13 +2606,16 @@ void GameApplication::updateUIInput()
 	// fly-look does: the mouse is sizing the window, not pointing at anything in
 	// it, and a slider under the edge that starts following it would be the UI
 	// answering a gesture that was never aimed at it.
+	// Under the loading picture there is no pointer either: a menu behind it must not
+	// light up (and click its hover sound) for a mouse that rests there.
 	const bool pointerValid = !m_mouseCaptured && w != nullptr && uiTakesInput &&
-	                          !m_frameResize.active();
+	                          !m_frameResize.active() && !loadingScreenUp();
 	// A rebind that is listening owns every button — mouse, keys and pad alike
 	// (input.rebindBegin). The UI keeps its hover but hears no press, no Back,
 	// no Tab, no navigation: otherwise the South press or click being captured
 	// would also activate the focused "Rebind" button and start the next one.
-	const bool rebinding = HE::impl::input::isRebinding();
+	// What is pressed at the loading picture is treated the same.
+	const bool rebinding = HE::impl::input::isRebinding() || m_inputCovered;
 	const bool uiLmb = (buttons & SDL_BUTTON_LMASK) != 0 && !rebinding;
 	const bool uiRmb = (buttons & SDL_BUTTON_RMASK) != 0 && !rebinding;
 
@@ -3437,7 +3457,11 @@ void GameApplication::OnRender(float deltaTime)
 	// itself, which is the one place every frontend reads them from. Movement is
 	// deliberately left alone: only the buttons are the UI's.
 	const auto inputMode = HE::impl::input::mode();
-	if (inputMode == HE::impl::input::Mode::UIOnly)
+	// Under the loading picture nobody plays yet (see m_inputCovered): the polled
+	// state goes the same way as under UI-only, the events are dropped before OnEvent.
+	if (loadingScreenUp()) m_inputCovered = true;
+	else if (SDL_GetMouseState(nullptr, nullptr) == 0) m_inputCovered = false;
+	if (inputMode == HE::impl::input::Mode::UIOnly || m_inputCovered)
 	{
 		// UI-only is the stronger form of the masking below: not "the click
 		// landed on a button" but "gameplay is not being played right now".
@@ -3455,7 +3479,7 @@ void GameApplication::OnRender(float deltaTime)
 	// the snapshot never polls SDL itself (one owner per device stream).
 	// Reported as disconnected under UI-only: the pad is the menu's now, and a
 	// gameplay graph polling it must see the same nothing the keyboard shows.
-	if (inputMode == HE::impl::input::Mode::UIOnly)
+	if (inputMode == HE::impl::input::Mode::UIOnly || m_inputCovered)
 	{
 		HE::impl::input::setGamepad(false, nullptr, 0, nullptr, 0);
 	}
@@ -3657,8 +3681,9 @@ void GameApplication::OnRender(float deltaTime)
 	    !HE::impl::input::isRebinding())
 		playerMouse.buttons = 0;
 	// A cutscene with Lock Player Input silences gameplay input like a pause.
+	// So does the loading picture.
 	m_playerHost.tick(input(), gameDt, playerMouse,
-	                  m_world && SequenceSystem::locksPlayerInput(m_world->registry()));
+	                  m_inputCovered || (m_world && SequenceSystem::locksPlayerInput(m_world->registry())));
 	// Entity classes: Tick, plus reaping the ones whose entity is gone — and
 	// handing their bodies back as it notices them, rather than leaving them to
 	// step()'s own sweep a frame later.
@@ -4024,7 +4049,10 @@ void GameApplication::OnWindowClosing(HE::WindowHandle handle)
 // so "never chosen" and resetToDefaults both land on what the export said.
 void GameApplication::installPlayerSettings()
 {
-	m_playerWindowMode = m_windowMode;
+	// The window is already in the player's mode and resolution (GetConfig), so the
+	// apply below finds nothing to change.
+	m_playerWindowMode = m_startWindowMode;
+	m_playerResolution = m_startResolution;
 
 	HE::impl::settings::Host host;
 	host.stickDeadzone = input().stickDeadzone;

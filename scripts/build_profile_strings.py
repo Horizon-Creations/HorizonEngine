@@ -52,7 +52,7 @@ FEATURES: dict[str, dict[str, list[str]]] = {
     "HE_FEATURE_TEST_HOOKS": {
         "env": ["HE_HIDDEN_WINDOW", "HE_EXIT_AFTER_FRAMES", "HE_DUMP_PATH",
                 "HE_BACKGROUND_FPS", "HE_NO_SPLASH", "HE_SPLASH_DUMP",
-                "HE_CONFIG_FALLBACK_DIR"],
+                "HE_SPLASH_LOG_ONLY", "HE_CONFIG_FALLBACK_DIR"],
         "text": ["HE_EXIT_AFTER_FRAMES=%llu reached", "Hidden mode on ("],
         "symbols": [],
     },

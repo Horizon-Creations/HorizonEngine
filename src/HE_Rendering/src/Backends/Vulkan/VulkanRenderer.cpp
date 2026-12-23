@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 #include <cstdint>
+#include <Application/SplashScreen.h>   // startupPulse: the loading bar moves while pipelines are built
 #include <Window/Window.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/TextureArrayBuild.h> // texture-array payload layout (Thema 158)
@@ -215,10 +216,14 @@ void VulkanRenderer::Initialize(HE::Window* window)
     HE_LOG_INFO(RHI, "%s", "VulkanRenderer: initializing");
     const auto initT0 = std::chrono::steady_clock::now();
     m_sdlWindow = window->GetNativeWindow();
+    // The fractions are measured (NVIDIA, Streamline): these two calls into the driver
+    // are nine tenths of this function, and nothing can move the loading bar inside them.
     createInstance();       HE_LOG_INFO(RHI, "%s", "VulkanRenderer: instance created");
+    HE::startupPulse(0.42f);
     createSurface();        HE_LOG_INFO(RHI, "%s", "VulkanRenderer: surface created");
     pickPhysicalDevice();   HE_LOG_INFO(RHI, "%s", "VulkanRenderer: physical device selected");
     createDevice();         HE_LOG_INFO(RHI, "%s", "VulkanRenderer: logical device created");
+    HE::startupPulse(0.89f);
     createPipelineCache();  // before the first vkCreate*Pipelines (REN-808)
     gpuTimerInit();
     createSwapchain(window->GetWidth(), window->GetHeight()); HE_LOG_INFO(RHI, "%s", "VulkanRenderer: swapchain created");
@@ -11645,6 +11650,7 @@ VkResult VulkanRenderer::createGraphicsPipelines(uint32_t n, const VkGraphicsPip
     const VkResult r = vkCreateGraphicsPipelines(m_device, m_pipelineCache, n, ci, alloc, out);
     m_pipelineMs += double(uploadClockNs() - t0) * 1e-6;
     m_pipelinesCreated += n;
+    HE::startupPulse();
     return r;
 }
 
@@ -11655,6 +11661,7 @@ VkResult VulkanRenderer::createComputePipelines(uint32_t n, const VkComputePipel
     const VkResult r = vkCreateComputePipelines(m_device, m_pipelineCache, n, ci, alloc, out);
     m_pipelineMs += double(uploadClockNs() - t0) * 1e-6;
     m_pipelinesCreated += n;
+    HE::startupPulse();
     return r;
 }
 

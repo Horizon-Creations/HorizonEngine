@@ -243,6 +243,11 @@ private:
     // so a click on a menu button is not also a shot — the mirror image of the
     // keyboard swallow in OnEvent while a text field has focus.
     bool m_uiWantsPointer = false;
+    // The game runs under its loading picture (Application::loadingScreenUp), and
+    // what is pressed there is meant for nobody. Stays on after the picture is gone
+    // until the mouse buttons are up, so a click at the picture does not end as the
+    // game's first shot.
+    bool m_inputCovered = false;
     // SDL's click count from the last left press this frame (2 = double,
     // 3 = triple). Latched in OnEvent, consumed by updateUIInput, which is where
     // the pointer arithmetic lives. Zero means "no multi-click this frame".
@@ -277,11 +282,16 @@ private:
     uint32_t            m_windowWidth  = 1280;
     uint32_t            m_windowHeight = 720;
     HE::WindowMode      m_windowMode   = HE::WindowMode::Fullscreen;
+    // What the window really opens in: the player's saved mode and resolution over
+    // the configured one, so nothing has to change at the end of OnInit, when the
+    // loading picture is up and the renderer's targets are built.
+    HE::WindowMode      m_startWindowMode = HE::WindowMode::Fullscreen;
+    std::optional<HE::impl::settings::DisplayMode> m_startResolution;
     HE::RendererBackend m_backend      = HE::RendererBackend::OpenGL;
     bool m_vsyncOn       = true;           // mirrors GetConfig().windowprops.vsync; V toggles it
     // The window mode and exclusive resolution the player's settings last put the
-    // window in (Engine::Settings::Display). Starts as m_windowMode, which stays
-    // the CONFIGURED one (what reset() goes back to).
+    // window in (Engine::Settings::Display). Starts as m_startWindowMode;
+    // m_windowMode stays the CONFIGURED one (what reset() goes back to).
     HE::WindowMode m_playerWindowMode = HE::WindowMode::Fullscreen;
     std::optional<HE::impl::settings::DisplayMode> m_playerResolution;
     void installPlayerSettings();

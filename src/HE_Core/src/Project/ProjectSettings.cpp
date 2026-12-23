@@ -565,6 +565,7 @@ bool ProjectSettings::operator==(const ProjectSettings& o) const
 {
     return game.title == o.game.title
         && game.splashEnabled == o.game.splashEnabled
+        && game.splashStyle == o.game.splashStyle
         && game.splashImage == o.game.splashImage
         && game.splashSubtitle == o.game.splashSubtitle
         && game.cookStaticEntities == o.game.cookStaticEntities
@@ -638,6 +639,7 @@ bool ProjectSettings::operator==(const ProjectSettings& o) const
 
 void ProjectSettings::clamp()
 {
+    if (game.splashStyle != "fullscreen") game.splashStyle = ProjectGameSettings{}.splashStyle;
     game.localPlayers = std::clamp(game.localPlayers, 1, ProjectGameSettings::kMaxLocalPlayers);
     // NaN fails both comparisons of std::clamp: the default, not a step that never ticks.
     if (!std::isfinite(game.fixedTimestep)) game.fixedTimestep = ProjectGameSettings{}.fixedTimestep;
@@ -772,6 +774,7 @@ void ProjectSettings::toJson(json& out) const
 
     out["game"] = { { "title",          game.title },
                     { "splashEnabled",  game.splashEnabled },
+                    { "splashStyle",    game.splashStyle },
                     { "splashImage",    game.splashImage },
                     { "splashSubtitle", game.splashSubtitle },
                     { "cookStaticEntities", game.cookStaticEntities },
@@ -889,6 +892,7 @@ void ProjectSettings::fromJson(const json& in)
         const json& g = section(in, "game");
         readString(g, "title",          game.title);
         readBool  (g, "splashEnabled",  game.splashEnabled);
+        readString(g, "splashStyle",    game.splashStyle);
         readString(g, "splashImage",    game.splashImage);
         readString(g, "splashSubtitle", game.splashSubtitle);
         readBool  (g, "cookStaticEntities", game.cookStaticEntities);

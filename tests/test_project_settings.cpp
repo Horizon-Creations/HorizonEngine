@@ -374,6 +374,30 @@ TEST_CASE("ProjectSettings: the splash rides in the game section and reads back"
 	CHECK(c.game.splashImage.empty());
 }
 
+TEST_CASE("ProjectSettings: the splash style is the panel for old projects, and only a known one is kept")
+{
+	HE::ProjectSettings old;
+	old.fromJson(json::parse(R"({"version":1,"game":{"splashEnabled":true,"splashImage":"Content/Splash.png"}})"));
+	CHECK(old.game.splashStyle == "panel");      // looks as it always did
+
+	HE::ProjectSettings a;
+	a.game.splashStyle = "fullscreen";
+	CHECK_FALSE(a.isDefault());
+	json j;
+	a.toJson(j);
+	CHECK(j["game"]["splashStyle"] == "fullscreen");
+	HE::ProjectSettings b;
+	b.fromJson(j);
+	CHECK(a == b);
+
+	j["game"]["splashStyle"] = "Kino";           // a word from nowhere, and a wrong type
+	b.fromJson(j);
+	CHECK(b.game.splashStyle == "panel");
+	j["game"]["splashStyle"] = 3;
+	b.fromJson(j);
+	CHECK(b.game.splashStyle == "panel");
+}
+
 TEST_CASE("ProjectSettings: cooking static entities is on, rides in the game section and reads back")
 {
 	HE::ProjectSettings a;
@@ -969,6 +993,7 @@ TEST_CASE("ProjectSettings: operator== and isDefault see every field")
 
 	HE_FIELD(game.title);
 	HE_FIELD(game.splashEnabled);
+	HE_FIELD(game.splashStyle);
 	HE_FIELD(game.splashImage);
 	HE_FIELD(game.splashSubtitle);
 	HE_FIELD(game.cookStaticEntities);

@@ -193,12 +193,6 @@ namespace
                         SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
                         SDL_VERSIONNUM_MICRO(SDL_GetVersion()),
                         SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?");
-            // Separate subsystem init, warn-only: gamepads are optional, video
-            // is not, and a headless/CI environment that can do one may not be
-            // able to do the other. Failure here just means no controllers.
-            if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
-                HE_LOG_WARN(Window, "SDL_InitSubSystem(GAMEPAD) failed: %s — controllers disabled",
-                            SDL_GetError());
         }
 
         // Choose SDL window flags and set GL attributes only for OpenGL
@@ -312,15 +306,7 @@ namespace
         // read back rather than assumed: the scaling and the clamp both changed
         // it, and a window manager may have had a further opinion. The drawable
         // size only equals it when HiDPI is off, so seed that from SDL too.
-        {
-            int lw = 0, lh = 0, pw = 0, ph = 0;
-            SDL_GetWindowSize(m_window, &lw, &lh);
-            SDL_GetWindowSizeInPixels(m_window, &pw, &ph);
-            if (lw > 0) m_width  = static_cast<uint32_t>(lw);
-            if (lh > 0) m_height = static_cast<uint32_t>(lh);
-            m_pixelWidth  = pw > 0 ? static_cast<uint32_t>(pw) : m_width;
-            m_pixelHeight = ph > 0 ? static_cast<uint32_t>(ph) : m_height;
-        }
+        ReadBackSize();
         // The logical-vs-pixel pair is the first thing to check for "everything is
         // blurry" or "the viewport is half the window" reports; the display scale
         // beside it is the first thing to check for "everything is tiny", which is
@@ -373,6 +359,27 @@ namespace
                 HE_LOG_INFO(Window, "OpenGL context created: %d.%d core", major, minor);
             }
         }
+    }
+
+    void Window::ReadBackSize()
+    {
+        int lw = 0, lh = 0, pw = 0, ph = 0;
+        SDL_GetWindowSize(m_window, &lw, &lh);
+        SDL_GetWindowSizeInPixels(m_window, &pw, &ph);
+        if (lw > 0) m_width  = static_cast<uint32_t>(lw);
+        if (lh > 0) m_height = static_cast<uint32_t>(lh);
+        m_pixelWidth  = pw > 0 ? static_cast<uint32_t>(pw) : m_width;
+        m_pixelHeight = ph > 0 ? static_cast<uint32_t>(ph) : m_height;
+    }
+
+    void Window::InitGamepads()
+    {
+        // Separate subsystem init, warn-only: gamepads are optional, video
+        // is not, and a headless/CI environment that can do one may not be
+        // able to do the other. Failure here just means no controllers.
+        if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
+            HE_LOG_WARN(Window, "SDL_InitSubSystem(GAMEPAD) failed: %s — controllers disabled",
+                        SDL_GetError());
     }
 
     void Window::Shutdown()
@@ -593,7 +600,31 @@ namespace
         SDL_RaiseWindow(m_window);
     }
 
-    bool        Window::ShouldClose()    const { return m_shouldClose; }
+    void Window::ShowBehind(SDL_Window* front)
+    {
+        if (!m_window || !front || hiddenWindowRequested()) return;
+        // Owned: the system keeps `front` above this window whatever happens to the
+        // two, and lets other programs cover both. Before the show, or this window
+        // would come up in front for one picture.
+        if (!SDL_SetWindowParent(front, m_window))
+            HE_LOG_WARN(Window, "SDL_SetWindowParent failed: %s — the loading picture may be covered by the "
+                                "window behind it", SDL_GetError());
+        const char* const was = SDL_GetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN);
+        const std::string before = was ? was : "";
+        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+        SDL_ShowWindow(m_window);
+        if (was) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, before.c_str());
+        else     SDL_ResetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN);
+        // A fullscreen window takes its size only now that it is shown. Read it here
+        // and not at the first PollEvents, so the renderer that comes next builds its
+        // targets once.
+        SDL_SyncWindow(m_window);
+        ReadBackSize();
+        HE_LOG_INFO(Window, "Primary window shown behind the loading picture: %ux%u logical, %ux%u pixels",
+                    m_width, m_height, m_pixelWidth, m_pixelHeight);
+    }
+
+    bool        Window::ShouldClose()   const { return m_shouldClose; }
     uint32_t    Window::GetWindowId()    const { return m_window ? SDL_GetWindowID(m_window) : 0; }
     uint32_t    Window::GetWidth()       const { return m_width; }
     uint32_t    Window::GetHeight()      const { return m_height; }

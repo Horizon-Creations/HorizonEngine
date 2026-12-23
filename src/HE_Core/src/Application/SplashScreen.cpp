@@ -1,7 +1,7 @@
 #include "Application/SplashScreen.h"
 #include "Diagnostics/Log.h"
 #include "Window/Window.h"   // hiddenWindowRequested
-#include "Platform/BuildProfile.h"   // HE_FEATURE_TEST_HOOKS: HE_NO_SPLASH, HE_SPLASH_DUMP
+#include "Platform/BuildProfile.h"   // HE_FEATURE_TEST_HOOKS: HE_NO_SPLASH, HE_SPLASH_DUMP, HE_SPLASH_LOG_ONLY
 
 // PNG only, and this is HorizonCore's ONE copy of the decoder: AppIcon.cpp reads
 // the generated window icon back through the same symbols, so it must not be
@@ -13,8 +13,15 @@
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstring>
+#include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#  include <windows.h>   // DisableProcessWindowsGhosting
+#endif
 
 namespace HE
 {
@@ -61,41 +68,149 @@ namespace
 		};
 		return { mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a) };
 	}
+
+	// The loading picture's own colours: plain white over the picture, so the bar
+	// belongs to no brand but the game's.
+	constexpr SDL_Color kPictureBar   = { 255, 255, 255, 235 };
+	constexpr SDL_Color kPictureTrack = { 255, 255, 255,  70 };
+
+	constexpr uint64_t kRepaintNs    = 40'000'000;   // pulses repaint at most this often
+	constexpr float    kPulseShare   = 0.03f;        // of what is left of the step, per pulse
+
+	bool envOn(const char* name)
+	{
+		const char* v = SDL_getenv(name);
+		return v && *v && *v != '0';
+	}
+
+	// Where the primary window is, or will be once it is shown: SDL defers
+	// fullscreen on a hidden window, so that one still reports its windowed size.
+	SDL_Rect placeOf(SDL_Window* w)
+	{
+		SDL_Rect r{ 0, 0, 1280, 720 };
+		const SDL_WindowFlags flags = SDL_GetWindowFlags(w);
+		if ((flags & SDL_WINDOW_FULLSCREEN) && (flags & SDL_WINDOW_HIDDEN) &&
+		    SDL_GetDisplayBounds(SDL_GetDisplayForWindow(w), &r))
+			return r;
+		SDL_GetWindowPosition(w, &r.x, &r.y);
+		SDL_GetWindowSize(w, &r.w, &r.h);
+		return r;
+	}
+
+	// See startupPulse. The thread is written before the pointer is published.
+	std::atomic<SplashScreen*> g_pulseSplash{ nullptr };
+	std::thread::id            g_pulseThread;
 } // namespace
+
+void startupPulse(float stepFraction)
+{
+	SplashScreen* const s = g_pulseSplash.load(std::memory_order_acquire);
+	if (s && std::this_thread::get_id() == g_pulseThread) s->pulse(stepFraction);
+}
+
+SplashLayout splashLayout(int width, int height, float density, int pictureW, int pictureH)
+{
+	SplashLayout l;
+	const float W = static_cast<float>(std::max(width, 1));
+	const float H = static_cast<float>(std::max(height, 1));
+	const float S = density > 0.0f ? density : 1.0f;
+
+	// Cover: the largest centred part of the picture with the surface's shape.
+	if (pictureW > 0 && pictureH > 0)
+	{
+		const float pw = static_cast<float>(pictureW), ph = static_cast<float>(pictureH);
+		const float scale = std::max(W / pw, H / ph);
+		l.crop.w = std::min(pw, W / scale);
+		l.crop.h = std::min(ph, H / scale);
+		l.crop.x = (pw - l.crop.w) * 0.5f;
+		l.crop.y = (ph - l.crop.h) * 0.5f;
+	}
+
+	// The margin and the text follow the height, so they look the same in every
+	// aspect ratio; the density keeps both readable on a small dense display.
+	const float margin = H * 0.05f;
+	l.bar.w = W - 2.0f * margin;
+	l.bar.h = std::max(std::round(3.0f * S), std::round(H / 360.0f));
+	l.bar.x = margin;
+	l.bar.y = std::round(H - margin - l.bar.h);
+	l.textPx       = std::round(std::max(14.0f * S, H / 50.0f));
+	l.textX        = margin;
+	l.textBaseline = std::round(l.bar.y - l.textPx * 0.75f);
+	return l;
+}
+
+void SplashLife::framePresented(double now, double frameSeconds, bool assetsLoading)
+{
+	if (m_frames++ == 0) m_firstAt = now;
+	m_calm = (frameSeconds < kCalmFrameSeconds && !assetsLoading) ? m_calm + 1 : 0;
+}
+
+bool SplashLife::done(double now)
+{
+	if (m_frames == 0) return false;
+	if (m_readyAt < 0.0)
+	{
+		const double shown = now - m_firstAt;
+		if (!m_untilCalm)                    m_reason = "first frame presented";
+		else if (m_calm >= kCalmFrames)      m_reason = "frames are quick and nothing is loading";
+		else if ((m_frames >= kPatienceFrames && shown >= kPatienceSeconds) || shown >= kHoldLimitSeconds)
+			m_reason = "waited long enough for quick frames";
+		else return false;
+		m_readyAt = now;
+	}
+	if (!m_held) return true;
+	if (now - m_readyAt < kHoldLimitSeconds) return false;
+	m_reason = "held too long by the game";
+	return true;
+}
 
 SplashScreen::~SplashScreen() { close(); }
 
-bool SplashScreen::open(const SplashConfig& cfg)
+bool SplashScreen::wanted(const SplashConfig& cfg)
 {
-	if (!cfg.enabled || m_window) return false;
-	// The escape hatch. The splash also decides whether the primary window is
-	// held back until startup finishes, and that is the part that could go
-	// wrong on a platform nobody has run this on yet — so there has to be a way
-	// to get the old behaviour back without a new build. Dev builds only
-	// (HE_FEATURE_TEST_HOOKS): a release game's splash is the project's choice.
+	if (!cfg.enabled) return false;
 #if HE_FEATURE_TEST_HOOKS
-	if (const char* off = SDL_getenv("HE_NO_SPLASH"); off && *off && *off != '0')
+	// The escape hatch. The splash also decides whether the primary window is
+	// held back, and that is the part that could go wrong on a platform nobody
+	// has run this on yet — so there has to be a way to get the old behaviour
+	// back without a new build. Dev builds only (HE_FEATURE_TEST_HOOKS): a
+	// release game's splash is the project's choice.
+	if (envOn("HE_NO_SPLASH")) return false;
+	// A hidden run that wants the splash's timing and none of its window.
+	if (HE::hiddenWindowRequested() && envOn("HE_SPLASH_LOG_ONLY")) return true;
+#endif
+	// Hidden mode: the splash is its own window, the one piece of startup that
+	// would still pop up with the primary window held back. Checked here and not
+	// by each application's config, so the editor and a game with
+	// game.splashEnabled are covered by the same line.
+	return !HE::hiddenWindowRequested();
+}
+
+bool SplashScreen::open(const SplashConfig& cfg, SDL_Window* primary)
+{
+	if (!cfg.enabled || isOpen()) return false;
+	if (!wanted(cfg))
 	{
-		HE_LOG_INFO(Core, "%s", "Splash: disabled by HE_NO_SPLASH");
+		HE_LOG_INFO(Core, "%s", HE::hiddenWindowRequested() ? "Splash: off in hidden mode"
+		                                                    : "Splash: disabled by HE_NO_SPLASH");
 		return false;
 	}
-#endif
-	// Hidden mode: the splash is its own always-on-top window, the one piece
-	// of startup that would still pop up with the primary window held back.
-	// Checked here and not by each application's config, so the editor and a
-	// game with game.splashEnabled are covered by the same line.
-	if (HE::hiddenWindowRequested())
+	const bool     full  = cfg.style == SplashStyle::Fullscreen && primary;
+	const SDL_Rect place = full ? placeOf(primary) : SDL_Rect{};
+	if (HE::hiddenWindowRequested())   // HE_SPLASH_LOG_ONLY
 	{
-		HE_LOG_INFO(Core, "%s", "Splash: off in hidden mode");
-		return false;
+		const float s = primary ? SDL_GetWindowDisplayScale(primary) : 1.0f;
+		return openOffscreen(cfg, full ? place.w : static_cast<int>(cfg.width * s),
+		                     full ? place.h : static_cast<int>(cfg.height * s), s);
 	}
 	m_cfg = cfg;
+	if (!full) m_cfg.style = SplashStyle::Panel;
 	m_cfg.width  = std::clamp(m_cfg.width,  200, 1200);
 	m_cfg.height = std::clamp(m_cfg.height, 120,  900);
 
-	// Refcounted — the primary Window's SDL_Init(VIDEO) later just increments it,
-	// and close() gives our reference back. Everything from here on is
-	// best-effort: a machine that cannot open this window still has to start.
+	// Refcounted — the primary Window's SDL_Init(VIDEO) counts its own, and
+	// close() gives our reference back. Everything from here on is best-effort:
+	// a machine that cannot open this window still has to start.
 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
 	{
 		HE_LOG_INFO(Core, "Splash: no video subsystem (%s) — starting without it",
@@ -104,21 +219,133 @@ bool SplashScreen::open(const SplashConfig& cfg)
 	}
 	m_ownsVideo = true;
 
-	// Created hidden so it can be centred before it is ever seen; a borderless
+	// Created hidden so it can be put in place before it is ever seen; a borderless
 	// window that first appears wherever the OS felt like putting it and then
 	// jumps to the middle is worse than no splash.
+	//
+	// Only the panel is always on top. The loading picture covers a whole display,
+	// and a player who switches to another program must not find it in front of
+	// that one; it stays above the game's window because that window owns it
+	// (Window::ShowBehind).
+	if (!createWindow(full ? place.w : m_cfg.width, full ? place.h : m_cfg.height,
+	                  full ? 0 : SDL_WINDOW_ALWAYS_ON_TOP))
+	{
+		close();
+		return false;
+	}
+	if (full) SDL_SetWindowPosition(m_window, place.x, place.y);
+	else      SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+
+	if (full)
+	{
+#ifdef _WIN32
+		// The main thread is about to be inside the graphics driver for seconds at a
+		// time. Windows replaces a window that answers nothing for 5 s with a pale
+		// ghost and "(Not Responding)", and no amount of pumping between the steps
+		// helps against one long step. For the rest of the process, which is what a
+		// game wants; the editor's panel leaves it alone, because a hung EDITOR
+		// should say so.
+		DisableProcessWindowsGhosting();
+#endif
+		m_scale = SDL_GetWindowDisplayScale(m_window);
+		if (m_scale < 0.25f || m_scale > 8.0f) m_scale = 1.0f;
+		loadPicture();
+		buildBackground();
+	}
+	else
+	{
+		// The scale is measured, not assumed: the output size already accounts for
+		// HiDPI on the paths that have it and for the ones that do not.
+		int ow = 0, oh = 0;
+		SDL_GetCurrentRenderOutputSize(m_renderer, &ow, &oh);
+		m_scale = (ow > 0 && m_cfg.width > 0)
+		        ? static_cast<float>(ow) / static_cast<float>(m_cfg.width)
+		        : 1.0f;
+		if (m_scale < 0.25f || m_scale > 8.0f) m_scale = 1.0f;
+		makeFace(m_faceBig,   kTitlePx * m_scale);
+		makeFace(m_faceSmall, kSmallPx * m_scale);
+		loadLogo();
+	}
+
+	SDL_ShowWindow(m_window);
+	// Raised explicitly: on a cold launch the window manager has no reason yet
+	// to believe this process should be in front.
+	SDL_RaiseWindow(m_window);
+	draw();
+	registerForPulses();
+	const char* rname = SDL_GetRendererName(m_renderer);
+	HE_LOG_INFO(Core, "Splash: %s, %dx%d at %.2fx via '%s'", full ? "loading picture" : "panel",
+	            full ? place.w : m_cfg.width, full ? place.h : m_cfg.height, m_scale,
+	            rname ? rname : "?");
+	return true;
+}
+
+bool SplashScreen::openOffscreen(const SplashConfig& cfg, int pixelW, int pixelH, float density)
+{
+	if (isOpen()) return false;
+	m_cfg       = cfg;
+	m_scale     = density > 0.0f ? density : 1.0f;
+	m_offscreen = SDL_CreateSurface(std::max(pixelW, 1), std::max(pixelH, 1), SDL_PIXELFORMAT_XRGB8888);
+	m_renderer  = m_offscreen ? SDL_CreateSoftwareRenderer(m_offscreen) : nullptr;
+	if (!m_renderer)
+	{
+		HE_LOG_WARN(Core, "Splash: no off-screen renderer (%s)", SDL_GetError());
+		close();
+		return false;
+	}
+	SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
+	if (m_cfg.style == SplashStyle::Fullscreen)
+	{
+		loadPicture();
+		buildBackground();
+	}
+	else
+	{
+		m_cfg.width  = static_cast<int>(pixelW / m_scale);
+		m_cfg.height = static_cast<int>(pixelH / m_scale);
+		makeFace(m_faceBig,   kTitlePx * m_scale);
+		makeFace(m_faceSmall, kSmallPx * m_scale);
+		loadLogo();
+	}
+	draw();
+	registerForPulses();
+	HE_LOG_INFO(Core, "Splash: off screen only, %dx%d at %.2fx", pixelW, pixelH, m_scale);
+	return true;
+}
+
+void SplashScreen::registerForPulses()
+{
+	g_pulseThread = std::this_thread::get_id();
+	g_pulseSplash.store(this, std::memory_order_release);
+}
+
+void SplashScreen::placeOver(SDL_Window* primary)
+{
+	if (!m_window || !primary || m_cfg.style != SplashStyle::Fullscreen) return;
+	const SDL_Rect want = placeOf(primary), have = placeOf(m_window);
+	if (want.x == have.x && want.y == have.y && want.w == have.w && want.h == have.h) return;
+	SDL_SetWindowSize(m_window, want.w, want.h);
+	SDL_SetWindowPosition(m_window, want.x, want.y);
+	SDL_SyncWindow(m_window);
+	m_scale = SDL_GetWindowDisplayScale(m_window);
+	if (m_scale < 0.25f || m_scale > 8.0f) m_scale = 1.0f;
+	buildBackground();
+	draw();
+	HE_LOG_INFO(Core, "Splash: moved with the window to %d,%d %dx%d", want.x, want.y, want.w, want.h);
+}
+
+bool SplashScreen::createWindow(int width, int height, uint64_t extraFlags)
+{
 	m_window = SDL_CreateWindow(m_cfg.title.empty() ? "Horizon Engine" : m_cfg.title.c_str(),
-	                            m_cfg.width, m_cfg.height,
-	                            SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP |
-	                            SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+	                            width, height,
+	                            SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+	                            SDL_WINDOW_HIDDEN | extraFlags);
 	if (!m_window)
 	{
 		HE_LOG_WARN(Core, "Splash: SDL_CreateWindow failed (%s) — starting without it",
 		            SDL_GetError());
-		close();
 		return false;
 	}
-	SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 
 	// Renderer choice is about staying out of the engine's way. On Windows and
 	// X11 the software renderer draws straight into a native framebuffer (GDI /
@@ -144,30 +371,109 @@ bool SplashScreen::open(const SplashConfig& cfg)
 
 	const char* rname = SDL_GetRendererName(m_renderer);
 	m_usedGL = rname && (SDL_strstr(rname, "opengl") || SDL_strstr(rname, "gles"));
+	return true;
+}
 
-	// The scale is measured, not assumed: the output size already accounts for
-	// HiDPI on the paths that have it and for the ones that do not.
+SplashScreen::Decoded SplashScreen::decode(const std::string& path)
+{
+	Decoded d;
+	if (!path.empty()) d.rgba = stbi_load(path.c_str(), &d.w, &d.h, &d.channels, 4);
+	return d;
+}
+
+SplashScreen::Decoded SplashScreen::decoded()
+{
+	return m_decoding.valid() ? m_decoding.get() : decode(m_cfg.logoPath);
+}
+
+void SplashScreen::preload(const SplashConfig& cfg)
+{
+	if (wanted(cfg) && !isOpen() && !m_decoding.valid())
+		m_decoding = std::async(std::launch::async, [path = cfg.logoPath] { return decode(path); });
+}
+
+// The project's picture, kept at full size: placeOver may need it again for
+// another size. Flattened onto black here, so everything after it is a plain
+// copy with no alpha in the way.
+void SplashScreen::loadPicture()
+{
+	const Decoded d = decoded();
+	if (d.rgba)
+		if (SDL_Surface* raw = SDL_CreateSurfaceFrom(d.w, d.h, SDL_PIXELFORMAT_RGBA32, d.rgba, d.w * 4))
+		{
+			if (d.channels != 4) SDL_SetSurfaceBlendMode(raw, SDL_BLENDMODE_NONE);
+			m_picture = SDL_CreateSurface(d.w, d.h, SDL_PIXELFORMAT_XRGB8888);
+			if (m_picture) SDL_BlitSurface(raw, nullptr, m_picture, nullptr);
+			SDL_DestroySurface(raw);
+		}
+	stbi_image_free(d.rgba);
+	if (!m_picture)
+		HE_LOG_WARN(Core, "Splash: no picture from '%s' — black with the bar only", m_cfg.logoPath.c_str());
+}
+
+// The picture scaled to the window's pixels, once per size: every repaint is then
+// a copy, at 4K a few milliseconds instead of a hundred.
+void SplashScreen::buildBackground()
+{
+	if (m_background) { SDL_DestroyTexture(m_background); m_background = nullptr; }
+	int w = 0, h = 0;
+	if (!SDL_GetCurrentRenderOutputSize(m_renderer, &w, &h) || w <= 0 || h <= 0) return;
+	m_layout = splashLayout(w, h, m_scale, m_picture ? m_picture->w : 0, m_picture ? m_picture->h : 0);
+	if (!m_cfg.subtitle.empty()) makeFace(m_faceSmall, m_layout.textPx);
+
+	SDL_Surface* bg = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_XRGB8888);   // black
+	if (!bg) return;
+	if (m_picture)
 	{
-		int ow = 0, oh = 0;
-		SDL_GetCurrentRenderOutputSize(m_renderer, &ow, &oh);
-		m_scale = (ow > 0 && m_cfg.width > 0)
-		        ? static_cast<float>(ow) / static_cast<float>(m_cfg.width)
-		        : 1.0f;
-		if (m_scale < 0.25f || m_scale > 8.0f) m_scale = 1.0f;
+		SDL_Rect part{ static_cast<int>(std::lround(m_layout.crop.x)), static_cast<int>(std::lround(m_layout.crop.y)),
+		               std::max(1, static_cast<int>(m_layout.crop.w)), std::max(1, static_cast<int>(m_layout.crop.h)) };
+		// Halved until less than twice the size is left: one linear step samples four
+		// of the picture's pixels and drops the rest, which reads as grain in a
+		// picture much larger than the screen.
+		SDL_Surface* from = m_picture;
+		while (part.w >= 2 * w && part.h >= 2 * h)
+		{
+			SDL_Surface* half = SDL_CreateSurface(part.w / 2, part.h / 2, m_picture->format);
+			if (!half || !SDL_BlitSurfaceScaled(from, &part, half, nullptr, SDL_SCALEMODE_LINEAR))
+			{
+				SDL_DestroySurface(half);
+				break;
+			}
+			if (from != m_picture) SDL_DestroySurface(from);
+			from = half;
+			part = SDL_Rect{ 0, 0, half->w, half->h };
+		}
+		SDL_BlitSurfaceScaled(from, &part, bg, nullptr, SDL_SCALEMODE_LINEAR);
+		if (from != m_picture) SDL_DestroySurface(from);
+
+		// Darker towards the lower edge, so a white bar and white text are readable
+		// over a snow field as well.
+		const int foot = std::max(1, h / 4);
+		for (int y = h - foot; y < h; ++y)
+		{
+			const float    t    = static_cast<float>(y - (h - foot)) / static_cast<float>(foot);
+			const unsigned keep = static_cast<unsigned>(256.0f * (1.0f - 0.62f * t * t));
+			auto* row = static_cast<unsigned char*>(bg->pixels) + static_cast<size_t>(y) * bg->pitch;
+			for (int x = 0; x < w * 4; ++x) row[x] = static_cast<unsigned char>((row[x] * keep) >> 8);
+		}
 	}
+	m_background = SDL_CreateTextureFromSurface(m_renderer, bg);
+	if (m_background) SDL_SetTextureBlendMode(m_background, SDL_BLENDMODE_NONE);
+	SDL_DestroySurface(bg);
+}
 
-	makeFace(m_faceBig,   kTitlePx * m_scale);
-	makeFace(m_faceSmall, kSmallPx * m_scale);
-
-	// ── Logo ────────────────────────────────────────────────────────────────
+// ── Logo ────────────────────────────────────────────────────────────────────
+void SplashScreen::loadLogo()
+{
 	// HC_Logo.png is a 1024² square with the wordmark floating in the middle of
 	// a lot of transparency. Drawn as-is it would be a stamp-sized mark in the
 	// centre of a large empty box, so the alpha bounding box is cropped out
 	// first and the panel lays out the artwork, not the padding around it.
 	if (!m_cfg.logoPath.empty())
 	{
-		int w = 0, h = 0, ch = 0;
-		unsigned char* px = stbi_load(m_cfg.logoPath.c_str(), &w, &h, &ch, 4);
+		const Decoded d = decoded();
+		const int w = d.w, h = d.h;
+		unsigned char* const px = d.rgba;
 		if (px)
 		{
 			int x0 = w, y0 = h, x1 = -1, y1 = -1;
@@ -204,19 +510,11 @@ bool SplashScreen::open(const SplashConfig& cfg)
 			HE_LOG_INFO(Core, "Splash: no logo from '%s' — text only",
 			            m_cfg.logoPath.c_str());
 	}
-
-	SDL_ShowWindow(m_window);
-	// Raised explicitly: on a cold launch the window manager has no reason yet
-	// to believe this process should be in front.
-	SDL_RaiseWindow(m_window);
-	draw();
-	HE_LOG_INFO(Core, "Splash: %dx%d points at %.2fx via '%s'",
-	            m_cfg.width, m_cfg.height, m_scale, rname ? rname : "?");
-	return true;
 }
 
 bool SplashScreen::makeFace(Face& face, float pixelSize)
 {
+	if (face.tex) { SDL_DestroyTexture(face.tex); face.tex = nullptr; }
 	// 512² holds ASCII at any size this panel uses with room to spare; stb packs
 	// top-down and simply stops if it runs out, which `ok` reports.
 	face.baked = bakeDefaultUIFont(pixelSize, 512, 512);
@@ -282,11 +580,41 @@ float SplashScreen::text(const Face& face, const std::string& s, float x, float 
 	return w;
 }
 
-void SplashScreen::setStatus(const std::string& textLine, float progress)
+void SplashScreen::setStatus(const std::string& textLine, float progress, float until)
 {
-	if (!m_window) return;
+	if (!m_renderer) return;
+	const bool newText = m_status != textLine;
 	m_status = textLine;
-	if (progress >= 0.0f) m_progress = std::clamp(progress, 0.0f, 1.0f);
+	// A game that reports its own loading has the bar to itself; only the end is ours.
+	if (m_gameFrom < 0.0f || progress >= 1.0f)
+		if (progress >= 0.0f) m_progress = std::max(m_progress, std::min(progress, 1.0f));
+	m_stepFrom = m_progress;
+	m_until    = std::clamp(until, m_progress, 1.0f);
+	if (newText || m_progress != m_drawnAt) draw();
+}
+
+void SplashScreen::pulse(float stepFraction)
+{
+	if (!m_renderer) return;
+	if (m_gameFrom < 0.0f)
+		m_progress = stepFraction > 0.0f
+			? std::max(m_progress, m_stepFrom + (m_until - m_stepFrom) * std::min(stepFraction, 1.0f))
+			: m_progress + (m_until - m_progress) * kPulseShare;
+	repaintIfDue();
+}
+
+void SplashScreen::setGameProgress(float progress)
+{
+	if (!m_renderer || !(progress >= 0.0f)) return;   // NaN fails the comparison too
+	if (m_gameFrom < 0.0f) m_gameFrom = m_progress;
+	m_progress = std::max(m_progress, m_gameFrom + (1.0f - m_gameFrom) * std::min(progress, 1.0f));
+	repaintIfDue();
+}
+
+void SplashScreen::repaintIfDue()
+{
+	if (!m_renderer || m_progress - m_drawnAt < 0.001f) return;
+	if (SDL_GetTicksNS() - m_lastDrawNs < kRepaintNs) return;
 	draw();
 }
 
@@ -298,8 +626,72 @@ void SplashScreen::draw()
 	// SDL_EVENT_GAMEPAD_ADDED that SDL posts for already-connected pads at init,
 	// and Input only ever sees those through the main loop's first PollEvents —
 	// so a splash that "handled" events would cost every user their controller.
-	SDL_PumpEvents();
+	SDL_Window*   glWindow = nullptr;
+	SDL_GLContext gl       = nullptr;
+	if (m_window)
+	{
+		SDL_PumpEvents();
+		// Repaints happen in the middle of the engine's own GL work (startupPulse).
+		// Where SDL draws a window surface through GL (Linux), presenting it leaves
+		// the splash's context current.
+		glWindow = SDL_GL_GetCurrentWindow();
+		gl       = SDL_GL_GetCurrentContext();
+	}
 
+	if (m_cfg.style == SplashStyle::Fullscreen) drawPicture();
+	else                                        drawPanel();
+	m_drawnAt = m_progress;
+
+	// A splash is gone before anyone can take a picture of it, which makes it
+	// the one piece of UI you cannot check by looking. HE_SPLASH_DUMP=<file.bmp>
+	// writes every frame it draws (…0.bmp, …1.bmp, …) so the layout and each
+	// status line can be inspected after the fact. BMP because SDL writes it
+	// without an encoder. A test hook, so dev builds only.
+#if HE_FEATURE_TEST_HOOKS
+	if (const char* dump = SDL_getenv("HE_SPLASH_DUMP"); dump && *dump)
+	{
+		std::string path = dump;
+		const size_t dot = path.find_last_of('.');
+		const std::string n = std::to_string(m_dumpIndex++);
+		path = (dot == std::string::npos) ? path + n
+		                                  : path.substr(0, dot) + n + path.substr(dot);
+		saveImage(path);
+	}
+#else
+	(void)m_dumpIndex;   // kept so the class has one layout in both profiles
+#endif
+
+	SDL_RenderPresent(m_renderer);
+	if (gl && SDL_GL_GetCurrentContext() != gl) SDL_GL_MakeCurrent(glWindow, gl);
+	m_lastDrawNs = SDL_GetTicksNS();
+}
+
+bool SplashScreen::saveImage(const std::string& path) const
+{
+	SDL_Surface* shot = m_renderer ? SDL_RenderReadPixels(m_renderer, nullptr) : nullptr;
+	const bool   ok   = shot && SDL_SaveBMP(shot, path.c_str());
+	SDL_DestroySurface(shot);
+	return ok;
+}
+
+void SplashScreen::drawPicture()
+{
+	if (m_background) SDL_RenderTexture(m_renderer, m_background, nullptr, nullptr);
+	else
+	{
+		SDL_SetRenderDrawColor(m_renderer, 0, 0, 0, 255);
+		SDL_RenderClear(m_renderer);
+	}
+	const SplashLayout::Rect& b = m_layout.bar;
+	fillRect(m_renderer, b.x, b.y, b.w, b.h, kPictureTrack);
+	fillRect(m_renderer, b.x, b.y, std::round(b.w * m_progress), b.h, kPictureBar);
+	if (!m_cfg.subtitle.empty())
+		text(m_faceSmall, m_cfg.subtitle, m_layout.textX, m_layout.textBaseline,
+		     kPictureBar.r, kPictureBar.g, kPictureBar.b, kPictureBar.a);
+}
+
+void SplashScreen::drawPanel()
+{
 	const float S  = m_scale;
 	const float W  = m_cfg.width  * S;
 	const float H  = m_cfg.height * S;
@@ -387,41 +779,25 @@ void SplashScreen::draw()
 		fillRect(m_renderer, 0.0f,  0.0f,  t, H, kBorder);
 		fillRect(m_renderer, W - t, 0.0f,  t, H, kBorder);
 	}
-
-	// A splash is gone before anyone can take a picture of it, which makes it
-	// the one piece of UI you cannot check by looking. HE_SPLASH_DUMP=<file.bmp>
-	// writes every frame it draws (…0.bmp, …1.bmp, …) so the layout and each
-	// status line can be inspected after the fact. BMP because SDL writes it
-	// without an encoder. A test hook, so dev builds only.
-#if HE_FEATURE_TEST_HOOKS
-	if (const char* dump = SDL_getenv("HE_SPLASH_DUMP"); dump && *dump)
-	{
-		if (SDL_Surface* shot = SDL_RenderReadPixels(m_renderer, nullptr))
-		{
-			std::string path = dump;
-			const size_t dot = path.find_last_of('.');
-			const std::string n = std::to_string(m_dumpIndex++);
-			path = (dot == std::string::npos) ? path + n
-			                                  : path.substr(0, dot) + n + path.substr(dot);
-			SDL_SaveBMP(shot, path.c_str());
-			SDL_DestroySurface(shot);
-		}
-	}
-#else
-	(void)m_dumpIndex;   // kept so the class has one layout in both profiles
-#endif
-
-	SDL_RenderPresent(m_renderer);
 }
 
 void SplashScreen::close()
 {
+	SplashScreen* self = this;
+	g_pulseSplash.compare_exchange_strong(self, nullptr);
+	if (m_decoding.valid()) stbi_image_free(m_decoding.get().rgba);   // read, and then never opened
 	if (m_faceBig.tex)   { SDL_DestroyTexture(m_faceBig.tex);   m_faceBig.tex = nullptr; }
 	if (m_faceSmall.tex) { SDL_DestroyTexture(m_faceSmall.tex); m_faceSmall.tex = nullptr; }
 	if (m_logo)          { SDL_DestroyTexture(m_logo);          m_logo = nullptr; }
+	if (m_background)    { SDL_DestroyTexture(m_background);    m_background = nullptr; }
 	if (m_renderer)      { SDL_DestroyRenderer(m_renderer);     m_renderer = nullptr; }
+	if (m_picture)       { SDL_DestroySurface(m_picture);       m_picture = nullptr; }
+	if (m_offscreen)     { SDL_DestroySurface(m_offscreen);     m_offscreen = nullptr; }
 	if (m_window)        { SDL_DestroyWindow(m_window);         m_window = nullptr; }
 	if (m_ownsVideo)     { SDL_QuitSubSystem(SDL_INIT_VIDEO);   m_ownsVideo = false; }
+	m_progress = m_until = m_stepFrom = 0.0f;
+	m_gameFrom = m_drawnAt = -1.0f;
+	m_status.clear();
 }
 
 } // namespace HE

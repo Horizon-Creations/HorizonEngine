@@ -70,7 +70,7 @@
 #endif
 // Headless and image-test hooks: HE_HIDDEN_WINDOW, HE_EXIT_AFTER_FRAMES,
 // HE_DUMP_PATH (the Window side of it), HE_BACKGROUND_FPS, HE_NO_SPLASH,
-// HE_SPLASH_DUMP, HE_CONFIG_FALLBACK_DIR. The renderer backends' own HE_DUMP_*
+// HE_SPLASH_DUMP, HE_SPLASH_LOG_ONLY, HE_CONFIG_FALLBACK_DIR. The renderer backends' own HE_DUMP_*
 // readers are not behind it.
 #ifndef HE_FEATURE_TEST_HOOKS
 #  define HE_FEATURE_TEST_HOOKS HE_BUILD_PROFILE_DEV

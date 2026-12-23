@@ -31,6 +31,8 @@ Schalter hängt: `src/HE_Core/include/Platform/BuildProfile.h`; Nachweis am Bina
 | `HE_DUMP_LIVE=bild.bmp`, `HE_DUMP_LIVE_TRIGGER=datei` | nur Editor | Viewport des **laufenden** Editors schreiben, sobald die Trigger-Datei auftaucht. | **nein**, selbst setzen |
 | `HE_CLOSE_PROJECT_AT_FRAME=N`, `HE_REOPEN_PROJECT_AT_FRAME=M` | nur Editor | UI-Frame N: File ▸ Close Project über denselben geschützten Weg wie das Menü. Frame M: dasselbe Projekt aus dem Hub wieder öffnen (ProjectPreflight). Zeuge, dass ein Schließen beendet, was das Projekt laufen ließ (`docs/project-close-teardown-2026-11-25.md`). | nein |
 | `HE_NO_SPLASH=1` | Game + Editor | Nur den Splash weglassen, Hauptfenster bleibt sichtbar. Im Hidden-Modus unnötig. | nein |
+| `HE_SPLASH_LOG_ONLY=1` | Game + Editor | Nur im Hidden-Modus: der Splash läuft mit, aber auf einer Fläche im Speicher statt in einem Fenster. Seine Zeiten stehen im Log (`[startup] splash …`), Halten und Loslassen durch Skripte wirken. | nein, setzt es voraus |
+| `HE_SPLASH_DUMP=bild.bmp` | Game + Editor | Jedes Bild, das der Splash malt, als `bild0.bmp`, `bild1.bmp`, … schreiben; mit `HE_SPLASH_LOG_ONLY` ohne jedes Fenster. | nein |
 | `HE_BACKGROUND_FPS=N` | Game + Editor | Rate für ein verstecktes, verdecktes oder minimiertes Fenster (Standard 15). `0` = nicht drosseln. Bild-Läufe (`HE_EXIT_AFTER_FRAMES`≠0, `HE_DUMP_PATH`, `HE_CAPTURE_FRAME`≠0) und eine laufende Profiler-Aufnahme sind ohnehin ausgenommen. | nein |
 
 `HE_HEADLESS_DUMP` und `HE_HEADLESS_DUMP_FRAMES` **gibt es nicht**. Der Editor
@@ -42,7 +44,8 @@ ignoriert sie stillschweigend und startet normal mit Fenster (Audit, F4).
   `Window::Show()` tut nichts.
 - macOS: `SDL_HINT_MAC_BACKGROUND_APP=1` vor dem ersten `SDL_Init(VIDEO)`,
   also kein Dock-Icon und kein `activateIgnoringOtherApps`.
-- Kein Splash (Editor und Game, auch bei `game.splashEnabled`).
+- Kein Splash (Editor und Game, auch bei `game.splashEnabled`), außer
+  `HE_SPLASH_LOG_ONLY=1` bittet um seine Zeiten, dann ohne Fenster.
 - Keine ImGui-Multi-Viewports (losgelöste Panels aus einer `imgui.ini` bleiben
   im Hauptfenster).
 - Fehler-Messageboxen der `Application` und die Skript-Dialoge

@@ -1,6 +1,7 @@
 #include "Backends/OpenGL/OpenGLRenderer.h"
 #include <material/PreviewMesh.h> // shared preview primitives (sphere/cube/plane)
 #include <Window/Window.h>
+#include <Application/SplashScreen.h>   // startupPulse: the loading bar moves while shaders compile
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/TextureArrayBuild.h> // texture-array payload layout (Thema 158)
 #include <ContentManager/TextureBlockDecode.h> // CPU BC1/BC3/BC4/BC5 expand when the context cannot sample them
@@ -3597,6 +3598,7 @@ static GLuint CompileStage(GLenum stage, const char* src)
 		glDeleteShader(shader);
 		throw std::runtime_error(std::string("OpenGLRenderer: shader compile failed: ") + log);
 	}
+	HE::startupPulse();
 	return shader;
 }
 
@@ -4095,6 +4097,7 @@ GLuint glTryLoadCachedProgram(const std::filesystem::path& path)
 	glProgramBinary(prog, (GLenum)fmt, bin.data(), (GLsizei)len);
 	GLint linked = 0; glGetProgramiv(prog, GL_LINK_STATUS, &linked);
 	if (!linked) { glDeleteProgram(prog); return 0; }
+	HE::startupPulse();
 	return prog;
 }
 void glSaveCachedProgram(const std::filesystem::path& path, GLuint prog)

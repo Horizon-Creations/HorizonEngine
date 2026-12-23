@@ -184,11 +184,18 @@ bool drawSplashRows(AppContext& ctx, ProjectData& p, bool compact)
 	commit |= EditorWidgets::checkbox("Show a splash while starting", &g.splashEnabled);
 	EditorWidgets::helpForLabel("Show a splash while starting");
 	if (!compact)
-		EditorWidgets::hint("A small window with your picture and the title, up while the game "
-		                    "loads. Without a picture no splash opens — the engine does not "
+		EditorWidgets::hint("Your picture, up while the game loads until its first frames are on "
+		                    "screen. Without a picture no splash opens — the engine does not "
 		                    "advertise itself inside your game.");
 	if (g.splashEnabled)
 	{
+		static const char* const kStyles[] = { "Small window", "Fills the game's window" };
+		int style = g.splashStyle == "fullscreen" ? 1 : 0;
+		if (EditorWidgets::Row::combo("Splash style##splashstyle", &style, kStyles, 2))
+		{
+			g.splashStyle = style == 1 ? "fullscreen" : "panel";
+			commit = true;
+		}
 		EditorWidgets::Row::inputText("Splash image##splashimage", &g.splashImage);
 		commit |= ImGui::IsItemDeactivatedAfterEdit();
 		EditorWidgets::helpForLabel("Splash image");
@@ -210,7 +217,9 @@ bool drawSplashRows(AppContext& ctx, ProjectData& p, bool compact)
 		commit |= ImGui::IsItemDeactivatedAfterEdit();
 		EditorWidgets::helpForLabel("Subtitle");
 		if (!compact)
-			ImGui::TextDisabled("The small line under the title — a version, a studio, a tagline.");
+			ImGui::TextDisabled(style == 1
+				? "The small line over the progress bar — a tip, a version, a studio."
+				: "The small line under the title — a version, a studio, a tagline.");
 	}
 	return commit;
 }

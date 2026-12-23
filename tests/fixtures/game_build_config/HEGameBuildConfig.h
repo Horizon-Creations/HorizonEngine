@@ -93,6 +93,7 @@ inline constexpr HE::GameBuildConfig kConfig = {
     "maxFixedSteps": 5,
     "splashEnabled": false,
     "splashImage": "",
+    "splashStyle": "panel",
     "splashSubtitle": "",
     "title": "Der Test )hecfg"
   },
