@@ -1,0 +1,121 @@
+# Far water on tile landscapes: design (23.12.2026)
+
+Status: **proposal, nothing built.** Waiting for the owner's decision (section 6). Base `origin/release/0.9.0` @ 3837780c3.
+
+## 1. The problem
+
+* Water is built for a region of 4 x 4 tiles (2 x 2 km) around the camera (`LandscapeWater.h`). The region's edge can be 512 m away.
+  Beyond it there is only the sea bed.
+* A body with `stream = true` stays invisible. **The cause is build time, not a missing feature:** `water::buildSurface` reads the flag and
+  does lay the sheet along the ground on tiles (`WaterMesh.cpp:1167`), but the time grows about tenfold with every doubling of the length.
+  Measured, 20 m wide, on a 5 % slope, with the calls `LandscapeWater` makes:
+
+  | Length | 32 m | 64 m | 128 m | 256 m | four of 2 km |
+  |---|---|---|---|---|---|
+  | Build | 5 ms | 24 ms | 0.2 s | 2.1 s | not done after 60 s |
+
+  At that rate a river through the region takes many minutes, and until it is done **the region's other water is missing too** (one job
+  builds them all). Besides, the proxies always use the still-water material, so a finished stream would show no current.
+
+| Caldor (sea starts about 2 km out: none of it is water) | Westbruecke (blue = water, pale = painted sea bed past the region) |
+|---|---|
+| ![](landscape-far-water-2026-12-23/before-caldor_kueste.jpg) | ![](landscape-far-water-2026-12-23/before-westbruecke.jpg) |
+
+(Taken by the game's own tools with the same engine commit, D3D12 or Vulkan not recorded. The build repeats them per backend.)
+
+## 2. What the test world needs (measured, CPU only)
+
+`Catania.hlp`, 196 x 196 tiles, 1.41 GB, read-only, throwaway tool on the EngineSDK. The file was probably in the OS cache.
+
+| Question | Answer |
+|---|---|
+| Tiles with water | 11 870 of 38 416; 9 727 of them hold one body and nothing else |
+| Which body owns each 32 m cell: reading every tile once | 3.3 s with 6 threads, 6.1 s with 4, decoding all of level 0. 0.06 ms read + 0.42 ms decode a tile |
+| The whole world's water as quads, merged inside each tile | 44 414 quads at 32 m, 25 787 at 64 m, 16 894 at 128 m; about 20 ms for the world |
+| The same in blocks of 16 x 16 tiles (8 km) | 109 blocks with water, the largest 979 quads |
+| Bodies besides the sea | 238 seen. 33 have no fully wet 32 m cell, 168 have 1 to 3, 36 have 4 to 15, **one has 16 or more** |
+
+So the geometry is small even at 32 m. The costs are the read at start and the water shader's pixels.
+
+## 3. Options
+
+| | A. Far sheets as meshes (**recommended**) | B. Water in the ground shader | C. One plane per body |
+|---|---|---|---|
+| Idea | A coarse map of who owns which 32 m cell becomes flat sheets with the engine's water material; the ground hides them at the coast | The far ground's pixels below a body's level are shaded as water | A large quad at the level, the ground hides it |
+| Join at 2 km | Same material, same level, pattern from the world position: nothing changes at the border except the mesh | Another shader, opaque, no mirror: the border shows | Same as A |
+| Correct for | Every flat body | Every flat body | A sea only. A lake's plane hangs over the valley below its dam, and dry land below sea level floods |
+| New code | Scene code only, plus one flag in the extractor (section 5) | A water shader and a level texture in **five** backends | Least |
+| Near water changes | No | No | Yes, needs the same hole as A |
+
+### Cost per backend
+
+| | A | B | C |
+|---|---|---|---|
+| D3D12, Vulkan, D3D11, OpenGL | No shader or pipeline work. At most 109 more draws, about 90 000 triangles in total, fewer after frustum culling. **GPU time not measured** | Port and accept each | As A, 1 draw per body |
+| Metal | The same path; cannot be run on this machine | Hand-written MSL as well | As A |
+| Memory | About 5 MB of meshes and at most 6 MB for the map in this world | 20 MB of texture | Nothing |
+
+The known GPU number: the water shader costs in proportion to the pixels it covers, +9 ms at 4.3 MP when a lake fills the view 3 m up, on an
+M5 (`perf-water-cost-2026-10-21.md`). From the coast the far sea is a narrow strip. From a mountain or in flight it can be a third of the
+picture; that is the view to measure.
+
+## 4. Option A in detail
+
+1. **Map.** One background job after the landscape starts reads the tiles' water. Per tile: dry, one body, or 16 x 16 ids. Only the water
+   streams are decoded, and only for tiles whose header says they have water. The far water appears once, when the job is done.
+2. **Cells.** A 32 m cell is wet when any 4 m cell in it is; the body with the most wet cells owns it. The sheet therefore reaches at most
+   32 m under the bank, and the ground cuts the visible coast, as it does for the near sheets.
+3. **Which bodies.** Flat bodies with at least 16 fully wet cells (1.6 ha). In Catania that is the sea and one other. The river reaches stay
+   near-only: the far ground (32 m samples and coarser) does not resolve their beds, so they would show as fragments. Streams: step 2.
+4. **Meshes.** Blocks of 16 x 16 tiles, one proxy entity each, all bodies of a block in one mesh. Squares of mixed size meet at shared
+   vertices, across blocks too, so no pinholes inside the far water.
+5. **The hole.** The far sheets leave out exactly the tiles of the region that is drawn now. When a new region arrives,
+   `LandscapeWorldProxies::sync()` swaps near sheets and the at most four blocks it touches in the same call: never a gap, never water twice.
+   No region yet: no hole. A world of 2 km or less gets no far water and does not change.
+6. **Edits.** Changed tiles are read again into the map, a changed water table makes the blocks again.
+7. **Switch.** `HE_FAR_WATER=0` turns it off, for the before/after comparison.
+
+Tests: near area + far area = the body's area with no overlap; every inner edge has exactly two triangles; hole and region change in one
+`sync()`; an edited tile shows up; streams and small bodies stay out; a small world has no far sheets.
+
+## 5. Risks, to be settled by picture before it counts as done
+
+| Risk | Why | Answer |
+|---|---|---|
+| **Sea bed flickers through the sea from high up** | Depth is D32F with near = 0.1 m and not reversed. One step is about 60 to 120 m along the ray at 20 km. Harmless 50 m above the sea; from 1 000 m up at that distance it needs roughly 6 m of water or more, and more further out | High view (1 000 to 3 000 m) is part of the acceptance. If it flickers: lower the far ground under fully wet cells (scene code), or a small depth bias on the water's pipeline (each backend) |
+| **Swell turns to noise in the distance** | In `waterMaterial()` waves B, C and the chop fade with distance, **the 14 m swell (A) never does**. It has never been drawn past about 2 km | Fade it by distance in `mat_gen`, for near and far alike, so no border appears. Changes `Water.hasset` |
+| **Sheets 100 km wide stretch the sun shadow and the GI probe grid** | Both fit a box around all objects (`RenderExtractor.cpp`, `GIProbeGrid.h`). Water has to stay in the GI pre-pass, or its reflections start from the sea bed | A flag that keeps far sheets out of the two boxes only |
+| Pinholes on the 2 km border | Long near edges meet short far ones | On one plane at most a stray pixel; look at it in motion |
+
+**Limits that stay:** rivers end at the region's edge until step 2. The sea ends at the world's edge. Buoyancy, the underwater camera and
+`waterSurfaceAt` keep answering inside the region only.
+
+## 6. Decisions for the owner
+
+1. **Option A?** Recommended.
+2. **Where the map comes from.**
+   * (a) **Read at every start** (recommended for this step). Works with every pack there is, and after edits. Price: the pack's wet tiles are
+     read once in the background, a few seconds on an SSD, during which the sea is missing.
+   * (b) Also store it in the pack at export, as an optional tail section like the far image. The exported game then has the sea in its first
+     frame. More code and a format addition; (a) is still needed for the editor. It can follow without redoing anything.
+3. **Rivers in the distance** stay out until step 2. Agreed?
+
+**Step 2 (streams on tiles), outline only:** find what makes `buildSurface` grow like that for a stream and fix it, then give stream sheets
+the material's Flow + Stream switches in `LandscapeWorldProxies`. Then far streams, if wanted. Not yet confirmed in the game's own world: the
+Catania pack holds no stream body today, so the reported case was not rebuilt.
+
+## Handoff
+
+- **Topic / step:** far water on tile landscapes, design before step 1 of 2
+- **Branch:** `claude/landscape-far-water` (not pushed)
+- **Done:** this design; CPU measurements of section 2
+- **Verified:** the numbers of section 2 (`F:\hwfwt\measure`, one run each at 4 and 6 threads) and the stream times of section 1
+  (`F:\hwfwt\stream`, one run each, another build running); the code facts named with their files
+- **Not verified:** every GPU statement. A game was running on NN-WS03, so no GPU work was done. The risks of section 5 are read from code
+- **Decisions suggested, not taken:** section 6
+- **Traps:** Release tree is `F:\hwfw` with its own `DEPLOY_DIR`. Copy Catania without `.ad` / `.ad-spiel` (a junction to the real engine
+  content cache), `Export` and `Shots`. The game's camera has a far plane of 60 km, the editor's is 250 km
+- **Next steps:** 1. owner's answers. 2. `LandscapeFarWater` (map + block meshes) beside `LandscapeWater`, hooked into
+  `LandscapeRuntime::updateAt` and `LandscapeWorldProxies::sync`, with its tests. 3. Pictures of Westbruecke, Caldor and a high view on
+  D3D12 and Vulkan, then the risks of section 5. 4. Frame times with and without `HE_FAR_WATER=0`, at least three paired runs.
+  5. In the game: remove the painted sea bed (`F:\Catania\Tools\kartenbau\main.cpp`, `s5`) and rebuild the pack
