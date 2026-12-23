@@ -48,14 +48,17 @@ material shades with** (`MaterialShaderLibrary::maskedGiFragment`: the G-buffer 
   (software) in a copy of the game that showed the faults, same view, old and new editor: trees and cards of a layer without a material
   have their colours, the boxes are gone with a card material and with none. Three entities on a floor (card with its two sections, card
   under one material, tree): rectangles before, tree shapes after, no speckle where a card's ray starts in its own plane
-- **Not verified:** Vulkan at run time (its shaders compile in the tests, no picture), D3D12 on a real GPU, frame times: the machine's GPU was
-  in use. An exported game in the FORWARD path: a baked material has no instanced twin there, so a batch is drawn plant by plant and at
+  On an RTX 4070 the same three entities and a forest with and without materials on D3D12 and Vulkan: boxes and grey trees gone, no
+  message from the D3D12 debug layer or Vulkan's validation. Instancing holds: a forest of thousands of trees without a layer material is
+  27 draws a frame on D3D12 (25 before), on Vulkan three more than before at the same frame
+- **Not verified:** frame times against the old build (the GPU was in use by other work). An exported game in the FORWARD path: a baked material has no instanced twin there, so a batch is drawn plant by plant and at
   most 1024 graph draws fit a frame. That held for layers with a graph material before; a layer without one used the built-in instanced
   draw and now has the same limit
 - **Decisions taken:** the normal of the material, not of the triangle, for Masked surfaces only (solid meshes keep theirs)
 - **Pending, not done:** D3D11, OpenGL and Metal still draw Masked surfaces solid in their GI pre-pass (the same fault there);
   the SSAO position pre-pass draws them solid (D3D12 for certain); an ENTITY whose mesh has one section and no `MaterialComponent`
-  still draws without its material's graph
+  still draws without its material's graph; Vulkan's `draws` counter grows every frame with a tile landscape in view (about 90 a frame here,
+  the old build too), so compare it at the same frame only
 - **Traps:** `HE_D3D_ADAPTER=1414` runs D3D12 on WARP (no GPU needed; GI then needs `HE_GI_FORCE_SW=1` and reflections off). A scene
   with a `terrain` component is converted to a tile landscape on opening and everything moves by half its size. Camera angles in
   `Saved/EditorView.json` are radians.
