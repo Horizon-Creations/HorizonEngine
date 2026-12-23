@@ -4687,10 +4687,12 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                                                       const std::string& vertBody,
                                                       const MaterialShaderVariant* precompiled,
                                                       bool hdr, bool transparent, bool gbuffer,
-                                                      bool instanced, bool skinned, bool shadow)
+                                                      bool instanced, bool skinned, MaskedPass maskedPass)
 {
-    // `shadow` (with gbuffer): `frag` is that tail cut off behind its mask (resolveMaskedDepthShaders, its own hash),
-    // drawn into a shadow map: no colour target, m_shadowPipeline's dynamic bias.
+    // `maskedPass` (with gbuffer): `frag` is that tail cut off behind its mask, with a hash of its own. Shadow
+    // (resolveMaskedDepthShaders): into a shadow map, no colour target, m_shadowPipeline's dynamic bias. Gi
+    // (resolveMaskedGiShaders): into the GI pre-pass's position and normal.
+    const bool shadow = maskedPass == MaskedPass::Shadow, giMask = maskedPass == MaskedPass::Gi;
     // `gbuffer` (Thema 150): `frag` is the material's G-BUFFER tail
     // (resolveGBufferShaders), drawn into m_gbufferRP's four targets. Its own
     // key space (D3D11's/D3D12's salt, plan §10.7 #4) — a G-buffer pipeline
@@ -4709,7 +4711,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
         disp = nullptr;
     if (gbuffer)
     {
-        if (!shadow && m_gbufferRP == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+        if (maskedPass == MaskedPass::None && m_gbufferRP == VK_NULL_HANDLE) return VK_NULL_HANDLE;
         precompiled = nullptr; transparent = false; hdr = true;
         hash ^= 0x6742756666657231ULL;
     }
@@ -4760,7 +4762,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                               ^ (transparent ? 0xD1B54A32D192ED03ULL : 0ULL);
     if (auto it = m_materialPipelines.find(key); it != m_materialPipelines.end()) return it->second;
 
-    VkRenderPass rp = shadow ? m_shadowPass : gbuffer ? m_gbufferRP : hdr ? m_postFxSceneRP : m_renderPass;
+    VkRenderPass rp = shadow ? m_shadowPass : giMask ? m_giGBufRP : gbuffer ? m_gbufferRP : hdr ? m_postFxSceneRP : m_renderPass;
     if (rp == VK_NULL_HANDLE)
         return VK_NULL_HANDLE; // target pass not ready yet — retry next frame (not cached)
 
@@ -4983,7 +4985,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     if (gbuffer)
     {
         for (VkPipelineColorBlendAttachmentState& g : gbBlend) g = cba;
-        cb.attachmentCount = shadow ? 0u : k_gbTargets;
+        cb.attachmentCount = shadow ? 0u : giMask ? 2u : k_gbTargets;
         cb.pAttachments    = gbBlend;
     }
     VkDynamicState dynStates[3] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS };
@@ -10852,15 +10854,17 @@ void VulkanRenderer::resetMatFrame()
     m_matResetSerial[m_currentFrame] = m_submitSerial + 1;   // this frame's: runUIPass does not reset again
 }
 
-const VulkanRenderer::ShadowMat& VulkanRenderer::shadowMaterial(const HE::UUID& id)
+const VulkanRenderer::ShadowMat& VulkanRenderer::shadowMaterial(const HE::UUID& id, bool gi)
 {
-    const auto [it, fresh] = m_shadowMats.try_emplace(id);
+    const auto [it, fresh] = (gi ? m_giMaskMats : m_shadowMats).try_emplace(id);
     ShadowMat& s = it->second;
     if (!fresh || !m_matReady || !m_contentManager) return s;
     uint64_t hash = 0; std::string frag, vert;
-    if (!m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, hash, frag, vert)) return s;
+    if (!(gi ? m_matShaderLib.resolveMaskedGiShaders(*m_contentManager, id, /*receiverPbr=*/false, hash, frag, vert)
+             : m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, hash, frag, vert))) return s;
     const VkPipeline pipe = GetOrBuildMaterialPipeline(hash, frag, vert, nullptr, true, false,
-                                                       /*gbuffer=*/true, /*instanced=*/true, /*skinned=*/false, /*shadow=*/true);
+                                                       /*gbuffer=*/true, /*instanced=*/true, /*skinned=*/false,
+                                                       gi ? MaskedPass::Gi : MaskedPass::Shadow);
     if (pipe == VK_NULL_HANDLE) return s;
     if (!m_matFrameOpen) { resetMatFrame(); m_matFrameOpen = true; }
 
@@ -17822,6 +17826,25 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     // position and a normal, so the shadow rays start from them and the ground takes the ray-traced sun shadow like a mesh.
     HE::LandscapeRenderFrame giGroundFrame;
     const bool giGround = landscapePassFrame(vp, giGroundFrame) && m_landscape && m_landscape->ready();
+    // Objects with a Masked material are drawn per material, their holes left open (D3D12's maskedDraws): drawn solid, a
+    // tree card received the ray-traced sun shadow on its whole rectangle. The others go through the runs below.
+    m_giMaskMats.clear();
+    std::vector<uint32_t> solid, masked;
+    if (HE::MaterialShaderLibrary::maskedShadowsOn() && m_matReady)
+    {
+        auto holes = [&](const HE::UUID& id) { return id != HE::UUID{} && shadowMaterial(id, /*gi=*/true).pipe != VK_NULL_HANDLE; };
+        for (const uint32_t i : m_sortedIndices)
+        {
+            const RenderObject& o = m_renderWorld.objects[i];
+            bool cut = false;
+            if (o.contributesAO)
+            {
+                if (o.sections.empty()) cut = holes(o.materialAssetId);
+                for (const RenderSection& s : o.sections) cut = holes(s.materialAssetId) || cut;
+            }
+            (cut ? masked : solid).push_back(i);
+        }
+    }
     vkCmdBeginRenderPass(cmd, &gRPBI, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_giGBufPipe);
     VkViewport vvp{ 0, 0, float(gw), float(gh), 0, 1 };
@@ -17832,38 +17855,68 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     // mask — AoContributors); a run of more than one is ONE instanced draw with
     // the push-constant path's {mvp, model} per instance.
     m_preBatches.useSpans = RenderSorter::instanceSpansEnabled();   // read in place, see InstanceRun
-    RenderSorter::batchDepthRuns(m_renderWorld, m_sortedIndices,
+    RenderSorter::batchDepthRuns(m_renderWorld, masked.empty() ? m_sortedIndices : solid,
                                  RenderSorter::DepthFilter::AoContributors, kNoOwnerEntity, m_preBatches);
-    for (const RenderSorter::DepthBatch& b : m_preBatches.batches)
+    auto bindMesh = [&](const GpuMesh& gm)
     {
-        const GpuMesh* mesh = resolveMesh(b.meshAssetId);
-        const GpuMesh& gm   = mesh ? *mesh : m_cube;
-        if (!gm.indexCount) continue;
         VkDeviceSize offset = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
         vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
-        const InstanceRun run = m_preBatches.run(b);
-        if (drawDepthInstanced(cmd, m_giGBufInstancedPipe, m_giGBufPipe, gm.indexCount, run,
+    };
+    auto drawSolid = [&](const InstanceRun& run, uint32_t indexCount, uint32_t startIndex)
+    {
+        if (drawDepthInstanced(cmd, m_giGBufInstancedPipe, m_giGBufPipe, indexCount, run,
                 [&](const glm::mat4& model, glm::mat4* pair) {
                     pair[0] = vp * model;
                     pair[1] = model;
-                }))
+                }, startIndex))
         {
             static bool loggedOnce = false;
             if (!loggedOnce)
             {
                 loggedOnce = true;
-                HE_LOG_INFO(RHI, "VulkanRenderer: GI pre-pass instanced (first batch: %u instances)", b.count);
+                HE_LOG_INFO(RHI, "VulkanRenderer: GI pre-pass instanced (first batch: %u instances)", run.size());
             }
-            continue;
+            return;
         }
         run.forEach([&](const glm::mat4& model)
         {
             // gi_gbuf.vert: uMVP (clip-fixed) + uModel — same 128-byte shape.
             PushConstants pc{ vp * model, model };
             vkCmdPushConstants(cmd, m_giGBufPL, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
-            vkCmdDrawIndexed(cmd, gm.indexCount, 1, 0, 0, 0);
+            vkCmdDrawIndexed(cmd, indexCount, 1, startIndex, 0, 0);
         });
+    };
+    for (const RenderSorter::DepthBatch& b : m_preBatches.batches)
+    {
+        const GpuMesh* mesh = resolveMesh(b.meshAssetId);
+        const GpuMesh& gm   = mesh ? *mesh : m_cube;
+        if (!gm.indexCount) continue;
+        bindMesh(gm);
+        drawSolid(m_preBatches.run(b), gm.indexCount, 0);
+    }
+    if (!masked.empty())
+    {
+        CommandBuffer draws;   // GeometryPass splits the sections and batches the instances
+        GeometryPass  split;
+        split.setInstanceSpans(RenderSorter::instanceSpansEnabled());
+        split.execute(m_renderWorld, masked, draws);
+        for (const DrawCall& dc : draws.drawCalls())
+        {
+            const GpuMesh* mesh = resolveMesh(dc.meshAssetId);
+            const GpuMesh& gm   = mesh ? *mesh : m_cube;
+            const VulkanIndexRange range = DrawIndexRange(dc, gm.indexCount);
+            if (!range.count) continue;
+            bindMesh(gm);
+            const InstanceRun batch = dc.instanceRun();
+            const InstanceRun run   = batch.size() ? batch : InstanceRun(nullptr, 0, &dc.transform, 1);
+            const auto mat = m_giMaskMats.find(dc.materialAssetId);
+            if (mesh && mat != m_giMaskMats.end() && mat->second.pipe
+                && drawMaskedDepth(cmd, mat->second, dc.paramOverride, vp, run, range.count, range.start))
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_giGBufPipe);
+            else
+                drawSolid(run, range.count, range.start);
+        }
     }
     if (giGround)
         m_landscape->drawDepth(cmd, m_giGBufRP, VkExtent2D{ gw, gh }, m_currentFrame, giGroundFrame, vp, nullptr, /*giGBuf=*/true);

@@ -226,11 +226,13 @@ private:
 	// flavour built without the cross-compiler, see ShaderCompilerStub.cpp).
 	void           createMaterialResources();
 	void           destroyMaterialResources();
+	enum class MaskedPass { None, Shadow, Gi };   // `frag` is a material's mask alone, for this pass's targets
 	VkPipeline     GetOrBuildMaterialPipeline(uint64_t hash, const std::string& frag,
 	                                           const std::string& vertBody,
 	                                           const MaterialShaderVariant* precompiled,
 	                                           bool hdr, bool transparent, bool gbuffer = false,
-	                                           bool instanced = false, bool skinned = false, bool shadow = false);
+	                                           bool instanced = false, bool skinned = false,
+	                                           MaskedPass maskedPass = MaskedPass::None);
 	void           DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr = false);
 	VkShaderModule loadShaderModule(const char* spvFileName);
 	uint32_t       findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
@@ -580,7 +582,7 @@ private:
 	// (shared across draws; cleared with the pool). The ring slot is a dynamic offset, not part of the key.
 	std::unordered_map<uint64_t, VkDescriptorSet> m_matSetCache[2];
 	void        resetMatFrame();             // empties this frame's pool, ring and set cache (its fence has been waited for)
-	// ── Masked materials in the shadow pass (D3D12's shadowMaterial / drawMaskedDepth) ──
+	// ── Masked materials in the shadow pass and the GI pre-pass (D3D12's shadowMaterial / drawMaskedDepth) ──
 	// The holes of a Masked material are holes in its shadow. One entry per material and pass; pipe null = casts solid.
 	struct ShadowMat
 	{
@@ -589,9 +591,9 @@ private:
 		bool            textured = false;
 		float           params[HE::kMatParamFloats] = {};
 	};
-	std::unordered_map<HE::UUID, ShadowMat> m_shadowMats;
+	std::unordered_map<HE::UUID, ShadowMat> m_shadowMats, m_giMaskMats;   // one per pass, cleared where it starts
 	bool             m_matFrameOpen = false;   // the shadow pass drew from this frame's rings: DrawScene goes on in them
-	const ShadowMat& shadowMaterial(const HE::UUID& id);
+	const ShadowMat& shadowMaterial(const HE::UUID& id, bool gi = false);
 	bool             drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, const std::vector<float>& paramOverride,
 	                                 const glm::mat4& clip, const InstanceRun& run, uint32_t indexCount, uint32_t startIndex);
 	bool        m_matReady          = false; // true once createMaterialResources() succeeded

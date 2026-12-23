@@ -1684,21 +1684,35 @@ bool MaterialShaderLibrary::resolveGBufferShaders(const ContentManager& cm, cons
     return true;
 }
 
-std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbufferGlsl)
+namespace
+{
+// Where the statement behind the mask of a Masked material's G-buffer fragment starts; npos = it cuts no holes.
+size_t behindMask(const std::string& gbufferGlsl)
 {
     static const std::string kDiscard = ") discard;\n";
     const size_t body = gbufferGlsl.find("void main() {");
     const size_t at   = body == std::string::npos ? body : gbufferGlsl.find(kDiscard, body);
-    if (at == std::string::npos) return {};
-    std::string depth = gbufferGlsl.substr(0, at + kDiscard.size()) + "}\n";
-    // Nothing writes the G-buffer's outputs any more, and a shadow map has no targets for them.
-    for (size_t line = 0; (line = depth.find("layout(location = ", line)) != std::string::npos;)
+    return at == std::string::npos ? at : at + kDiscard.size();
+}
+
+// The G-buffer fragment up to `end`, main left open. Nothing writes the G-buffer's outputs any more: they are dropped.
+std::string cutGBufferFragment(const std::string& gbufferGlsl, size_t end)
+{
+    std::string cut = gbufferGlsl.substr(0, end);
+    for (size_t line = 0; (line = cut.find("layout(location = ", line)) != std::string::npos;)
     {
-        const size_t end = depth.find('\n', line) + 1;
-        if (depth.substr(line, end - line).find(" out vec4 oGB") != std::string::npos) depth.erase(line, end - line);
-        else line = end;
+        const size_t next = cut.find('\n', line) + 1;
+        if (cut.substr(line, next - line).find(" out vec4 oGB") != std::string::npos) cut.erase(line, next - line);
+        else line = next;
     }
-    return depth;
+    return cut;
+}
+}
+
+std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbufferGlsl)
+{
+    const size_t end = behindMask(gbufferGlsl);
+    return end == std::string::npos ? std::string{} : cutGBufferFragment(gbufferGlsl, end) + "}\n";
 }
 
 bool MaterialShaderLibrary::resolveMaskedDepthShaders(const ContentManager& cm, const UUID& materialId,
@@ -1708,6 +1722,45 @@ bool MaterialShaderLibrary::resolveMaskedDepthShaders(const ContentManager& cm, 
     if (!resolveGBufferShaders(cm, materialId, hashOut, fragOut, vertBodyOut)) return false;
     fragOut  = maskedDepthFragment(fragOut);
     hashOut ^= 0x5348414457504153ULL;
+    return !fragOut.empty();
+}
+
+std::string MaterialShaderLibrary::maskedGiFragment(const std::string& gbufferGlsl, bool receiverPbr)
+{
+    size_t end = behindMask(gbufferGlsl);
+    if (end == std::string::npos) return {};
+    // The normal the material shades with, not the triangle's: the shadow kernel sends no ray from a surface that faces
+    // away from the light, and a tree card whose graph lights it from above would go black with its plane.
+    std::string normal = "vNormal";
+    if (const size_t heN = gbufferGlsl.find("    vec3 heN = ", end); heN != std::string::npos)
+    {
+        const size_t behindN = gbufferGlsl.find(";\n", heN) + 2;
+        const std::string text = gbufferGlsl.substr(end, behindN - end);
+        // Not with inputs the pre-pass does not bind (a painted landscape's weights, a virtual texture).
+        if (text.find("heLandscapeWeights") == std::string::npos && text.find("heRvt") == std::string::npos)
+        {
+            end    = behindN;
+            normal = "heN";
+        }
+    }
+    std::string gi = cutGBufferFragment(gbufferGlsl, end)
+        + "    oGiPos  = vec4(vWorldPos, 1.0" + (receiverPbr ? " + clamp(heGiU.pbr.x, 0.0, 1.0)" : "") + ");\n"
+          "    oGiNorm = vec4(normalize(" + normal + "), " + (receiverPbr ? "clamp(heGiU.pbr.y, 0.0, 1.0)" : "0.0") + ");\n}\n";
+    gi.insert(gi.find("void main() {"),
+              std::string("layout(location = 0) out vec4 oGiPos;\n"
+                          "layout(location = 1) out vec4 oGiNorm;\n")
+              + (receiverPbr ? "layout(std140, set = 0, binding = 1) uniform HeGiU {\n"
+                               "    mat4 mvp; mat4 model; vec4 color; vec4 flags; vec4 pbr;\n} heGiU;\n" : ""));
+    return gi;
+}
+
+bool MaterialShaderLibrary::resolveMaskedGiShaders(const ContentManager& cm, const UUID& materialId, bool receiverPbr,
+                                                   uint64_t& hashOut, std::string& fragOut,
+                                                   std::string& vertBodyOut) const
+{
+    if (!resolveGBufferShaders(cm, materialId, hashOut, fragOut, vertBodyOut)) return false;
+    fragOut  = maskedGiFragment(fragOut, receiverPbr);
+    hashOut ^= 0x47494D41534B5052ULL;
     return !fragOut.empty();
 }
 

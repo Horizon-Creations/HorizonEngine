@@ -299,8 +299,15 @@ public:
     bool resolveMaskedDepthShaders(const ContentManager& cm, const UUID& materialId,
                                    uint64_t& hashOut, std::string& fragOut,
                                    std::string& vertBodyOut) const;
+    // The same mask for the GI pre-pass: behind it the pixel's world position and the normal the
+    // material shades with, where the pre-pass's own fragment writes a solid mesh's (gi_gbuf.frag, GiGBufPS). `receiverPbr`: the
+    // alphas carry 1 + metallic and roughness from the draw's U block (D3D), else 1 and 0.
+    static std::string maskedGiFragment(const std::string& gbufferGlsl, bool receiverPbr);
+    bool resolveMaskedGiShaders(const ContentManager& cm, const UUID& materialId, bool receiverPbr,
+                                uint64_t& hashOut, std::string& fragOut,
+                                std::string& vertBodyOut) const;
     // Whether Masked materials cut their holes into the shadow maps (RenderExtractor::
-    // setMaskedShadowsCapable). HE_MASKED_SHADOWS=0 lets everything cast solid (the A/B).
+    // setMaskedShadowsCapable) and the GI pre-pass. HE_MASKED_SHADOWS=0 draws everything solid there (the A/B).
     static bool maskedShadowsOn();
 
     // The variant the exporter baked for `backend` (MaterialAsset::precompiledShaders,
