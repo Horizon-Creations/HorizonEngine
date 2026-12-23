@@ -1186,6 +1186,9 @@ endif()
 # silently produced data-only, unrunnable exports.
 if(TARGET HorizonEditor AND TARGET HorizonGame)
     add_dependencies(HorizonEditor HorizonGame)
+    # The dependency above only orders the two. The editor's POST_BUILD copies the
+    # runtime into <editor>/Game, so it has to run whenever the runtime was deployed anew.
+    set_property(TARGET HorizonEditor APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:HorizonGame>")
 endif()
 
 # ─── Engine SDK (install component HorizonSDK, target HorizonSDK) ─────────────
