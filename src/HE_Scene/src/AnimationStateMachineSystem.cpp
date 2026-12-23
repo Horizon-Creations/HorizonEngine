@@ -82,17 +82,25 @@ void resolveConfigIfNeeded(AnimatorStateMachineComponent& sm, ContentManager& cm
         sm.configDirty         = true;
     }
 
-    if (!sm.configDirty && sm.resolvedFromAssetId == sm.stateMachineAssetId) return;
+    // A machine that was not loaded is asked for and logged once; after that a frame costs only this
+    // lookup until it is there.
+    if (!sm.configDirty && sm.resolvedFromAssetId == sm.stateMachineAssetId &&
+        !(sm.configMissing && cm.getAnimatorStateMachine(sm.stateMachineAssetId))) return;
 
+    const AnimatorStateMachineAsset* asset = cm.getAnimatorStateMachine(sm.stateMachineAssetId);
     std::shared_ptr<const HE::AnimatorStateMachineGraph> graph;
-    if (const AnimatorStateMachineAsset* asset = cm.getAnimatorStateMachine(sm.stateMachineAssetId);
-        asset && !asset->graphJson.empty())
+    if (asset && !asset->graphJson.empty())
     {
         if (auto parsed = sharedGraph(sm.stateMachineAssetId, asset->graphJson))
         {
             HE_LOG_DEBUG(Animation, "Resolved state machine '%s': %zu state(s), %zu transition(s)",
                          asset->name.c_str(), parsed->states.size(), parsed->transitions.size());
             graph = std::move(parsed);
+            // Usually here or on their way behind the machine; not when it was resident before
+            // anyone streamed it (loaded on the spot, or its zone was left before they came).
+            std::vector<HE::UUID> refs;
+            HE::animatorStateMachineAssetRefs(*graph, refs);
+            for (HE::UUID r : refs) cm.loadAssetAsync(r);
         }
         else
         {
@@ -104,14 +112,17 @@ void resolveConfigIfNeeded(AnimatorStateMachineComponent& sm, ContentManager& cm
     }
     else if (sm.stateMachineAssetId != HE::UUID{})
     {
-        HE_LOG_WARN(Animation, "State machine asset %016llx%016llx is missing or empty — "
-                               "the animator will have no states",
+        HE_LOG_WARN(Animation, "State machine asset %016llx%016llx is %s — "
+                               "the animator has no states",
                     static_cast<unsigned long long>(sm.stateMachineAssetId.hi),
-                    static_cast<unsigned long long>(sm.stateMachineAssetId.lo));
+                    static_cast<unsigned long long>(sm.stateMachineAssetId.lo),
+                    asset ? "empty" : "not loaded (yet)");
+        if (!asset) cm.loadAssetAsync(sm.stateMachineAssetId);
     }
 
     sm.resolvedGraph       = std::move(graph);
     sm.resolvedFromAssetId = sm.stateMachineAssetId;
+    sm.configMissing       = !asset;
     sm.configDirty         = false;
     // The parsed blend spaces belonged to the graph that just went away. Keeping
     // them would mean a state whose blendSpaceId was just repointed still posing

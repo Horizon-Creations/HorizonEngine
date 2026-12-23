@@ -1071,3 +1071,19 @@ TEST_CASE("kDefaultQuadMeshId is registered in ContentManager")
     CHECK(quad->normals.size()  == 12);
     CHECK(quad->uvs.size()      == 8);   // 4 verts × 2 floats
 }
+
+TEST_CASE("ParticleSystem: a graph that arrives after the first update replaces the default emitter")
+{
+    ContentManager cm;
+    ParticleGraphAsset graph = *cm.getParticleGraph(makeConfiguredParticleAsset(cm, 77.0f, 1.0f, 1.0f, 100));
+    graph.id = HE::UUID::generate();
+
+    ParticleSystemComponent ps;
+    ps.particleAssetId = graph.id;
+    ParticleSystem::resolveConfig(ps, cm);
+    CHECK(ps.resolvedConfig.emitRate != doctest::Approx(77.0f));
+
+    cm.registerParticleGraph(graph);
+    ParticleSystem::resolveConfig(ps, cm);
+    CHECK(ps.resolvedConfig.emitRate == doctest::Approx(77.0f));
+}

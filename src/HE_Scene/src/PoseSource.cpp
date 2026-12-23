@@ -52,33 +52,44 @@ const BlendSpace* resolveBlendSpace(BlendSpaceCache& cache,
 {
     if (id == HE::UUID{}) return nullptr;
 
-    for (const BlendSpaceCacheEntry& e : cache)
-        if (e.id == id) return e.ok ? e.space.get() : nullptr;
+    BlendSpaceCacheEntry* entry = nullptr;
+    for (BlendSpaceCacheEntry& e : cache)
+        if (e.id == id) entry = &e;
+    if (entry && !entry->missing) return entry->ok ? entry->space.get() : nullptr;
 
-    BlendSpaceCacheEntry entry;
-    entry.id = id;
-    if (const BlendSpaceAsset* asset = cm.getBlendSpace(id))
-    {
-        entry.space = sharedBlendSpace(id, asset->json);
-        entry.ok    = entry.space != nullptr;
-        if (!entry.ok)
-            HE_LOG_WARN(Animation, "Blend space asset '%s' has unparsable JSON — "
-                                   "anything pointing at it poses nothing",
-                        asset->name.c_str());
-    }
-    else
-    {
-        HE_LOG_WARN(Animation, "Blend space %016llx%016llx is missing — anything "
-                               "pointing at it poses nothing",
-                    static_cast<unsigned long long>(id.hi),
-                    static_cast<unsigned long long>(id.lo));
-    }
+    const BlendSpaceAsset* asset = cm.getBlendSpace(id);
+    if (entry && !asset) return nullptr;   // still not there, and already said
 
     // Cached either way: a miss remembered is a miss that costs one log line
     // instead of one per frame for as long as the scene is open.
-    cache.push_back(std::move(entry));
-    const BlendSpaceCacheEntry& stored = cache.back();
-    return stored.ok ? stored.space.get() : nullptr;
+    if (!entry) entry = &cache.emplace_back();
+    entry->id      = id;
+    entry->missing = !asset;
+    if (!asset)
+    {
+        HE_LOG_WARN(Animation, "Blend space %016llx%016llx is not loaded (yet) — anything "
+                               "pointing at it poses nothing",
+                    static_cast<unsigned long long>(id.hi),
+                    static_cast<unsigned long long>(id.lo));
+        cm.loadAssetAsync(id);
+        return nullptr;
+    }
+
+    entry->space = sharedBlendSpace(id, asset->json);
+    entry->ok    = entry->space != nullptr;
+    if (!entry->ok)
+    {
+        HE_LOG_WARN(Animation, "Blend space asset '%s' has unparsable JSON — "
+                               "anything pointing at it poses nothing",
+                    asset->name.c_str());
+        return nullptr;
+    }
+    // Asked for here too, for the reason the state machine does it (resolveConfigIfNeeded). In the
+    // background: the callers hold pointers to clips and meshes that a load on the spot would move.
+    std::vector<HE::UUID> clips;
+    blendSpaceAssetRefs(*entry->space, clips);
+    for (HE::UUID c : clips) cm.loadAssetAsync(c);
+    return entry->space.get();
 }
 
 PoseSource makePoseSource(ContentManager& cm, BlendSpaceCache& cache,

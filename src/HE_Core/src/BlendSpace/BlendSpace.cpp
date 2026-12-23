@@ -3,6 +3,8 @@
 #include <GraphCommon/GraphJson.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+
 namespace HE
 {
 
@@ -64,6 +66,13 @@ bool blendSpaceFromJson(const std::string& json, BlendSpace& out)
 
     out = std::move(s);
     return true;
+}
+
+void blendSpaceAssetRefs(const BlendSpace& s, std::vector<HE::UUID>& out)
+{
+    for (const BlendSpaceSample& e : s.samples)
+        if (!(e.clipId == HE::UUID{}) && std::find(out.begin(), out.end(), e.clipId) == out.end())
+            out.push_back(e.clipId);
 }
 
 } // namespace HE

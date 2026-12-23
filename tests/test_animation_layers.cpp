@@ -291,6 +291,26 @@ TEST_CASE("layer masks: swapping the mask asset re-resolves without anyone setti
     CHECK(rig->layers().resolvedMasks[0][3] == doctest::Approx(1.0f));  // Leg
 }
 
+TEST_CASE("layer masks: a mask that arrives after the first tick is picked up")
+{
+    auto rig = makeRig(makeRotationClip("base", 1, 10.0f));
+    BoneMaskAsset late;
+    late.id = HE::UUID::generate();
+    { HE::BoneMask m; m.entries.push_back({ "Arm", 1.0f }); late.json = HE::boneMaskToJson(m); }
+
+    AnimationLayerComponent lc;
+    AnimationLayerComponent::Layer l;
+    l.clipId = rig->addClip(makeRotationClip("arm", 2, 40.0f)); l.maskId = late.id;
+    lc.layers.push_back(l);
+    rig->world.addComponent(rig->entity, lc);
+
+    SceneSystems::tickAnimation(rig->world, rig->cm, 0.1f);
+    CHECK(rig->layers().resolvedMasks[0][2] == doctest::Approx(0.0f));  // missing: the layer affects nothing
+    rig->cm.registerBoneMask(late);
+    SceneSystems::tickAnimation(rig->world, rig->cm, 0.1f);
+    CHECK(rig->layers().resolvedMasks[0][2] == doctest::Approx(1.0f));
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 //  3-5. Override blending
 // ─────────────────────────────────────────────────────────────────────────────

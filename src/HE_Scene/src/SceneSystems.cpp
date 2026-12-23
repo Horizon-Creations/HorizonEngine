@@ -41,6 +41,8 @@
 #include "PoseFinalize.h"
 #include "ContentManager/ContentManager.h"
 #include "Sequence/SequenceJson.h"
+#include "AnimatorStateMachine/AnimatorStateMachineGraph.h"
+#include "BlendSpace/BlendSpace.h"
 #include "Renderer/IRenderer.h"
 #include "Diagnostics/Log.h"
 #include "Diagnostics/Profiler.h"
@@ -351,26 +353,33 @@ size_t SceneSystems::preloadAssetRefs(HorizonWorld& world, ContentManager& cm)
     HE_LOG_SLOW_SCOPE(Asset, 500.0, "SceneSystems::preloadAssetRefs");
 
     std::vector<HE::UUID> refs = collectAssetRefs(world);
+    std::unordered_set<HE::UUID> seen(refs.begin(), refs.end());
 
-    // A sequence's clips and sounds are nobody's component field, so the list
-    // above cannot name them; they are added once the sequence itself is in.
-    // Copied out before the loop below loads anything: a getSequence pointer
-    // dies with the next load (ContentManager's pools are dense vectors).
-    {
-        std::vector<HE::UUID> inner;
-        for (auto [e, c] : world.registry().view<SequencePlayerComponent>().each())
-            if (cm.ensureResident(c.sequenceId))
-                if (const SequenceAsset* seq = cm.getSequence(c.sequenceId))
-                    HE::sequenceAssetRefs(*seq, inner);
-        refs.insert(refs.end(), inner.begin(), inner.end());
-    }
-
+    // By index: the list grows while it is walked. What a sequence, a state machine or a blend
+    // space plays is nobody's component field, so it is added once the asset itself is in — and a
+    // machine's blend space brings its own clips the same way.
     size_t resolved = 0;
-    for (HE::UUID id : refs)
+    for (size_t i = 0; i < refs.size(); ++i)
     {
+        const HE::UUID id = refs[i];
         if (cm.ensureResident(id))
         {
             ++resolved;
+            std::vector<HE::UUID> inner;
+            if (const SequenceAsset* seq = cm.getSequence(id))
+                HE::sequenceAssetRefs(*seq, inner);
+            else if (const AnimatorStateMachineAsset* sm = cm.getAnimatorStateMachine(id))
+            {
+                HE::AnimatorStateMachineGraph g;
+                if (HE::animatorStateMachineFromJson(sm->graphJson, g)) HE::animatorStateMachineAssetRefs(g, inner);
+            }
+            else if (const BlendSpaceAsset* bs = cm.getBlendSpace(id))
+            {
+                HE::BlendSpace s;
+                if (HE::blendSpaceFromJson(bs->json, s)) HE::blendSpaceAssetRefs(s, inner);
+            }
+            for (HE::UUID r : inner)
+                if (seen.insert(r).second) refs.push_back(r);
             continue;
         }
         // In a packaged build this is the difference between "the level looks

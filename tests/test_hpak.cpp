@@ -21,6 +21,12 @@
 #include <HorizonScene/Components/RigidBodyComponent.h>
 #include <HorizonScene/Components/ColliderComponent.h>
 #include <HorizonScene/Components/ScriptComponent.h>
+#include <HorizonScene/Components/SkeletalMeshComponent.h>
+#include <HorizonScene/Components/AnimatorStateMachineComponent.h>
+#include <HorizonScene/Components/AnimationLayerComponent.h>
+#include <AnimatorStateMachine/AnimatorStateMachineGraph.h>
+#include <BlendSpace/BlendSpace.h>
+#include <BoneMask/BoneMask.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/SceneSystems.h>
@@ -1397,6 +1403,195 @@ TEST_CASE("A mounted pak: mesh colliders, scripts and entity classes start befor
     ScriptContext scripts(world);
     ScriptContext::InstanceMap instances;
     CHECK(scripts.startWorldScripts(cm, instances) == 1);
+
+    he_test::removeAllQuiet(dir);
+}
+
+namespace {
+
+// A character's animation content: a machine with a clip state and a blend space state, and the
+// blend space and mask of a layer. Every clip holds the arm (bone 1) at an x of its own.
+struct AnimatedContent
+{
+    HE::UUID mesh, machine, idle, space, walk, run, layerSpace, wave, mask, orphan;
+};
+
+AnimatedContent authorAnimatedContent(const std::filesystem::path& dir)
+{
+    ContentManager author(dir.string());
+    AnimatedContent c;
+
+    SkeletalMeshAsset m; m.type = HE::AssetType::SkeletalMesh; m.name = "Body"; m.path = "Body.hasset";
+    m.vertices = { 0,0,0, 1,0,0, 0,1,0 }; m.normals = { 0,0,1, 0,0,1, 0,0,1 }; m.uvs = { 0,0, 1,0, 0,1 };
+    m.indices  = { 0,1,2 };
+    for (int i = 0; i < 2; ++i)
+    {
+        SkeletonJoint j; j.name = i ? "Arm" : "Root"; j.parent = i - 1;
+        j.inverseBindMatrix = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+        m.skeleton.push_back(j);
+    }
+    REQUIRE(author.saveAsset(m)); c.mesh = m.id;
+
+    auto clip = [&](const char* name, float x) {
+        AnimationClipAsset a; a.type = HE::AssetType::AnimationClip; a.name = name;
+        a.path = std::string(name) + ".hasset"; a.duration = 1.0f;
+        AnimationChannel ch; ch.jointIndex = 1; ch.path = AnimPathType::Translation;
+        ch.times = { 0.0f }; ch.values = { x, 0.0f, 0.0f };
+        a.channels.push_back(ch);
+        REQUIRE(author.saveAsset(a)); return a.id;
+    };
+    c.idle = clip("Idle", 1.0f); c.walk = clip("Walk", 2.0f); c.run = clip("Run", 4.0f);
+    c.wave = clip("Wave", 7.0f); c.orphan = clip("Orphan", 9.0f);
+
+    auto space = [&](const char* name, std::vector<HE::UUID> clips) {
+        HE::BlendSpace s; s.paramX = "speed";
+        for (size_t i = 0; i < clips.size(); ++i) { HE::BlendSpaceSample p; p.clipId = clips[i]; p.x = float(i); s.samples.push_back(p); }
+        BlendSpaceAsset a; a.type = HE::AssetType::BlendSpace; a.name = name;
+        a.path = std::string(name) + ".hasset"; a.json = HE::blendSpaceToJson(s);
+        REQUIRE(author.saveAsset(a)); return a.id;
+    };
+    c.space = space("Locomotion", { c.walk, c.run });
+    c.layerSpace = space("Gestures", { c.wave });
+
+    HE::BoneMask mask; mask.entries.push_back({ "Arm", 1.0f });
+    BoneMaskAsset ma; ma.type = HE::AssetType::BoneMask; ma.name = "Upper"; ma.path = "Upper.hasset";
+    ma.json = HE::boneMaskToJson(mask);
+    REQUIRE(author.saveAsset(ma)); c.mask = ma.id;
+
+    HE::AnimatorStateMachineGraph g;
+    g.states.push_back({ 1, "Idle", c.idle, HE::UUID{}, true, 0.0f, 0.0f });
+    g.states.push_back({ 2, "Move", HE::UUID{}, c.space, true, 0.0f, 0.0f });
+    g.defaultParams["speed"] = 0.5f;
+    AnimatorStateMachineAsset sm; sm.type = HE::AssetType::AnimatorStateMachine; sm.name = "Machine";
+    sm.path = "Machine.hasset"; sm.graphJson = HE::animatorStateMachineToJson(g);
+    REQUIRE(author.saveAsset(sm)); c.machine = sm.id;
+    return c;
+}
+
+Entity addCharacter(HorizonWorld& world, const AnimatedContent& c, const char* state)
+{
+    const Entity e = world.createEntity(state);
+    world.addComponent(e, TransformComponent{});
+    { SkeletalMeshComponent s; s.meshAssetId = c.mesh; world.addComponent(e, s); }
+    { AnimatorStateMachineComponent s; s.stateMachineAssetId = c.machine; s.currentStateName = state; world.addComponent(e, s); }
+    return e;
+}
+
+void addLayer(HorizonWorld& world, Entity e, const AnimatedContent& c)
+{
+    AnimationLayerComponent::Layer l;
+    l.source = AnimationLayerComponent::Layer::Source::BlendSpace;
+    l.blendSpaceId = c.layerSpace; l.maskId = c.mask; l.weight = 1.0f;
+    AnimationLayerComponent lc; lc.layers.push_back(l);
+    world.addComponent(e, lc);
+}
+
+} // namespace
+
+// A scene names only the state machine. What its states play has to follow it, and the systems that
+// looked while it was still streaming have to look again: before, the figure kept its bind pose.
+TEST_CASE("A mounted pak: a state machine, its blend space and a layer animate once they have streamed in")
+{
+    auto dir = std::filesystem::temp_directory_path() / "he_pak_anim";
+    he_test::removeAllQuiet(dir);
+    std::filesystem::create_directories(dir / "content");
+    const AnimatedContent c = authorAnimatedContent(dir / "content");
+    HpakWriter packer;
+    REQUIRE(packer.addDirectory(dir / "content", Hpak::PackSettings{}) == 10);
+    const auto pak = dir / "game.hpak";
+    REQUIRE(packer.write(pak.string()));
+
+    HorizonWorld world;
+    const Entity idle  = addCharacter(world, c, "Idle");
+    const Entity move  = addCharacter(world, c, "Move");
+    const Entity layer = addCharacter(world, c, "Idle");
+    addLayer(world, layer, c);
+
+    // The export's reach filter ships the same set, starting at the scene alone.
+    {
+        Hpak::PackSettings reached; reached.onlyReferenced = true;
+        SceneSerializer ser;
+        REQUIRE(ser.saveToMemory(world, reached.referenceRoots.emplace_back()));
+        HpakWriter w;
+        CHECK(w.addDirectory(dir / "content", reached) == 9);   // all but the orphan
+    }
+
+    ContentManager cm;
+    REQUIRE(cm.mountPak(pak.string()));
+    // The mesh first: with nothing to pose, the systems would not look for the rest yet.
+    REQUIRE(cm.ensureResident(c.mesh));
+    for (HE::UUID r : SceneSystems::collectAssetRefs(world)) cm.loadAssetAsync(r);   // GameApplication::streamSceneAssets
+    REQUIRE_FALSE(cm.isLoaded(c.machine));
+    SceneSystems::tickAnimation(world, cm, 0.1f);
+
+    auto armX = [&](Entity e) {
+        const auto& bones = world.registry().get<SkeletalMeshComponent>(e).boneMatrices;
+        return bones.size() == 2 ? bones[1][3][0] : -1.0f;
+    };
+    auto same = [](float a, float b) { return std::abs(a - b) < 1e-3f; };
+    for (int i = 0; i < 500 && !(same(armX(idle), 1.0f) && same(armX(move), 3.0f) && same(armX(layer), 7.0f)); ++i)
+    {
+        cm.pollAsyncResults();
+        SceneSystems::tickAnimation(world, cm, 0.1f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(armX(idle)  == doctest::Approx(1.0f));
+    CHECK(armX(move)  == doctest::Approx(3.0f));   // halfway between Walk (2) and Run (4)
+    CHECK(armX(layer) == doctest::Approx(7.0f));
+    CHECK_FALSE(cm.isLoaded(c.orphan));
+
+    he_test::removeAllQuiet(dir);
+}
+
+// Resident already, but loaded without what it plays: nothing streams in behind it then, so the
+// machine has to ask for its clips itself (a zone left before they came, then entered again).
+TEST_CASE("A mounted pak: a state machine that is resident without its clips asks for them")
+{
+    auto dir = std::filesystem::temp_directory_path() / "he_pak_anim_sync";
+    he_test::removeAllQuiet(dir);
+    std::filesystem::create_directories(dir / "content");
+    const AnimatedContent c = authorAnimatedContent(dir / "content");
+    HpakWriter packer;
+    REQUIRE(packer.addDirectory(dir / "content", Hpak::PackSettings{}) == 10);
+    const auto pak = dir / "game.hpak";
+    REQUIRE(packer.write(pak.string()));
+
+    HorizonWorld world;
+    addCharacter(world, c, "Move");
+    ContentManager cm;
+    REQUIRE(cm.mountPak(pak.string()));
+    REQUIRE(cm.ensureResident(c.mesh));
+    REQUIRE(cm.ensureResident(c.machine));
+    REQUIRE(cm.ensureResident(c.space));
+    for (int i = 0; i < 500 && !(cm.isLoaded(c.idle) && cm.isLoaded(c.walk) && cm.isLoaded(c.run)); ++i)
+    {
+        SceneSystems::tickAnimation(world, cm, 0.1f);
+        cm.pollAsyncResults();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(cm.isLoaded(c.idle));
+    CHECK(cm.isLoaded(c.walk));
+    CHECK(cm.isLoaded(c.run));
+
+    he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("preloadAssetRefs follows a state machine and a layer down to the clips of their blend spaces")
+{
+    auto dir = std::filesystem::temp_directory_path() / "he_preload_anim";
+    he_test::removeAllQuiet(dir);
+    std::filesystem::create_directories(dir);
+    const AnimatedContent c = authorAnimatedContent(dir);
+
+    HorizonWorld world;
+    addLayer(world, addCharacter(world, c, "Move"), c);
+
+    ContentManager cm(dir.string());
+    cm.scanContentDirectory();
+    CHECK(SceneSystems::preloadAssetRefs(world, cm) == 9);
+    for (HE::UUID id : { c.mesh, c.machine, c.idle, c.space, c.walk, c.run, c.layerSpace, c.wave, c.mask })
+        CHECK(cm.isLoaded(id));
+    CHECK_FALSE(cm.isLoaded(c.orphan));
 
     he_test::removeAllQuiet(dir);
 }

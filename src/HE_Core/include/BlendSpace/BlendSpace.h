@@ -84,4 +84,7 @@ struct HE_API BlendSpace
 HE_API std::string blendSpaceToJson(const BlendSpace& s);
 HE_API bool        blendSpaceFromJson(const std::string& json, BlendSpace& out);
 
+// The samples' clips, appended to `out` (no null ids, no duplicates).
+HE_API void blendSpaceAssetRefs(const BlendSpace& s, std::vector<HE::UUID>& out);
+
 } // namespace HE

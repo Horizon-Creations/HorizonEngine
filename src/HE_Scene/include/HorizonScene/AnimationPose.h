@@ -222,12 +222,15 @@ void blendSpaceEvalOrder(const std::vector<float>& weights, std::vector<size_t>&
 // (SCN-302), so the per-component cache holds a pointer, not a copy.
 //
 // `ok == false` records "this id does not resolve" so the miss is not retried
-// (and re-logged) every frame either; `space` is null then.
+// (and re-logged) every frame either; `space` is null then. `missing` says the
+// asset was not loaded: that one is looked up again until it is (an exported
+// game streams its assets in), an unreadable one is not.
 struct BlendSpaceCacheEntry
 {
     HE::UUID                          id;
     std::shared_ptr<const BlendSpace> space;
-    bool                              ok = false;
+    bool                              ok      = false;
+    bool                              missing = false;
 };
 
 // A deque and NOT a vector, on purpose: a resolved blend space is borrowed by

@@ -69,7 +69,8 @@ void ParticleSystem::resolveConfig(ParticleSystemComponent& ps, ContentManager& 
         ps.configDirty      = true;
     }
 
-    if (!ps.configDirty && ps.resolvedFromAssetId == ps.particleAssetId) return;
+    if (!ps.configDirty && ps.resolvedFromAssetId == ps.particleAssetId &&
+        !(ps.configMissing && cm.getParticleGraph(ps.particleAssetId))) return;
 
     // The asset is an ordinary reference: made resident here like any other (an emitter a system placed this tick
     // was never in a scene's preload).
@@ -98,6 +99,7 @@ void ParticleSystem::resolveConfig(ParticleSystemComponent& ps, ContentManager& 
     ps.authoredConfig      = HE::evaluateParticleGraph(graph, ps.rng);
     ps.resolvedConfig      = applyEmitterModifiers(ps.authoredConfig, ps.modifiers);
     ps.resolvedFromAssetId = ps.particleAssetId;
+    ps.configMissing       = !cm.getParticleGraph(ps.particleAssetId);
     ps.configDirty         = false;
     // …and so is the material it draws with, before the renderer asks for it.
     if (ps.resolvedConfig.materialAssetId != HE::UUID{}) cm.ensureResident(ps.resolvedConfig.materialAssetId);
