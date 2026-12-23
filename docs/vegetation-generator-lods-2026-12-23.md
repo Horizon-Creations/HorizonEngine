@@ -29,7 +29,7 @@ AutoLod::store(mesh, chain, std::move(levels), contentRoot);
 ## Handoff
 
 - **Topic / step:** 363 vegetation generator, step 5 (LOD chain)
-- **Branch:** `claude/vegetation-generator-season-material-defaults`
+- **Branch:** `claude/vegetation-generator-season-material-defaults` (pushed: yes). The code is commit 84b317372, which by mistake carries step 4's message ("leaf cards, crossed grass ...").
 - **Done:** every species gives a chain with strictly falling triangle counts, last level <= 8, stored and read like an Auto-LOD chain.
 - **Files touched:** `src/HE_Tools/src/VegetationGen/VegetationMesh.{h,cpp}`, `src/HE_Tools/src/MeshSimplify/AutoLod.{h,cpp}` (`store`), `tests/test_vegetation_mesh.cpp`
 - **Verified:** Windows, MSVC Release: full ctest 422/422; the vegetation and Auto-LOD cases are 31 cases / 9479 assertions. All levels looked at in a Blender render, enlarged and at the pixel size where they take over.
