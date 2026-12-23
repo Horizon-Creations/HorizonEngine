@@ -239,7 +239,7 @@ WebGL2-Fallback.
 - **Kein Guard nötig (Liste aus Schritt 3 geprüft):** `EngineApi.cpp` (HTTP) und `AntiCheatTelemetry.cpp` starten ihren Thread nur, wenn
   `httpsAvailable()` wahr ist, im Web ist es falsch. Jolt legt unter wasm keine Threads an
   (`JobSystemThreadPool::StartThreads`), `setThreadCount(4)` ist also ungefährlich; Log und Statistik nennen dann trotzdem 4.
-- **Verified:** Das ganze Archiv (`--whole-archive`) linkt ohne offene Symbole und läuft in node: von 1109 Fällen aus 76 HE_Scene-Testdateien
+- **Verified:** Das ganze Archiv (`--whole-archive`) linkt ohne offene Symbole und läuft in node: von 1109 Fällen aus 75 HE_Scene-Testdateien
   (plus vier Web-Fällen: Python aus, Physik mit 4 Threads, HTTP, Audio ohne Gerät) sind 1083 grün. Rot: 4 Telemetrie-Fälle, die ihre
   eigene `post`-Funktion einsetzen und damit den Thread starten, und 1 Fall `hardware_info` (CPU-Name und RAM fehlen im Web); die
   21 Fälle aus `test_net_game_session` liefen nicht. Das Testprojekt liegt nicht im Repo. Desktop (macOS, Release): `he_tests` baut,
