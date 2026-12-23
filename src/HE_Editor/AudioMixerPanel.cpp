@@ -212,6 +212,13 @@ StripResult drawStrip(const char* id, const char* title, float* volume, bool* mu
 
 } // namespace
 
+void syncListenState(AudioEngine& audio, const HE::AudioBusConfig& cfg, const std::string& projectPath)
+{
+	if (s_listenProject != projectPath) return;
+	std::erase_if(s_listen, [&](const BusListen& l) { return !cfg.find(l.name); });
+	applyListenState(audio, cfg);
+}
+
 void DrawAudioMixer(AppContext& ctx)
 {
 	// Every control here is looked up as "Audio Mixer/<its label>".
@@ -246,13 +253,10 @@ void DrawAudioMixer(AppContext& ctx)
 		s_eqView = {};
 		audio.setMasterMuted(false);
 	}
-	// Every strip's entry exists BEFORE the strips are drawn: a click callback
-	// runs applyListenState, and an insert from inside it would move the
-	// vector under the pointers the strip being drawn still holds.
-	for (const HE::AudioBusDef& b : cfg.buses) listenFor(b.name);
-	// Every frame, like applyBusConfig: if the soloed bus was removed or renamed from the
-	// MCP side, nothing else would unmute the others.
-	applyListenState(audio, cfg);
+	// Every strip's entry exists BEFORE the strips are drawn (this makes them): a
+	// click callback runs applyListenState, and an insert from inside it would move
+	// the vector under the pointers the strip being drawn still holds.
+	syncListenState(audio, cfg, p.path);
 
 	bool        commit    = false;
 	std::string removeBus;
@@ -271,7 +275,9 @@ void DrawAudioMixer(AppContext& ctx)
 			// The mute is read from and written to the engine, through a local
 			// the strip toggles; the callback carries the toggle across.
 			bool masterMuted = audio.isMasterMuted();
-			const StripResult r = drawStrip("master", "Master", &cfg.masterVolume, &masterMuted, nullptr,
+			// "" as its ID: the one name no bus can have. "master" could be a bus, and
+			// dragging one fader then moved both.
+			const StripResult r = drawStrip("", "Master", &cfg.masterVolume, &masterMuted, nullptr,
 				audio.busVoiceCount(""), false,
 				[&](float v) { audio.setMasterVolume(v); },
 				[&]{ audio.setMasterMuted(masterMuted); });
@@ -421,9 +427,6 @@ void DrawAudioMixer(AppContext& ctx)
 		// Engine first — it stops the voices on the bus — then the project.
 		audio.removeBus(removeBus);
 		cfg.remove(removeBus);
-		s_listen.erase(std::remove_if(s_listen.begin(), s_listen.end(),
-		                              [&](const BusListen& l) { return l.name == removeBus; }),
-		               s_listen.end());
 		commit = true;
 	}
 
@@ -443,6 +446,7 @@ void DrawAudioMixer(AppContext& ctx)
 
 #else
 void DrawAudioMixer(AppContext&) {}
+void syncListenState(AudioEngine&, const HE::AudioBusConfig&, const std::string&) {}
 #endif
 
 } // namespace AudioMixerPanel

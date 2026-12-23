@@ -2208,6 +2208,10 @@ bool ProjectManager::createNewProject(const std::string& projectDir,
 			                          "— nothing will create the root widget");
 	}
 
+	// Everything not set below starts on its default. The editor can make a project while
+	// another one is open, and the first save would write that one's id, buses, collision
+	// matrix, permissions and theme into the new manifest.
+	m_currentProject                     = {};
 	m_currentProject.name                = projectName;
 	m_currentProject.path                = heprojPath.string();
 	m_currentProject.startupScene        = scenePath.string();   // empty for an application
@@ -2222,12 +2226,6 @@ bool ProjectManager::createNewProject(const std::string& projectDir,
 	// from THIS copy, so a new application would draw bold for its first session.
 	m_currentProject.fontWeightBold        = !isApp;
 	m_currentProject.appIconName           = isApp ? "widgets" : "sports_esports";
-	m_currentProject.appIconFile.clear();   // a new project draws no picture of another's
-	// A new project has no settings file, so it starts on the defaults — said
-	// explicitly, because the fields above are set one by one and a manager
-	// that made a project after editing another one's settings would otherwise
-	// carry them across.
-	m_currentProject.settings              = HE::ProjectSettings{};
 	HE_LOG_INFO(Config, "Created project '%s' at '%s': language %s, preset %d, "
 	                    "%zu export profile(s), startup scene '%s', kind %s, "
 	                    "advanced shader effects %s",

@@ -65,6 +65,7 @@
 #include "ExportDialogPanel.h"     // the packing worker the MCP build tools start
 #include "GameLogicBuildPanel.h"   // …and the native compile they start the other way
 #include "BuildProgressDialog.h"   // …and the one window both of them report into
+#include "AudioMixerPanel.h"       // its mute and solo follow a bus list changed over MCP
 #include "HcFallbackReport.h"      // which classes an export had to ship interpreted
 #include "EditorRewards.h"         // setSystemMotionQuery — Reduced Motion's "Follow System"
 #include "EditorSystemMotion.h"    // …and the system query it follows
@@ -11543,8 +11544,10 @@ void EditorApplication::setupMcpTools()
 	};
 	settings.applyAudioBuses = [this](const std::string& gone) {
 		if (!m_audioEngine.isInitialized()) return false;
+		const ProjectData& p = m_projectManager.currentProject();
 		if (!gone.empty()) m_audioEngine.removeBus(gone);
-		m_audioEngine.applyBusConfig(m_projectManager.currentProject().audioBuses);
+		m_audioEngine.applyBusConfig(p.audioBuses);
+		AudioMixerPanel::syncListenState(m_audioEngine, p.audioBuses, p.path);   // a solo goes with its bus
 		return true;
 	};
 	settings.editorConfig = [this] { return &m_editorConfig; };

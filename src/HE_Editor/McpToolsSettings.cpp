@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -839,8 +840,10 @@ ToolResult failUnknownBus(const HE::AudioBusConfig& cfg, const std::string& name
 json eqSchema()
 {
 	using Band = HE::AudioEqBand;
-	const auto range = [](float lo, float hi, const char* what) {
-		return json{ { "type", "number" }, { "minimum", lo }, { "maximum", hi }, { "description", what } };
+	// 0.1f as a double is above 0.1, and a client that checks the schema would refuse 0.1.
+	const auto num   = [](float v) { return std::round(v * 1000.0) / 1000.0; };
+	const auto range = [&num](float lo, float hi, const char* what) {
+		return json{ { "type", "number" }, { "minimum", num(lo) }, { "maximum", num(hi) }, { "description", what } };
 	};
 	return json{
 		{ "type", "object" },
@@ -921,19 +924,24 @@ bool readEq(const json& in, HE::AudioEq& out, std::string& err)
 	return true;
 }
 
-// The mixer first, then the file: if the manifest cannot be written, what is heard and
-// what the editor holds still agree.
-ToolResult finishBusWrite(const McpSettingsHooks& hooks, const std::string& gone, json result)
+// Saves `cfg`, then applies it. Unlike settings_set, a change the file did not take is taken
+// back (`before`): a rename or remove sent again would otherwise meet "not_found" while the
+// .heproj still has the bus, and its sounds would have been stopped for nothing.
+ToolResult finishBusWrite(const McpSettingsHooks& hooks, HE::AudioBusConfig& cfg,
+                          HE::AudioBusConfig before, const std::string& gone, json result)
 {
-	result["appliedToRunningEngine"] = hooks.applyAudioBuses && hooks.applyAudioBuses(gone);
 	if (hooks.saveProject && !hooks.saveProject())
+	{
+		cfg = std::move(before);
 		return ToolResult::fail("write_failed",
-			"the audio buses were changed in memory but the .heproj manifest could not "
-			"be written — the change will be lost when the project closes");
+			"the .heproj manifest could not be written, so the audio buses were left as they were");
+	}
 	result["persisted"] = hooks.saveProject != nullptr;
+	result["appliedToRunningEngine"] = hooks.applyAudioBuses && hooks.applyAudioBuses(gone);
 	if (!gone.empty())
-		result["note"] = "sources and clips that name '" + gone + "' play on the master now; "
-		                 "sounds that were playing on it were stopped";
+		result["note"] = "sources and clips that name '" + gone + "' fall back to the master (a source "
+		                 "to its clip's bus, if the clip names one that exists); sounds that were "
+		                 "playing on it were stopped";
 	return ToolResult::ok(std::move(result));
 }
 
@@ -976,8 +984,10 @@ void addAudioBusSet(McpToolRegistry& registry, const McpSettingsHooks& h)
 		"given stays as it is; a new bus starts at volume 1 without an EQ. The name 'Master' "
 		"is the master fader in front of every bus and takes a volume only. Saved to the "
 		".heproj and heard at once, also during Play. RENAMING DOES NOT FOLLOW REFERENCES: "
-		"audio sources, clips and scripts that name the old bus are not changed and fall back "
-		"to the master, and sounds playing on the bus at that moment stop.";
+		"audio sources, clips and scripts that name the old bus are not changed. Sources and "
+		"clips fall back to the master (a source to its clip's bus, if the clip names one that "
+		"exists), a script's volume calls for the old name are ignored, and sounds playing on "
+		"the bus at that moment stop.";
 	t.mutates = true;
 	t.inputSchema = objectSchema(json{
 		{ "name",   stringProp("The bus. One that does not exist is created. Names are case-sensitive.") },
@@ -1020,8 +1030,10 @@ void addAudioBusSet(McpToolRegistry& registry, const McpSettingsHooks& h)
 			if (!hasVolume) return invalid("`volume` is required for 'Master', it has nothing else");
 			const float v = static_cast<float>(volume);
 			const bool changed = cfg.masterVolume != v;
+			HE::AudioBusConfig old = cfg;
 			cfg.masterVolume = v;
-			return finishBusWrite(hooks, {}, json{ { "master", v }, { "created", false }, { "changed", changed } });
+			return finishBusWrite(hooks, cfg, std::move(old), {},
+				json{ { "master", v }, { "created", false }, { "changed", changed } });
 		}
 
 		const std::string newName = hasRename ? strArg(args, "rename") : name;
@@ -1036,6 +1048,7 @@ void addAudioBusSet(McpToolRegistry& registry, const McpSettingsHooks& h)
 					"the project already has an audio bus named '" + newName + "'");
 		}
 
+		HE::AudioBusConfig old = cfg;
 		const bool created = !bus;
 		if (created)
 		{
@@ -1048,7 +1061,7 @@ void addAudioBusSet(McpToolRegistry& registry, const McpSettingsHooks& h)
 		bus->name = newName;
 		json now = busToJson(*bus);
 		const bool changed = created || now != before;
-		return finishBusWrite(hooks, newName == name ? std::string() : name,
+		return finishBusWrite(hooks, cfg, std::move(old), newName == name ? std::string() : name,
 			json{ { "bus", std::move(now) }, { "created", created }, { "changed", changed } });
 	};
 	registry.add(std::move(t));
@@ -1060,8 +1073,10 @@ void addAudioBusRemove(McpToolRegistry& registry, const McpSettingsHooks& h)
 	t.name = "audio_bus_remove";
 	t.description =
 		"Remove an audio bus from the project. Sounds playing on it are stopped; audio sources, "
-		"clips and scripts that name it are not changed and fall back to the master. Saved to "
-		"the .heproj, also during Play. 'Master' cannot be removed.";
+		"clips and scripts that name it are not changed. Sources and clips fall back to the "
+		"master (a source to its clip's bus, if the clip names one that exists), a script's "
+		"volume calls for it are ignored. Saved to the .heproj, also during Play. 'Master' cannot be "
+		"removed.";
 	t.mutates = true;
 	t.inputSchema = objectSchema(json{
 		{ "name", stringProp("The bus, as audio_bus_list spells it.") },
@@ -1077,8 +1092,9 @@ void addAudioBusRemove(McpToolRegistry& registry, const McpSettingsHooks& h)
 		if (name == kMaster)
 			return ToolResult::fail("invalid_argument",
 				"'Master' is the master fader and cannot be removed");
+		HE::AudioBusConfig old = proj->audioBuses;
 		if (!proj->audioBuses.remove(name)) return failUnknownBus(proj->audioBuses, name);
-		return finishBusWrite(hooks, name, json{ { "removed", name } });
+		return finishBusWrite(hooks, proj->audioBuses, std::move(old), name, json{ { "removed", name } });
 	};
 	registry.add(std::move(t));
 }

@@ -1,6 +1,9 @@
 #pragma once
+#include <string>
 
 struct AppContext;
+class AudioEngine;
+namespace HE { struct AudioBusConfig; }
 
 // ── Audio Mixer (Project Settings ▸ Audio Buses) ─────────────────────────────────────────
 // One strip per bus, plus the master: a fader, mute, solo, and how many voices
@@ -18,4 +21,11 @@ namespace AudioMixerPanel
 	// The mixer's contents, drawn into whatever window the caller is inside —
 	// the Audio Buses page of Project Settings. Not a window of its own.
 	void DrawAudioMixer(AppContext& ctx);
+
+	// Drops the mute and solo of buses `cfg` no longer has and applies the rest to the
+	// engine. For whoever changes the bus list while the page is not drawn (MCP): a solo
+	// that outlived its bus would keep every other bus silent. Does nothing when the mute
+	// and solo state belongs to another project than `projectPath`.
+	void syncListenState(AudioEngine& audio, const HE::AudioBusConfig& cfg,
+	                     const std::string& projectPath);
 }

@@ -324,6 +324,28 @@ TEST_CASE("ProjectManager: a mixer or collision matrix put back to its default l
 	CHECK(again.currentProject().collisionLayers.collides(1, 2));
 }
 
+TEST_CASE("ProjectManager: a project made while another is open takes nothing of it along")
+{
+	TempRoot t("fresh");
+	ProjectManager pm;
+	REQUIRE(pm.createNewProject((t.root / "A").string(), "A"));
+	REQUIRE(pm.loadProject(pm.currentProject().path));   // reads the id
+	const std::string idA = pm.currentProject().id;
+	REQUIRE(!idA.empty());
+	REQUIRE(pm.currentProject().audioBuses.add("Music"));
+	pm.currentProject().collisionLayers.setCollides(1, 2, false);
+	pm.currentProject().allowProcesses = true;
+	REQUIRE(pm.createNewProject((t.root / "B").string(), "B"));
+	REQUIRE(pm.saveProject(pm.currentProject().path));
+
+	const json j = json::parse(readAll(pm.currentProject().path));
+	CHECK(j["name"] == "B");
+	CHECK(j["id"] != idA);
+	CHECK(j["allowProcesses"] == false);
+	CHECK_FALSE(j.contains("audioBuses"));
+	CHECK_FALSE(j.contains("collisionLayers"));
+}
+
 TEST_CASE("ProjectSettings: the splash rides in the game section and reads back")
 {
 	HE::ProjectSettings a;

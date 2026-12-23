@@ -201,6 +201,9 @@ TEST_CASE("settings tools: all of them register with legal names and schemas")
 	CHECK_FALSE(f.registry.find("audio_bus_list")->mutates);
 	CHECK(f.registry.find("audio_bus_set")->mutates);
 	CHECK(f.registry.find("audio_bus_remove")->mutates);
+	// 0.1f as a double is above 0.1: a client that checks the schema would refuse a legal Q.
+	const json eq = f.registry.find("audio_bus_set")->inputSchema["properties"]["eq"];
+	CHECK(eq["properties"]["bands"]["items"]["properties"]["q"]["minimum"] == 0.1);
 }
 
 TEST_CASE("the editor catalogue is internally consistent")
@@ -614,6 +617,12 @@ TEST_CASE("audio_bus_*: create, change, rename and remove reach the manifest and
 		CHECK(again.content["changed"] == false);
 	}
 
+	// A rename the file did not take stops nothing.
+	f.saveFails = true;
+	REQUIRE(codeOf(f.call("audio_bus_set", json{ { "name", "Music" }, { "rename", "Score" } })) == "write_failed");
+	CHECK(f.audio.busVoiceCount("Music") == 1);
+	f.saveFails = false;
+
 	// Renamed in place: one bus, same volume and EQ, same position, the old one gone.
 	r = f.call("audio_bus_set", json{ { "name", "Music" }, { "rename", "Score" } });
 	REQUIRE_MESSAGE(codeOf(r) == "<ok>", r.errorMessage);
@@ -734,9 +743,24 @@ TEST_CASE("audio_bus_*: a refusal names the reason and changes nothing")
 	CHECK(f.call("audio_bus_list").content == before);
 	CHECK(f.saveCount == saves);
 
+	// Not written is not done either, or the same rename or remove sent again would meet
+	// "not_found" while the file still has the bus.
+	const json rename{ { "name", "Music" }, { "rename", "music" } };   // only in case: another name
+	const json remove{ { "name", "music" } };
 	f.saveFails = true;
-	CHECK(codeOf(f.call("audio_bus_set", json{ { "name", "Music" }, { "volume", 1 } })) == "write_failed");
-	CHECK(codeOf(f.call("audio_bus_remove", json{ { "name", "Music" } }))               == "write_failed");
+	CHECK(codeOf(f.call("audio_bus_set", json{ { "name", "Music" }, { "volume", 1 } }))    == "write_failed");
+	CHECK(codeOf(f.call("audio_bus_set", json{ { "name", "Master" }, { "volume", 0.5 } })) == "write_failed");
+	CHECK(codeOf(f.call("audio_bus_set", json{ { "name", "New" } }))                       == "write_failed");
+	CHECK(codeOf(f.call("audio_bus_set", rename))                                          == "write_failed");
+	CHECK(f.call("audio_bus_list").content == before);
+	f.saveFails = false;
+	CHECK(codeOf(f.call("audio_bus_set", rename)) == "<ok>");
+	f.saveFails = true;
+	CHECK(codeOf(f.call("audio_bus_remove", remove)) == "write_failed");
+	f.saveFails = false;
+	CHECK(codeOf(f.call("audio_bus_remove", remove)) == "<ok>");
+	REQUIRE(f.reload().audioBuses.buses.size() == 1);
+	CHECK(f.reload().audioBuses.buses[0].name == "SFX");
 
 	f.haveProject = false;
 	CHECK(codeOf(f.call("audio_bus_list")) == "no_project");

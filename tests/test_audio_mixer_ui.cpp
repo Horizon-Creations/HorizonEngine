@@ -319,8 +319,27 @@ TEST_CASE("audio mixer ui: the project's buses become strips, M mutes and S solo
 	REQUIRE(audio.isBusMuted("SFX"));
 	REQUIRE(cfg.remove("Music"));
 	REQUIRE(audio.removeBus("Music"));
+	// Without a frame: the page is usually not on screen while a client works.
+	AudioMixerPanel::syncListenState(audio, cfg, "another.heproj");   // not that project's solo
+	CHECK(audio.isBusMuted("SFX"));
+	AudioMixerPanel::syncListenState(audio, cfg, pm.currentProject().path);
+	CHECK_FALSE(audio.isBusMuted("SFX"));
+	// A bus made again under that name starts without the old one's solo.
+	REQUIRE(cfg.add("Music"));
 	frame(ctx, false);
 	CHECK_FALSE(audio.isBusMuted("SFX"));
+
+	// Names are case-sensitive, so a bus may be called "master". Its fader is its own.
+	REQUIRE(cfg.add("master"));
+	ImGui::GetIO().AddMousePosEvent(50.0f, master[0].mid);
+	frame(ctx, false);
+	frame(ctx, false);
+	frame(ctx, true);
+	ImGui::GetIO().AddMousePosEvent(50.0f, master[0].mid + 30.0f);
+	frame(ctx, true);
+	CHECK(cfg.masterVolume < 0.95f);
+	CHECK(cfg.find("master")->volume == 1.0f);
+	frame(ctx, false);
 
 	// A typed name becomes a bus and is saved. "Master" is the fader's: no bus, no save.
 	const std::string heproj = pm.currentProject().path;
