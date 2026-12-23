@@ -1,6 +1,6 @@
 # Vegetation generator: trunk and branch mesh
 
-`HE::buildVegetationWood(species)` (`src/HE_Tools/src/VegetationGen/VegetationMesh.h`) turns a
+`HE::buildVegetationMesh(species)` (`buildVegetationWood` until step 4 added the cards) (`src/HE_Tools/src/VegetationGen/VegetationMesh.h`) turns a
 species into a `StaticMeshAsset` holding trunk and branches. Three stages in `VegetationMesh.cpp`:
 
 1. `planDetail` counts the triangles from the species alone and, while they exceed

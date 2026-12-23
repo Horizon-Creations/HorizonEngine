@@ -45,7 +45,8 @@ struct VegetationSpecies
     // top: leafCards is their budget.
     int maxWoodTriangles = 1000;
 
-    // Cards: the leaves of a tree or bush, the blades of grass, the fronds of a fern.
+    // Cards of two triangles: twigs of leaves on a tree or bush, tufts of grass blades (two
+    // cards cross), the fronds of a fern.
     int   leafCards  = 200;  // whole plant at LOD 0
     float leafWidth  = 0.4f; // m
     float leafHeight = 0.4f; // m

@@ -137,7 +137,7 @@ const std::vector<VegetationSpecies>& vegetationPresets()
           .branches = { { 9, 3.0f, 40.0f, 20.0f, 3 }, { 3, 0.5f, 45.0f, 0.0f, 2 } },
           .leafCards = 120, .leafWidth = 0.25f, .leafHeight = 0.25f },
         { .name = "Grass", .kind = K::Grass, .trunkHeight = 0.0f, .trunkRadius = 0.0f,
-          .leafCards = 14, .leafWidth = 0.03f, .leafHeight = 0.45f },
+          .leafCards = 6, .leafWidth = 0.35f, .leafHeight = 0.45f },
         { .name = "Fern", .kind = K::Fern, .trunkHeight = 0.0f, .trunkRadius = 0.0f,
           .leafCards = 9, .leafWidth = 0.25f, .leafHeight = 0.8f },
     };
