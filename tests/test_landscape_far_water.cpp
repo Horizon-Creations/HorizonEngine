@@ -3,19 +3,26 @@
 #include "doctest.h"
 #include <ContentManager/ContentManager.h>
 #include <HorizonRendering/GIProbeGrid.h>
+#include <HorizonRendering/WaterClip.h>
 #include <HorizonScene/Components/LandscapeProxyComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/LandscapeEdit.h>
+#include <HorizonScene/LandscapeExport.h>
 #include <HorizonScene/LandscapeFarWater.h>
 #include <HorizonScene/LandscapeRuntime.h>
 #include <HorizonScene/LandscapeWorldProxies.h>
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <map>
+#include <random>
 #include <thread>
 
 using namespace HE;
@@ -306,4 +313,170 @@ TEST_CASE("far water: a backdrop does not stretch the GI probe grid")
 	objects[1].worldBounds.expand(glm::vec3(50000.0f));
 	objects[1].backdrop = true;
 	CHECK(GIProbeSceneBounds(objects).max.x == 5.0f);
+}
+
+TEST_CASE("far water: from a mountain the sheet's depth stays in front of a shallow bed, in the float steps the GPU makes")
+{
+	// 1000 m up, 1.4 km from the origin, the game camera's near plane: the bed is 2 m under the sheet, 2 to 20 km away.
+	const glm::vec3 cam(900.0f, 1000.0f, 1200.0f);
+	const glm::mat4 vp = glm::perspective(glm::radians(60.0f), 1.9f, 0.15f, 60000.0f) * glm::lookAt(cam, cam + glm::vec3(-0.49f, -0.14f, -0.86f), glm::vec3(0, 1, 0));
+	const glm::mat4 plain(1.0f);
+	const auto bedInFront = [&](const UUID& material) {
+		int wrong = 0;
+		for (int block = 0; block < 6; ++block)
+		{
+			const glm::vec3 centre = glm::floor((cam + glm::vec3(-0.49f, 0.0f, -0.86f) * (2000.0f + block * 3600.0f)) / 32.0f) * 32.0f * glm::vec3(1, 0, 1);
+			const glm::mat4 sheet = drawClip(vp, glm::translate(plain, centre), material);
+			for (int i = 0; i < 400; ++i)
+			{
+				const glm::vec3 a(i % 20 * 16.0f, 0.0f, i / 20 * 16.0f), b((i * 7) % 20 * 16.0f + 3.0f, -2.0f, (i * 3) % 20 * 16.0f + 5.0f);
+				const glm::vec4 s = sheet * glm::vec4(a, 1.0f), g = vp * glm::vec4(centre + b, 1.0f);
+				// The bed's depth brought to the sheet's point of view: both planes are level, so compare at the same distance.
+				const double exactS = glm::dvec4(glm::dmat4(vp) * glm::dvec4(glm::dvec3(centre + a), 1.0)).w, exactG = glm::dvec4(glm::dmat4(vp) * glm::dvec4(glm::dvec3(centre + b), 1.0)).w;
+				const double drop = 2.0 / (1000.0 / exactS);   // metres along the ray the bed lies behind the sheet
+				const float bed = static_cast<float>(static_cast<double>(g.z / g.w) + 0.3 / (exactS + drop) * -1.0 + 0.3 / exactG);
+				wrong += s.z / s.w >= bed;
+			}
+		}
+		return wrong;
+	};
+	CHECK(bedInFront(kEngineWaterMaterialId) == 0);
+	CHECK(bedInFront(UUID{}) > 100);   // without the offset it does not
+	CHECK(drawClip(vp, plain, UUID{}) == vp * plain);
+}
+
+namespace
+{
+// The same world with a stored map; counts what is still read from its tiles.
+class MappedSource final : public LandscapeTileSource
+{
+public:
+	MappedSource(std::shared_ptr<const CellSource> base, std::vector<uint8_t> map) : m_base(std::move(base)), m_map(std::move(map)) {}
+	const LandscapeGeometry& geometry() const override { return m_base->geometry(); }
+	int  tilesX() const override { return m_base->tilesX(); }
+	int  tilesZ() const override { return m_base->tilesZ(); }
+	bool load(LandscapeTileKey key, int levels, LandscapeTile& out) const override { ++loads; return m_base->load(key, levels, out); }
+	const std::vector<uint8_t>* farWaterMap() const override { return &m_map; }
+	mutable std::atomic<int> loads{ 0 };
+
+private:
+	std::shared_ptr<const CellSource> m_base;
+	std::vector<uint8_t> m_map;
+};
+
+// A world with a table, which bakeMap asks for.
+class TableSource final : public LandscapeTileSource
+{
+public:
+	explicit TableSource(std::shared_ptr<const CellSource> base) : m_base(std::move(base)), m_table(bodies()) {}
+	const LandscapeGeometry& geometry() const override { return m_base->geometry(); }
+	int  tilesX() const override { return m_base->tilesX(); }
+	int  tilesZ() const override { return m_base->tilesZ(); }
+	bool load(LandscapeTileKey key, int levels, LandscapeTile& out) const override { return m_base->load(key, levels, out); }
+	const LandscapeWaterTable* water() const override { return &m_table; }
+
+private:
+	std::shared_ptr<const CellSource> m_base;
+	LandscapeWaterTable m_table;
+};
+} // namespace
+
+TEST_CASE("far water: a stored map is the read one, is there at the first update, and a map that does not fit is not trusted")
+{
+	const LandscapeWaterTable table = bodies();
+	const auto cells = std::make_shared<CellSource>(40, coast);
+	const std::vector<uint8_t> map = LandscapeFarWater::bakeMap(TableSource(cells));
+	REQUIRE_FALSE(map.empty());
+	CHECK(LandscapeFarWater::bakeMap(*cells).empty());                                          // a world without bodies
+	CHECK(LandscapeFarWater::bakeMap(TableSource(std::make_shared<CellSource>(4, coast))).empty());   // the region covers it
+
+	LandscapeFarWater read, stored;
+	REQUIRE(ready(read, cells, &table));
+	const auto mapped = std::make_shared<MappedSource>(cells, map);
+	stored.update(mapped, &table);
+	REQUIRE(stored.revision() != 0);
+	CHECK(mapped->loads == 0);
+	const LandscapeFarWaterHole hole{ { 6, 20 }, 4 };
+	const Sheets a = allBlocks(read, hole), b = allBlocks(stored, hole);
+	CHECK(a.area == b.area);
+	CHECK(a.edges == b.edges);
+
+	std::vector<uint8_t> cut(map.begin(), map.end() - 3), other = map, longer = map;
+	other[4] = 41;   // tilesX
+	longer.push_back(0);
+	for (const std::vector<uint8_t>& bad : { cut, other, longer, std::vector<uint8_t>{ 1, 2, 3 } })
+	{
+		LandscapeFarWater far;
+		const auto src = std::make_shared<MappedSource>(cells, bad);
+		REQUIRE(ready(far, src, &table));
+		CHECK(src->loads == 40 * 40);
+		CHECK(allBlocks(far, hole).area == a.area);
+	}
+}
+
+TEST_CASE("far water: an export puts the map of the shipped tiles into its copy, beside the other sections")
+{
+	const std::filesystem::path root = std::filesystem::temp_directory_path() / ("he_far_water_" + std::to_string(std::random_device{}()));
+	std::filesystem::create_directories(root);
+	const std::filesystem::path own = root / "world.pack", copy = root / "shipped.pack";
+	ProceduralLandscapeParams p;
+	p.geometry.hCells = 32;
+	p.geometry.wTexels = 16;
+	p.geometry.channels = 4;
+	p.tilesX = p.tilesZ = 8;
+	p.seaLevelM = 1500.0f;
+	const ProceduralLandscapeSource sea(p);
+	std::string err;
+	{
+		LandscapePackWriter w;
+		REQUIRE(w.begin(own.string(), p.geometry, 8, 8, 4, 0.0f, 3000.0f));
+		for (int i = 0; i < 64; ++i) REQUIRE(w.add({ i % 8, i / 8 }, encodeLandscapeTile(sea.generate({ i % 8, i / 8 }))));
+		w.setWaterTable(*sea.water());
+		REQUIRE(w.finish());
+	}
+	const auto open = [&](const std::filesystem::path& f) { auto s = LandscapePackSource::open(f.string(), &err); REQUIRE_MESSAGE(s, err); return s; };
+	const std::vector<uint8_t> map = LandscapeFarWater::bakeMap(sea);
+	REQUIRE_FALSE(map.empty());
+	CHECK(open(own)->farWaterMap() == nullptr);
+
+	LandscapeExportPack pack;
+	pack.source = own;
+	std::filesystem::copy_file(own, copy);
+	const uint64_t identity = open(own)->identity();
+	REQUIRE_MESSAGE(finishExportedPack(pack, copy, &err), err);
+	REQUIRE(open(copy)->farWaterMap());
+	CHECK(*open(copy)->farWaterMap() == map);
+	CHECK(open(copy)->identity() == identity);
+	CHECK(open(own)->farWaterMap() == nullptr);   // the author's file is untouched
+	LandscapeTile t;
+	CHECK(open(copy)->load({ 7, 7 }, -1, t));
+	CHECK(open(copy)->coarse() != nullptr);
+
+	// Finished again (the section is replaced, not doubled); taken out, the plain pack is back.
+	const auto size = std::filesystem::file_size(copy);
+	REQUIRE(finishExportedPack(pack, copy, &err));
+	CHECK(std::filesystem::file_size(copy) == size);
+	REQUIRE(landscapePackSetTails(copy.string(), nullptr, nullptr, &err));
+	CHECK(open(copy)->farWaterMap() != nullptr);
+	const std::vector<uint8_t> none;
+	REQUIRE(landscapePackSetTails(copy.string(), nullptr, nullptr, &err, &none));
+	CHECK(std::filesystem::file_size(copy) == std::filesystem::file_size(own));
+
+	// An edit beside the project's pack dries a tile: the shipped map is of the edited tiles.
+	{
+		LandscapeEditSource edits(open(own));
+		edits.setWorldId(identity);
+		LandscapeTile dry = sea.generate({ 5, 5 });
+		dry.waterCoverage.clear();
+		dry.waterOwner.clear();
+		edits.set({ { { 5, 5 }, std::make_shared<const LandscapeTile>(dry) } });
+		pack.editsFile = landscapeEditsFile(own);
+		REQUIRE_MESSAGE(edits.save(pack.editsFile, &err), err);
+	}
+	std::filesystem::copy_file(own, copy, std::filesystem::copy_options::overwrite_existing);
+	REQUIRE_MESSAGE(finishExportedPack(pack, copy, &err), err);
+	REQUIRE(open(copy)->farWaterMap());
+	CHECK(*open(copy)->farWaterMap() != map);
+	CHECK(*open(copy)->farWaterMap() == LandscapeFarWater::bakeMap(*open(copy)));
+	std::filesystem::remove_all(root);
 }

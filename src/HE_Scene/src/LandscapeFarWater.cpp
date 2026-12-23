@@ -53,6 +53,67 @@ LandscapeFarWater::Tile LandscapeFarWater::readTile(const LandscapeTileSource& s
 	return out;
 }
 
+bool LandscapeFarWater::needed(const LandscapeTileSource& source)
+{
+	const int region = landscapeRegionTiles(source.geometry(), 2048.0f);   // LandscapeWater's
+	return source.tilesX() > region || source.tilesZ() > region;
+}
+
+int LandscapeFarWater::cellsPerTile(const LandscapeGeometry& g)
+{
+	return static_cast<int>(std::bit_floor(static_cast<uint32_t>(std::clamp(g.tileM / kFarWaterCellM, 1.0f, static_cast<float>(g.wTexels)))));
+}
+
+std::vector<uint8_t> LandscapeFarWater::bakeMap(const LandscapeTileSource& source)
+{
+	std::vector<uint8_t> out;
+	const LandscapeWaterTable* table = source.water();
+	if (!table || table->bodies.empty() || !needed(source)) return out;
+	const int tx = source.tilesX(), tz = source.tilesZ(), cells = cellsPerTile(source.geometry());
+	std::vector<Tile> tiles(static_cast<size_t>(tx) * tz);
+	parallel_for(tiles.size(), [&](size_t i) { tiles[i] = readTile(source, { static_cast<int>(i % tx), static_cast<int>(i / tx) }, cells); }, "LandscapeFarWater", 64);
+	const auto put16 = [&](uint16_t v) { out.push_back(static_cast<uint8_t>(v)); out.push_back(static_cast<uint8_t>(v >> 8)); };
+	for (const uint32_t v : { 1u, static_cast<uint32_t>(tx), static_cast<uint32_t>(tz), static_cast<uint32_t>(cells) }) { put16(static_cast<uint16_t>(v)); put16(static_cast<uint16_t>(v >> 16)); }
+	for (const Tile& t : tiles)
+	{
+		put16(static_cast<uint16_t>(t.owner.size()));
+		for (const uint16_t id : t.owner) put16(id);
+		put16(static_cast<uint16_t>(t.full.size()));
+		for (const auto& [id, n] : t.full) { put16(id); put16(n); }
+	}
+	return out;
+}
+
+bool LandscapeFarWater::readMap(const std::vector<uint8_t>& bytes, const LandscapeTileSource& source, std::vector<Tile>& out)
+{
+	size_t at = 0;
+	bool ok = true;
+	const auto get16 = [&]() -> uint16_t {
+		if (at + 2 > bytes.size()) { ok = false; return 0; }
+		at += 2;
+		return static_cast<uint16_t>(bytes[at - 2] | (bytes[at - 1] << 8));
+	};
+	const auto get32 = [&] { const uint32_t lo = get16(); return lo | (static_cast<uint32_t>(get16()) << 16); };
+	const uint32_t tx = static_cast<uint32_t>(source.tilesX()), tz = static_cast<uint32_t>(source.tilesZ()), cells = static_cast<uint32_t>(cellsPerTile(source.geometry()));
+	out.clear();
+	if (get32() != 1u || get32() != tx || get32() != tz || get32() != cells) return false;
+	std::vector<Tile> tiles(static_cast<size_t>(tx) * tz);
+	for (Tile& t : tiles)
+	{
+		const uint32_t n = get16();
+		if (!ok || (n > 1 && n != cells * cells)) return false;
+		t.owner.resize(n);
+		for (uint16_t& id : t.owner) id = get16();
+		const uint32_t m = get16();
+		if (!ok || m > cells * cells) return false;
+		t.full.resize(m);
+		for (auto& [id, count] : t.full) { id = get16(); count = get16(); }
+	}
+	if (!ok || at != bytes.size()) return false;
+	out = std::move(tiles);
+	return true;
+}
+
 void LandscapeFarWater::clear()
 {
 	if (m_scan)
@@ -84,18 +145,19 @@ void LandscapeFarWater::update(const std::shared_ptr<const LandscapeTileSource>&
 	const int tx = source->tilesX(), tz = source->tilesZ();
 	if (!m_source)
 	{
-		const LandscapeGeometry& g = source->geometry();
-		const int region = landscapeRegionTiles(g, 2048.0f);   // LandscapeWater's
-		if (tx <= region && tz <= region) return;
+		if (!needed(*source)) return;
 		m_source = source;
-		m_cells = static_cast<int>(std::bit_floor(static_cast<uint32_t>(std::clamp(g.tileM / kFarWaterCellM, 1.0f, static_cast<float>(g.wTexels)))));
+		m_cells = cellsPerTile(source->geometry());
 
 		m_scan = std::make_shared<Scan>();
+		const std::vector<uint8_t>* stored = source->farWaterMap();
+		const bool have = stored && readMap(*stored, *source, m_scan->tiles);
+		if (stored && !have) HE_LOG_WARN(World, "LandscapeFarWater: the pack's water map does not fit its world, reading the tiles instead");
 		m_scan->source = source;
 		m_scan->tiles.resize(static_cast<size_t>(tx) * tz);
-		m_scan->rowsLeft.store(tz);
+		m_scan->rowsLeft.store(have ? 0 : tz);
 		m_token = CancelToken::create();
-		for (int z = 0; z < tz; ++z)
+		for (int z = 0; z < tz && !have; ++z)
 		{
 			JobDesc desc;
 			desc.name = "LandscapeFarWater";

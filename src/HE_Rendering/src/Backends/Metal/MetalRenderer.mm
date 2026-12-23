@@ -35,6 +35,7 @@
 #include <Renderer/UIFont.h>             // shared baked UI font atlas
 #include <material/PreviewMesh.h> // shared preview primitives (sphere/cube/plane)
 #include <HorizonRendering/Fsr1.h>       // FSR 1's constant blocks and AMD's header text (render scale < 1)
+#include <HorizonRendering/WaterClip.h>
 #include "ShaderCompiler.h"              // he::shaderc: FSR 1's GLSL → MSL at first use
 #include <Diagnostics/Logger.h>
 #include <cstdlib> // std::getenv / atoi / atof (HE_* debug + capture knobs)
@@ -18589,7 +18590,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 		for (const DrawCall& dc : cmds.drawCalls())
 		{
 			UnlitUniforms u;
-			u.mvp   = viewProj * dc.transform;
+			u.mvp   = HE::drawClip(viewProj, dc.transform, dc.materialAssetId);
 			u.model = dc.transform;
 
 			// An explicit MaterialComponent override wins over the mesh's own
@@ -20540,7 +20541,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 		for (const DrawCall& dc : cmds.drawCalls())
 		{
 			UnlitUniforms u;
-			u.mvp   = viewProj * dc.transform;
+			u.mvp   = HE::drawClip(viewProj, dc.transform, dc.materialAssetId);
 			u.model = dc.transform;
 
 			if (!matValid || dc.materialAssetId != lastMatId)

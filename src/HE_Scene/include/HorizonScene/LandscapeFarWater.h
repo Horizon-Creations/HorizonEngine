@@ -60,6 +60,13 @@ public:
 	// the same two ends. A block's outer vertices depend on the tiles next to it: a changed hole concerns the blocks within one tile of it.
 	bool blockMesh(int blockX, int blockZ, const LandscapeFarWaterHole& hole, StaticMeshAsset& out, glm::dvec3& centre) const;
 
+	// The map of a finished world as bytes, for the pack an export ships (landscapePackSetTails): a source that hands them out
+	// (LandscapeTileSource::farWaterMap) is not read, and its far water is there in the first frame. Reads every tile, on all workers.
+	// Empty: the world has no water, or the region covers it. Little endian:
+	//   u32 version (1)  u32 tilesX  u32 tilesZ  u32 cells a tile side, then per tile, row-major:
+	//   u16 n (0 dry, 1 = one body all over, else cells x cells)  n x u16 body  u16 m  m x { u16 body  u16 cells that are its water all over }
+	static std::vector<uint8_t> bakeMap(const LandscapeTileSource& source);
+
 private:
 	struct Tile
 	{
@@ -75,7 +82,10 @@ private:
 		std::atomic<int>   running{ 0 };
 		std::atomic<bool>  closed{ false };
 	};
+	static bool needed(const LandscapeTileSource& source);   // the world is larger than the region
+	static int  cellsPerTile(const LandscapeGeometry& g);
 	static Tile readTile(const LandscapeTileSource& source, LandscapeTileKey key, int cells);
+	static bool readMap(const std::vector<uint8_t>& bytes, const LandscapeTileSource& source, std::vector<Tile>& out);
 	void refreshLevels();
 
 	ThreadPool*                                m_pool;
