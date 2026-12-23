@@ -264,6 +264,8 @@ add_executable(he_tests
     # Its plant mesh: same seed same mesh, the triangle and card budgets, valid normals and UVs, the
     # per-card data packed in the UVs.
     test_vegetation_mesh.cpp
+    # Its material: node budget, the default leaf shape and colour on the CPU, every backend's compiler.
+    test_vegetation_material.cpp
     # Auto-LOD chains: generator, sidecars, screen-error distances, foliage/LOD fill (Thema 331 S3).
     test_auto_lod.cpp
     # Impostor bake: CPU albedo+alpha picture of a plant, the sized card, the cut-out material (Thema 331 S4).
