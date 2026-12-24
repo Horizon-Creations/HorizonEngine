@@ -4985,7 +4985,9 @@ float2 main(In i) : SV_Target
     UINT                         m_matDrawCursor[k_frameCount] = {}; // per-frame ring/slot cursor
     bool                         m_matReady      = false;            // true once createMaterialResources() succeeded
     bool                         m_matHlslLogged = false;            // one-time dump of generated HLSL for HW verify
-    static constexpr UINT        k_matMaxDraws   = 1024;             // U/HeParams ring slots per frame
+    // U/HeParams ring slots per frame. Half of them at most go to the masked draws before the scene pass
+    // (k_shadowMatMaxDraws), so the scene and the interface always have 1024 (as Vulkan's).
+    static constexpr UINT        k_matMaxDraws   = 2048;
     static constexpr UINT        k_matSlot       = HE::kMatParamBytes; // stride/slot of the U and HeParams rings (U=176, HeParams=kMatParamBytes)
 
     // A material on a UI quad (renderUIPass12, D3D_Shared/UIMaterialD3D.h): the fragment paired with uiVertex under the

@@ -734,7 +734,9 @@ private:
 	bool        m_tessSupported = false;
 	std::unordered_map<uint64_t, std::string> m_tessDispByKey;
 	void        foldDisplacement(const HE::UUID& materialId, uint64_t& hash);
-	static constexpr uint32_t k_matMaxDraws   = 1024;
+	// Half of it at most goes to the masked draws before the scene pass (drawMaskedDepth), so the scene and the
+	// interface always have 1024: a forward frame of a full level comes close to that, and what finds no slot is missing.
+	static constexpr uint32_t k_matMaxDraws   = 2048;
 	static constexpr uint32_t k_matSlotStride = HE::kMatParamBytes; // stride/slot for U + HeParams (HeParams fills it)
 
 	// ── Deferred render path (Thema 150, docs/deferred-renderer-plan.md §10) ──
