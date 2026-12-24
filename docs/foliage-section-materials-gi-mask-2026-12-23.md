@@ -36,6 +36,23 @@ D3D12 and Vulkan now draw Masked surfaces there with the material's own mask, an
 material shades with** (`MaterialShaderLibrary::maskedGiFragment`: the G-buffer fragment up to its `heN`).
 `HE_MASKED_SHADOWS=0` is the A/B, as for the shadow maps.
 
+## Measured
+
+RTX 4070, hidden editor, deferred, a forest of several thousand trees (`SM_Tree_Fir_A` LOD4, card from 100 m), quiet machine, three
+interleaved pairs, medians in ms. Old build: D3D12 the same editor with the base commit's `HorizonRendering.dll`, Vulkan a whole editor
+of 23.12. (its header changed, so the DLL alone could not be swapped).
+
+| layer | backend | GI | frame old | new | paired | GI passes old | new |
+|---|---|---|---|---|---|---|---|
+| no material | D3D12 | on | 5.10 | 5.05 | -0.04 | 1.04 | 0.96 |
+| materials set | D3D12 | on | 4.91 | 4.79 | -0.13 | 0.95 | 0.81 |
+| no material | Vulkan | on | 6.88 | 6.71 | -0.17 | 1.28 | 1.29 |
+| materials set | Vulkan | on | 6.64 | 6.48 | -0.16 | 1.29 | 1.15 |
+| no material | D3D12 | off | 4.14 | 4.19 | +0.04 | - | - |
+
+The foliage extract of a layer without a material costs 0.04 to 0.14 ms more CPU (the section lists on every cluster); with a
+material it is unchanged.
+
 ## Handoff
 
 - **Topic / step:** foliage materials per section, Masked surfaces in the GI pre-pass; single step
@@ -51,7 +68,7 @@ material shades with** (`MaterialShaderLibrary::maskedGiFragment`: the G-buffer 
   On an RTX 4070 the same three entities and a forest with and without materials on D3D12 and Vulkan: boxes and grey trees gone, no
   message from the D3D12 debug layer or Vulkan's validation. Instancing holds: a forest of thousands of trees without a layer material is
   27 draws a frame on D3D12 (25 before), on Vulkan three more than before at the same frame
-- **Not verified:** frame times against the old build (the GPU was in use by other work). An exported game in the FORWARD path: a baked material has no instanced twin there, so a batch is drawn plant by plant and at
+- **Not verified:** an exported game at all. One in the FORWARD path: a baked material has no instanced twin there, so a batch is drawn plant by plant and at
   most 1024 graph draws fit a frame. That held for layers with a graph material before; a layer without one used the built-in instanced
   draw and now has the same limit
 - **Decisions taken:** the normal of the material, not of the triangle, for Masked surfaces only (solid meshes keep theirs)
