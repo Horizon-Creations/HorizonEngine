@@ -23,7 +23,7 @@ S.lastError()                           -- "" once people can join
 | Direct join, nobody there | Connecting for good | Failed after the project's Timeout, "the host could not be reached" |
 | Direct join, wrong code | Connecting for good | Failed at once, "the host did not accept the join code" |
 | Join over a relay that takes the connection and then hangs | Connecting for good | Failed after 20 s, "no answer through the relay server"; if it wakes up later nobody gets seated |
-| Hosting in `onBeginPlay` (GameInstance OnInit, On Level Loaded) | without the project's settings (no relay), 0 entities replicated; in a level that was just loaded a crash | works; the editor's Play too |
+| Hosting in `onBeginPlay` or On Level Loaded | without the project's settings (no relay), 0 entities replicated; in a level that was just loaded a crash | works; the editor's Play too. The GameInstance's OnInit is still too early in a shipped game: the first level is not loaded yet, so 0 of its entities are replicated |
 | Loading a level after a join failed or the host was lost, without `leave()` | the session kept following pointers into the destroyed level | it is left: `status()` is Idle in the new level, `lastError()` stays readable |
 | Joining after an earlier session in the same process | an entity the new host does not share kept its old number and stood for another one | all numbers and owners start fresh |
 | Pause or slow motion on one machine | its snapshots stopped, a paused host refused calls after two seconds' worth | the session runs on real time |
@@ -79,7 +79,8 @@ way and can still be old after a change inside a DLL. Compare md5 before believi
   `sdk_example_project` in a shell with vcvars). `python scripts/editor_help_audit.py --check`: clean.
   Review of the branch (2026-12-24): four more cases seen failing first (codes like `000…`, a relay that hangs, a zero byte in a
   path, an old id in the next session), and an exported game that crashed (0xC0000005) when a level script hosted in `onBeginPlay`
-  after `Level.load`, replicated nothing when the first level did, and does both right now.
+  after `Level.load`, replicated nothing when the first level did, and does both right now. The whole suite again on ad5854e4c: 423 of
+  423, same settings.
 - **Not verified:** a real relay server and two PCs. In the editor's Play the same order (world, settings and `setUseRelay(true)`
   before the scripts) was only read, not run. The LAN list between two processes: in loopback-only mode no announcement
   arrives, and without it Windows asks the person at the PC; the log shows the announcement with a relay address set. The focus rule
@@ -89,6 +90,9 @@ way and can still be old after a change inside a DLL. Compare md5 before believi
   until set again (the editor puts it back to true at every Play); a relay that does not answer is a state, not a failure.
 - **Pending:** Python has the list fault too (`pyGuessValue`, `PyScriptBackend.cpp`: the first element decides). `joinDirect` with
   port 0 is refused without a `lastError`, also over a relay that ignores the port. A client still sees only itself in the roster.
+  The 20 s limit of a relay join ends once the encrypted link stands: a host that hangs between that and its welcome still leaves
+  the guest in Connecting. `leave()` in the Begin Play of an object the host spawned is still not safe on a guest: it runs while the
+  host's message is being handled (`SpawnReplicator::handleSpawn`).
 - **Traps:** the script host services are one per process: two Lua sides in one test publish theirs in turn (`LuaSide` in
   `test_net_rpc.cpp`). `gen_reference.py` still stops at `World.Environment.fadeSeason`; the three manual sections were made with its
   own functions and put into `he-docs.json` one by one.
