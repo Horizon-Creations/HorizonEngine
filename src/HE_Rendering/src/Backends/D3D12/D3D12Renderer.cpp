@@ -2195,7 +2195,11 @@ struct D3D12RendererImpl
     void joinStreamline()
     {
         HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
-        if (!sl.starting() || !sl.takeOver() || !sl.available()) return;
+        if (!sl.starting()) return;
+        // The device is lost: no further step of the start on it (NVIDIA's device call crashes there), nothing to join, and
+        // the loss is not remembered as a late start that failed.
+        if (FAILED(device->GetDeviceRemovedReason())) { sl.cancelStart(); return; }
+        if (!sl.takeOver() || !sl.available()) return;
         const auto t0 = std::chrono::steady_clock::now();
         makeSlFactory();
         // Another vendor's frame generation owns the swapchain already: it stays, as it does when Streamline came first.
