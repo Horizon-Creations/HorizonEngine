@@ -13929,7 +13929,10 @@ void D3D12Renderer::Initialize(HE::Window* window)
         {
             HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
             auto setDevice = [dev = m_impl->device, luid = m_impl->device->GetAdapterLuid()](HE::StreamlineDlss& s) {
-                return s.setD3DDevice(dev.Get(), &luid, sizeof(luid));
+                const bool ok = s.setD3DDevice(dev.Get(), &luid, sizeof(luid));
+                // The device went meanwhile: that is no driver that cannot start late (joinStreamline may see it too late).
+                if (!ok && FAILED(dev->GetDeviceRemovedReason())) HE::StreamlineDlss::instance().cancelStart();
+                return ok;
             };
             const HE::dlssstart::Plan plan = sl.plan(HE::StreamlineDlss::Api::D3D12, ad.VendorId, ad.DeviceId, m_adapterInfo.driver);
             if (plan == HE::dlssstart::Plan::Late)

@@ -188,7 +188,8 @@ private:
     bool        m_fgAvailable = false, m_fgLoaded = false, m_reflex = false;
     bool        m_fgRequested = false;   // slInit loaded DLSS-G, Reflex and PCL beside DLSS (dropFrameGen clears it)
     bool        m_fgLoadedAtInit = false;   // ... and they are there to unload
-    bool        m_fgUsed = false;           // DLSS-G was on in this run (dlssstart::Memo::frameGenUsed)
+    bool        m_fgUsed = false;           // DLSS-G was on in this run (dlssstart::Memo::frameGenApps)
+    bool        m_evalFailed = false;       // a DLSS image did not come: said once, and a late start is not proved by it
     int         m_fgMax = 1, m_fgMode = 1;
     bool        m_fgDynamic = false, m_fgModeDynamic = false;   // the GPU has eDynamic / the options set it
     bool        m_fgUiTagged = false, m_fgUiOpt = false;   // a UI buffer came with the tags / the options know it

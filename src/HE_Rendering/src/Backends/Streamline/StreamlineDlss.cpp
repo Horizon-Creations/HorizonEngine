@@ -43,10 +43,11 @@ struct StreamlineDlss::Late
     dlssstart::Job        job;
     StreamlineDlss        next;     // what the thread works on: nobody else touches it until takeOver()
     dlssstart::Key        key;
-    dlssstart::Memo       memo;     // the remembered answer (known) or an empty one; the main thread's
+    dlssstart::Memo       memo;     // the remembered answer (known) or an empty one: what a late start goes by
     bool                  known = false;
-    dlssstart::Memo       result;   // ... as the thread leaves it
     std::filesystem::path file;
+    dlssstart::Trial      trial;    // the main thread's
+    bool                  failed = false;   // the thread's until it is through: NVIDIA's code refused what it took when asked first
 };
 StreamlineDlss::Late& StreamlineDlss::late()
 {
@@ -54,7 +55,12 @@ StreamlineDlss::Late& StreamlineDlss::late()
     return *l;
 }
 
-StreamlineDlss::StopOnFailure::~StopOnFailure() { if (on) late().job.stop(); }
+StreamlineDlss::StopOnFailure::~StopOnFailure()
+{
+    if (!on) return;
+    late().job.stop();
+    late().trial.leave();   // the game does not start: if it is the remembered device it fails on, the next but one asks again
+}
 
 bool StreamlineDlss::starting() const { return late().job.running(); }
 void StreamlineDlss::cancelStart() { late().job.cancel(); }
@@ -76,7 +82,8 @@ bool StreamlineDlss::takeOver()
     *this = l.next;
     m_reflexWanted     = wanted;
     m_latencySuspended = suspended;
-    l.memo = l.result;
+    if (l.failed) l.trial.failed();
+    else if (!m_available) l.trial.works();   // no DLSS here, and that is an answer too; else beginFrame counts to it
     return true;
 }
 
@@ -224,6 +231,13 @@ std::filesystem::path memoDir()
     }
     return std::filesystem::temp_directory_path() / "HorizonEngine" / "dlssstart";
 }
+// This program, for dlssstart::Memo::frameGenApps.
+uint64_t appId()
+{
+    wchar_t exe[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    return Hpak::hash64(reinterpret_cast<const uint8_t*>(exe), n * sizeof(wchar_t));
+}
 bool contains(const std::vector<std::string>& have, const std::vector<std::string>& want)
 {
     return std::all_of(want.begin(), want.end(), [&](const std::string& w) { return std::find(have.begin(), have.end(), w) != have.end(); });
@@ -265,7 +279,12 @@ dlssstart::Plan StreamlineDlss::plan(Api api, uint32_t vendor, uint32_t device, 
     l.known = dlssstart::load(l.file, l.key, l.memo);
     const char* why = nullptr;
     const bool picture = dlssstart::pictureRun([](const char* n) -> const char* { return std::getenv(n); });
-    const Plan p = dlssstart::choose(l.known ? &l.memo : nullptr, picture, std::getenv("HE_DLSS_START"), why);
+    Plan p = dlssstart::choose(l.known ? &l.memo : nullptr, appId(), picture, std::getenv("HE_DLSS_START"), why);
+    if (p == Plan::Late && !l.trial.begin(l.file, l.key))   // before the device: it is made from the remembered lists
+    {
+        p = Plan::Ask;
+        why = "a late start could not be noted down, folder dlssstart";
+    }
     if (p == Plan::Late) HE_LOG_INFO(RHI, "%s", "[startup] Streamline: starts on a thread of its own, the frames go on meanwhile");
     else                 HE_LOG_INFO(RHI, "[startup] Streamline: started first, everything waits (%s)", why);
     return p;
@@ -283,18 +302,15 @@ void StreamlineDlss::startLate(std::function<bool(StreamlineDlss&)> setDevice)
     Late& l = late();
     m_tried = true;
     l.next = StreamlineDlss{};
+    l.failed = false;
     // By value: the main thread answers the menus from l.memo meanwhile.
-    l.job.run([&n = l.next, &result = l.result, api = m_api, frameGen = m_fgRequested, memo = l.memo, file = l.file, setDevice = std::move(setDevice)]
+    l.job.run([&n = l.next, &failed = l.failed, api = m_api, frameGen = m_fgRequested, memo = l.memo, file = l.file, setDevice = std::move(setDevice)]
               (const std::atomic<bool>& cancelled) mutable
     {
         const auto t0 = std::chrono::steady_clock::now();
         const auto ms = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
-        // Counted before the first call into NVIDIA's code: a start that takes the process with it is seen by the next one.
-        const dlssstart::Memo before = memo;
-        ++memo.unfinished;
-        dlssstart::save(file, memo);
-        memo.unfinished = 0;
         bool ok = n.init(api);
+        failed = !ok;
         const double initMs = ms();
         if (ok && !cancelled)
         {
@@ -319,19 +335,18 @@ void StreamlineDlss::startLate(std::function<bool(StreamlineDlss&)> setDevice)
             }
             if (ok)
             {
-                if (!setDevice(n) && memo.supported)
-                {
-                    memo.unfinished = dlssstart::kGiveUp;   // it did run here when asked first
-                    ok = false;
-                }
+                ok = setDevice(n) || !memo.supported;
+                failed = !ok;   // it did run here when asked first
                 n.fillMemo(memo);
             }
         }
-        else if (!ok)
-            memo.unfinished = dlssstart::kGiveUp;
         if (!n.m_available) n.shutdownNow();
-        result = cancelled ? before : memo;
-        dlssstart::save(file, result);
+        failed = failed && !cancelled;   // cancelled: the game is closing or the device is lost
+        if (!failed && !cancelled)       // what the next start goes by; the count is the main thread's (trial)
+            dlssstart::update(file, memo.key, [&](dlssstart::Memo& m) {
+                m.dlss = memo.dlss; m.all = memo.all; m.supported = memo.supported; m.reflex = memo.reflex;
+                m.frameGenMax = memo.frameGenMax; m.frameGenDynamic = memo.frameGenDynamic;
+            });
         HE_LOG_INFO(RHI, "[startup] Streamline: late start %s after %.1f ms (slInit %.1f)", cancelled ? "cancelled" : ok ? "through" : "failed",
                     ms(), initMs);
     });
@@ -343,16 +358,14 @@ void StreamlineDlss::remember()
     Late& l = late();
     dlssstart::Memo m;
     m.key = l.key;
-    if (l.known)
-    {
-        m.unfinished = l.memo.unfinished;   // a late start that fails here stays off until the driver changes
-        m.frameGenUsed = l.memo.frameGenUsed;
-    }
     fillMemo(m);
     if (!m_initialized || (m_api == Api::Vulkan && (!askNeeds(m.dlss, false) || !askNeeds(m.all, true)))) return;
-    if (l.known && m == l.memo) return;
-    l.memo = m;
-    l.known = true;
+    if (dlssstart::Memo was; dlssstart::load(l.file, l.key, was))
+    {
+        m.unfinished = was.unfinished;   // a late start that fails here stays off until the driver changes
+        m.frameGenApps = was.frameGenApps;
+        if (m == was) return;
+    }
     if (!dlssstart::save(l.file, m)) HE_LOG_WARN(RHI, "%s", "Streamline: its answer could not be kept (folder dlssstart), the next start waits again");
 }
 
@@ -449,13 +462,16 @@ bool StreamlineDlss::init(Api api)
 void StreamlineDlss::shutdown()
 {
     Late& l = late();
-    if (l.job.stop()) *this = l.next;   // a start under way: what it started is shut down here like any other
-    else if (m_available && l.known && l.memo.frameGenUsed != m_fgUsed)
-    {
-        l.memo.frameGenUsed = m_fgUsed;
-        dlssstart::save(l.file, l.memo);
-    }
+    const bool underWay = l.job.stop();
+    if (underWay) *this = l.next;   // what it started is shut down here like any other
+#ifdef HE_HAVE_STREAMLINE
+    else if (m_available && !m_fgUsed)   // a session without it (one with it: setFrameGenLoaded)
+        dlssstart::update(l.file, l.key, [](dlssstart::Memo& m) { dlssstart::setFrameGenApp(m, appId(), false); });
+#endif
     shutdownNow();
+    if (underWay && l.failed) l.trial.failed();
+    else if (m_evalFailed)    l.trial.leave();
+    else                      l.trial.withdraw();
 }
 
 void StreamlineDlss::shutdownNow()
@@ -619,6 +635,7 @@ bool StreamlineDlss::startFrame(uint32_t frameIndex)
 void StreamlineDlss::beginFrame(uint32_t frameIndex)
 {
 #ifdef HE_HAVE_STREAMLINE
+    if (m_initialized && !m_evalFailed) late().trial.frame();
     if (m_inputFrame && !m_latencySuspended)
     {
         m_inputFrame = false;   // the token, sleep and simulation start came before the input (inputPoint)
@@ -659,7 +676,11 @@ bool StreamlineDlss::setFrameGenLoaded(bool loaded)
         return false;
     }
     m_fgLoaded = loaded;
-    m_fgUsed = m_fgUsed || loaded;
+    if (loaded && !m_fgUsed)
+    {
+        m_fgUsed = true;   // noted at once, not at the end: a session that ends badly with it is the one that matters
+        dlssstart::update(late().file, late().key, [](dlssstart::Memo& m) { dlssstart::setFrameGenApp(m, appId(), true); });
+    }
     m_fgMode = 1;
     m_fgModeDynamic = false;
     m_fgUiTagged = m_fgUiOpt = false;
@@ -953,9 +974,9 @@ bool StreamlineDlss::evaluate(const Eval& e)
     if (!m_available || !e.cmd || !e.color.native || !e.depth.native || !e.motion.native || !e.output.native) return false;
     Fns& f = fns(m_fns);
     // Said once: a start that reports success and a frame that is then not drawn with DLSS must not look alike in the log.
-    auto failed = [](const char* step, sl::Result r) {
-        static bool s_logged = false;
-        if (!s_logged) { s_logged = true; HE_LOG_WARN(RHI, "Streamline: DLSS %s failed (%d)", step, int(r)); }
+    auto failed = [this](const char* step, sl::Result r) {
+        if (!m_evalFailed) HE_LOG_WARN(RHI, "Streamline: DLSS %s failed (%d)", step, int(r));
+        m_evalFailed = true;
         return false;
     };
     // The frame's token (beginFrame), so the constants pair with DLSS-G's tags and the present; else one of its own.
