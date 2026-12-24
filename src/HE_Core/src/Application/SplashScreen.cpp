@@ -193,8 +193,10 @@ bool SplashScreen::open(const SplashConfig& cfg, SDL_Window* primary)
 	if (!cfg.enabled || isOpen()) return false;
 	if (!wanted(cfg))
 	{
+#if HE_FEATURE_TEST_HOOKS   // neither exists in a release build, and neither does its name
 		HE_LOG_INFO(Core, "%s", HE::hiddenWindowRequested() ? "Splash: off in hidden mode"
 		                                                    : "Splash: disabled by HE_NO_SPLASH");
+#endif
 		return false;
 	}
 	const bool     full  = cfg.style == SplashStyle::Fullscreen && primary;

@@ -31,7 +31,9 @@ namespace
 		std::function<void(LoadingApp&, int)>   onFrame;     // the frame's number, from 1
 		std::vector<bool>                       up;          // per frame: was the splash there?
 		std::vector<SDL_Keycode>                keysHeard;
+		int                                     otherWindows = 0;   // events of a window that is not the application's
 		int                                     focusLost = 0;
+		bool                                    eventDriven = false;
 
 		using HE::Application::holdLoadingScreen;
 		using HE::Application::setLoadingProgress;
@@ -72,7 +74,12 @@ namespace
 			c.splash.title       = "Loading test";
 			return c;
 		}
-		void OnInit() override { if (onInit) onInit(*this); }
+		void OnInit() override
+		{
+			setEventDriven(eventDriven);
+			if (onInit) onInit(*this);
+		}
+		bool WantsPresent() override { return !eventDriven; }   // an app in which nothing changes
 		void OnRender(float) override
 		{
 			up.push_back(loadingScreenUp());
@@ -83,6 +90,9 @@ namespace
 		{
 			if (e.type == SDL_EVENT_KEY_DOWN) keysHeard.push_back(e.key.key);
 			if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) ++focusLost;
+			if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST &&
+			    e.window.windowID != window()->GetWindowId())
+				++otherWindows;
 			return false;
 		}
 	};
@@ -131,6 +141,15 @@ TEST_CASE("Loading picture: up until the application is on screen, and it hears 
 		{
 			focusLostUnderIt = a.focusLost;
 			a.pressKey(SDLK_B);               // in the queue when the picture goes
+			if (SDL_Window* splash = a.splashWindow())
+			{
+				// What Windows does then: the picture loses the focus to the application, and
+				// the event is polled when the picture is gone.
+				SDL_Event e{};
+				e.type            = SDL_EVENT_WINDOW_FOCUS_LOST;
+				e.window.windowID = SDL_GetWindowID(splash);
+				SDL_PushEvent(&e);
+			}
 		}
 		if (frame == 3)
 		{
@@ -148,10 +167,13 @@ TEST_CASE("Loading picture: up until the application is on screen, and it hears 
 	{
 		CHECK(ownWindow);
 		CHECK(windowBehindShown);       // before the first frame: drawn under the picture, not after it
-		// The splash's own focus is not the application's. Who has it afterwards cannot
-		// be asked here: this driver takes it from every window when one is destroyed.
+		// The splash's own focus is not the application's: a game would open its pause
+		// menu. The one loss that may be left at the end is the application's own window's:
+		// this driver takes the focus from every window when one is destroyed.
 		CHECK(focusLostUnderIt == 0);
+		CHECK(app.focusLost <= 1);
 	}
+	CHECK(app.otherWindows == 0);
 	CHECK(SDL_WasInit(SDL_INIT_VIDEO) == 0);
 }
 
@@ -244,6 +266,21 @@ TEST_CASE("Loading picture: gone before the box when a frame fails")
 	app.onFrame = [](LoadingApp&, int) { throw std::runtime_error("this frame fails"); };
 	CHECK(app.Run() == 0);
 	CHECK(app.up.size() == 1);
+}
+
+TEST_CASE("Loading picture: an application that draws on events only does not stay under it")
+{
+	Stage stage;
+	REQUIRE(stage.ok);
+	LoadingApp app(stage.exe());
+	app.eventDriven = true;
+	app.onFrame = [](LoadingApp& a, int frame)
+	{
+		if (frame == 1) SDL_Delay(1100);   // past the second in which such an app always draws
+		if (frame == 5) a.Quit();
+	};
+	CHECK(app.Run() == 0);
+	CHECK(app.up == std::vector<bool>{ true, true, true, false, false });
 }
 
 TEST_CASE("Splash panel: gone after the first presented frame, not before it")

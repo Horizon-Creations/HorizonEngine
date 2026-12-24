@@ -247,16 +247,18 @@ namespace HE
 
 	bool Application::splashTakesEvent(const SDL_Event& e)
 	{
-		SDL_Window* const front = m_splash.window();
-		const SDL_WindowID id = front ? SDL_GetWindowID(front) : 0;
-		if (id && e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST && e.window.windowID == id)
+		if (m_splashWindowId && e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST &&
+		    e.window.windowID == m_splashWindowId)
 		{
 			// The splash's own window comings and goings mean nothing to the application:
-			// its focus loss would pause a game that is only just starting. Except that
-			// somebody who closes it means the program behind it.
+			// its focus loss would pause a game that is only just starting. Asked by the
+			// remembered id, because the last of them, the focus going to the application's
+			// window, is polled when the splash is already gone. Except that somebody who
+			// closes it means the program behind it.
 			if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) m_window->RequestClose();
 			return true;
 		}
+		if (!m_splash.isOpen()) return false;
 		switch (e.type)
 		{
 		// Pressed at the loading picture, so meant for nobody. Files that were dropped
@@ -464,7 +466,7 @@ namespace HE
 		m_window = std::make_unique<Window>(wp);
 		m_window->SetEventCallback([this](const SDL_Event& e)
 		{
-			if (m_splash.isOpen() && splashTakesEvent(e)) return;
+			if (splashTakesEvent(e)) return;
 #if HE_FEATURE_PROFILER_CAPTURE
 			// HE_PERF_INPUT_LATENCY_HZ's own events stop here (no-op when off).
 			if (g_inputLatency.take(e)) return;
@@ -552,6 +554,7 @@ namespace HE
 		{
 			HE_LOG_INFO(Core, "[startup] splash presented: %.0f ms since process start (opened in %.1f ms)",
 			            msSinceProcessStart(), startupMs(splashT0));
+			if (m_splash.window()) m_splashWindowId = SDL_GetWindowID(m_splash.window());
 			if (m_splash.style() == SplashStyle::Fullscreen)
 			{
 				// The game's window goes up at once, covered: it has its final size before
@@ -720,7 +723,9 @@ namespace HE
 			const int waitMs = (m_nextWakeMs >= 0 && m_nextWakeMs < m_idleHeartbeatMs)
 			                 ? (m_nextWakeMs > 0 ? m_nextWakeMs : 1)
 			                 : m_idleHeartbeatMs;
-			const bool starting = SDL_GetTicksNS() - loopStartTick < 1000000000ull;
+			// An open splash waits for presented frames, so it counts as starting too: a
+			// first frame longer than that second would otherwise leave an idle app under it.
+			const bool starting = m_splash.isOpen() || SDL_GetTicksNS() - loopStartTick < 1000000000ull;
 			if (m_eventDriven && !m_redrawRequested && !starting)
 			{
 				HE_PROFILE_SCOPE_N("IdleWait");
