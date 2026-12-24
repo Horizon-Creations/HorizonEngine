@@ -556,6 +556,100 @@ TEST_CASE("RenderExtractor: a LOD level's shadow mesh and Masked materials end u
 	}
 }
 
+TEST_CASE("RenderExtractor: the camera's pre-passes cut the holes of the DRAWN mesh (prepassCaster), whatever casts its shadow")
+{
+	ContentManager cm;
+	MaterialAsset ma; ma.type = HE::AssetType::Material; ma.name = "bark";
+	const HE::UUID bark = cm.registerMaterial(ma);
+	ma.name = "leaves"; ma.blendMode = 1; ma.graphParamNames = { "Cut" }; ma.shaderParamData = std::vector<float>(64, 0.5f);
+	const HE::UUID leaves = cm.registerMaterial(ma);
+	auto mesh = [&](const char* name, bool tree) {
+		StaticMeshAsset m; m.type = HE::AssetType::StaticMesh; m.name = name;
+		m.indices = { 0, 1, 2, 3, 4, 5 };
+		if (tree)
+		{
+			MeshSection a, b;
+			a.indexCount = b.indexCount = 3; b.indexOffset = 3;
+			a.materialId = bark; b.materialId = leaves;
+			m.sections = { a, b };
+		}
+		m.boundsMin[0] = m.boundsMin[1] = m.boundsMin[2] = -1.0f;
+		m.boundsMax[0] = m.boundsMax[1] = m.boundsMax[2] =  1.0f;
+		return cm.registerStaticMesh(m);
+	};
+	const HE::UUID tree = mesh("tree", true), standIn = mesh("standIn", false), card = mesh("card", false);
+	HorizonWorld world;
+	auto& reg = world.registry();
+	auto add = [&](const HE::UUID& id, bool casts = true) {
+		auto e = world.createEntity("e");
+		reg.emplace<TransformComponent>(e, TransformComponent{ .position = glm::vec3(0.f) });
+		MeshComponent mc; mc.meshAssetId = id; mc.castsShadow = casts;
+		reg.emplace<MeshComponent>(e, mc);
+		return static_cast<uint32_t>(e);
+	};
+	const uint32_t plain = add(card), full = add(tree), grass = add(tree, /*casts=*/false), lod = add(tree);
+	LODComponent lc; lc.levels = { { tree, 10.f, {}, standIn }, { standIn, 1e9f } };
+	reg.emplace<LODComponent>(static_cast<entt::entity>(lod), lc);
+	const uint32_t over = add(card);   // a whole-mesh override with a parameter of its own
+	MaterialComponent mat; mat.materialAssetId = leaves;
+	MaterialParamOverride ov; ov.name = "Cut"; ov.value[0] = 2.0f; mat.paramOverrides.push_back(ov);
+	reg.emplace<MaterialComponent>(static_cast<entt::entity>(over), mat);
+	const uint32_t bare = add(tree);   // the leaves' slot overridden with bark: nothing left to cut
+	MaterialComponent slots; slots.slotOverrides = { HE::UUID{}, bark };
+	reg.emplace<MaterialComponent>(static_cast<entt::entity>(bare), slots);
+	LODSystem::update(world, glm::vec3(0.f));
+
+	for (const bool capable : { false, true })
+		for (const bool shadows : { false, true })
+		{
+			CAPTURE(capable); CAPTURE(shadows);
+			RenderExtractor ex; ex.setContentManager(&cm);
+			ex.setMaskedPrepassCapable(capable); ex.setMaskedShadowsCapable(shadows);
+			RenderWorld rw;
+			ex.extract(world, rw, 1.0f);
+			REQUIRE(rw.objects.size() == 6);
+			auto objOf = [&](uint32_t e) -> const RenderObject& {
+				for (const RenderObject& o : rw.objects) if (o.entityId == e) return o;
+				FAIL("no such object"); return rw.objects[0];
+			};
+			CHECK(objOf(plain).prepassCaster == -1);
+			CHECK(objOf(bare).prepassCaster == -1);
+			// The shadow pass's own data does not depend on the pre-passes'.
+			CHECK((objOf(full).shadowCaster >= 0) == shadows);
+			CHECK(objOf(grass).shadowCaster == -1);
+			REQUIRE(objOf(lod).shadowCaster >= 0);
+			CHECK(rw.shadowMeshOf(objOf(lod)) == standIn);
+			for (const uint32_t e : { full, grass, lod, over }) CHECK((objOf(e).prepassCaster >= 0) == capable);
+			if (!capable) continue;
+
+			const ShadowCaster& c = rw.shadowCasters[static_cast<size_t>(objOf(full).prepassCaster)];
+			CHECK(c.meshAssetId == tree);
+			REQUIRE(c.parts.size() == 2);
+			CHECK(c.parts[0] == ShadowCaster::Part{ 0, 3, {} });
+			CHECK(c.parts[1] == ShadowCaster::Part{ 3, 3, leaves });
+			CHECK(objOf(grass).prepassCaster == objOf(full).prepassCaster);   // one run for the three
+			CHECK(objOf(lod).prepassCaster == objOf(full).prepassCaster);     // not the stand-in it casts with
+			if (shadows) CHECK(objOf(full).shadowCaster == objOf(full).prepassCaster);
+			const ShadowCaster& w = rw.shadowCasters[static_cast<size_t>(objOf(over).prepassCaster)];
+			REQUIRE(w.parts.size() == 1);
+			CHECK(w.parts[0] == ShadowCaster::Part{ 0, 0, leaves });
+			REQUIRE(w.paramOverride.size() == HE::kMatParamFloats);
+			CHECK(w.paramOverride[0] == 2.0f);
+
+			// A pre-pass's runs: cut where the holes change, the caster of the run is the drawn mesh's.
+			std::vector<uint32_t> order;
+			for (const uint32_t e : { full, grass, lod, bare, plain, over })
+				order.push_back(static_cast<uint32_t>(&objOf(e) - rw.objects.data()));
+			RenderSorter::DepthBatchList runs;
+			RenderSorter::batchDepthRuns(rw, order, RenderSorter::DepthFilter::AoContributors, kNoOwnerEntity, runs);
+			REQUIRE(runs.batches.size() == 4);
+			CHECK(runs.batches[0].count == 3); CHECK(runs.batches[0].shadowCaster == objOf(full).prepassCaster);
+			CHECK(runs.batches[1].count == 1); CHECK(runs.batches[1].shadowCaster == -1);
+			CHECK(runs.batches[2].meshAssetId == card); CHECK(runs.batches[2].shadowCaster == -1);
+			CHECK(runs.batches[3].meshAssetId == card); CHECK(runs.batches[3].shadowCaster == objOf(over).prepassCaster);
+		}
+}
+
 TEST_CASE("RenderExtractor: the wide mesh walk gives every object the fields the entity's components say, in view order")
 {
 	// 6000 entities = three blocks of the wide walk. Mixed on purpose: single-section meshes (bounds

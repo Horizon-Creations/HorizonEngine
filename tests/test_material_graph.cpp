@@ -630,6 +630,53 @@ TEST_CASE("Blend modes: opaque forces alpha 1, masked discards, translucent feed
 	const auto& depth = lib.fragment(0x3A5C, cut, HE::MaterialShaderLibrary::Backend::HLSL);
 	CHECK_MESSAGE(depth.ok, depth.log);
 	CHECK(depth.source.find("discard") != std::string::npos);
+	// The camera's pre-passes: the same mask with the pass's own outputs behind it, on every backend.
+	{
+		using MSL = HE::MaterialShaderLibrary;
+		using P = MSL::MaskedPass;
+		const std::pair<P, int> passes[] = { { P::GiGBuffer, 2 }, { P::GiGBufferMat, 3 }, { P::ViewPos, 1 }, { P::ReflPrepass, 3 } };
+		for (const auto& [pass, targets] : passes)
+		{
+			CAPTURE(static_cast<int>(pass));
+			const std::string f = MSL::maskedDepthFragment(msk.glslGBuffer, pass);
+			const size_t mask = f.find("< 0.330000) discard;");
+			REQUIRE(mask != std::string::npos);
+			CHECK(f.find("oGB") == std::string::npos);
+			int outs = 0;
+			for (size_t at = 0; (at = f.find(") out ", at)) != std::string::npos; ++at) ++outs;
+			CHECK(outs == targets);
+			CHECK(f.rfind(" = vec4(") > mask);   // nothing is written in front of the mask
+			CHECK(MSL::maskedDepthFragment(HE::generateFragment(makeG(0.0f)).glslGBuffer, pass).empty());
+			for (const auto b : { MSL::Backend::HLSL, MSL::Backend::Metal, MSL::Backend::GLSL410, MSL::Backend::SpirV })
+			{
+				CAPTURE(static_cast<int>(b));
+				const auto& c = lib.fragment(std::hash<std::string>{}(f), f, b);
+				CHECK_MESSAGE(c.ok, c.log);
+				if (b == MSL::Backend::Metal)   // the U block where EncodeMaskedDepth puts it
+					CHECK(c.source.find("[[buffer(" + std::to_string(MSL::kMetalMaskedUBufferIndex) + ")]]") != std::string::npos);
+			}
+		}
+	}
+	// Only a Masked material goes this way, and each pass has a pipeline key of its own.
+	{
+		ContentManager cm;
+		MaterialAsset ma; ma.type = HE::AssetType::Material; ma.name = "m";
+		ma.customShaderFragGlsl = msk.glsl; ma.customShaderGBufGlsl = msk.glslGBuffer; ma.blendMode = 1;
+		const HE::UUID masked = cm.registerMaterial(ma);
+		ma.name = "o"; ma.blendMode = 0;
+		const HE::UUID opaque = cm.registerMaterial(ma);
+		std::set<uint64_t> keys;
+		for (size_t p = 1; p < HE::MaterialShaderLibrary::kMaskedPassCount; ++p)
+		{
+			uint64_t hash = 0; std::string frag, vert;
+			CHECK(lib.resolveMaskedDepthShaders(cm, masked, hash, frag, vert, static_cast<HE::MaterialShaderLibrary::MaskedPass>(p)));
+			keys.insert(hash);
+			frag.clear();
+			CHECK_FALSE(lib.resolveMaskedDepthShaders(cm, opaque, hash, frag, vert, static_cast<HE::MaterialShaderLibrary::MaskedPass>(p)));
+			CHECK(frag.empty());   // refused before its text was copied
+		}
+		CHECK(keys.size() == HE::MaterialShaderLibrary::kMaskedPassCount - 1);
+	}
 
 	const HE::MatShaderGen trn = HE::generateFragment(makeG(2.0f));
 	CHECK(trn.glsl.find("discard") == std::string::npos);
@@ -5414,6 +5461,31 @@ std::string uncoveredVkFragment(const std::vector<VkUse>& uses, uint32_t skipBin
 }
 } // namespace
 
+TEST_CASE("Vulkan: a Masked material's pre-pass fragments use nothing the material layout keeps from the fragment stage")
+{
+	using MSL = HE::MaterialShaderLibrary;
+	MaterialGraph g;
+	const int out = g.addNode(MatNodeType::Output);
+	g.findNode(out)->p[1] = 1.0f;
+	const int tex = g.addNode(MatNodeType::TextureSample);
+	REQUIRE(g.connect(tex, 1, out, HE::kMatOutputOpacityPin));
+	const std::string gb = HE::generateFragment(g).glslGBuffer;
+	MSL lib;
+	const VkUse u{ 0, 1, static_cast<int>(HE::vkmat::DescKind::UniformBuffer) };
+	for (const auto pass : { MSL::MaskedPass::Shadow, MSL::MaskedPass::GiGBuffer, MSL::MaskedPass::ViewPos, MSL::MaskedPass::ReflPrepass })
+	{
+		CAPTURE(static_cast<int>(pass));
+		const std::string f = MSL::maskedDepthFragment(gb, pass);
+		const auto& c = lib.fragment(std::hash<std::string>{}(f), f, MSL::Backend::SpirV);
+		REQUIRE_MESSAGE(c.ok, c.log);
+		std::string err;
+		const std::vector<VkUse> uses = activeVkDescriptors(c.spirv, err);
+		REQUIRE_MESSAGE(err.empty(), err);
+		CHECK_MESSAGE(uncoveredVkFragment(uses).empty(), uncoveredVkFragment(uses));
+		CHECK((std::find(uses.begin(), uses.end(), u) != uses.end()) == (pass != MSL::MaskedPass::Shadow));   // the U block
+	}
+}
+
 TEST_CASE("Vulkan: the clustered variant adds exactly set 0 SSBOs 24..26, all in the material layout (Thema 117)")
 {
 	using B = HE::MaterialShaderLibrary::Backend;
@@ -6939,15 +7011,24 @@ TEST_CASE("D3D12: the deferred resolve and G-buffer PSOs build against their sig
 		if (!why.empty()) MESSAGE("G-buffer PSO debug-layer notes: ", why);
 	}
 
-	// The shadow map's PSO of a Masked material: the tail cut off behind its mask, the
-	// instanced vertex (model at TEXCOORD4..7), no colour target.
+	// The PSOs of a Masked material's mask alone: the tail cut off behind it, the instanced vertex (model at
+	// TEXCOORD4..7), no colour target in a shadow map, the GI / SSAO / reflection pre-pass's own otherwise.
+	struct MaskedPso { MSL::MaskedPass pass; std::vector<DXGI_FORMAT> targets; };
+	const MaskedPso maskedPsos[] = {
+		{ MSL::MaskedPass::Shadow,      {} },
+		{ MSL::MaskedPass::GiGBuffer,   { DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT } },
+		{ MSL::MaskedPass::ViewPos,     { DXGI_FORMAT_R16G16B16A16_FLOAT } },
+		{ MSL::MaskedPass::ReflPrepass, { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT } },
+	};
+	for (const MaskedPso& mp : maskedPsos)
 	{
+		CAPTURE(static_cast<int>(mp.pass));
 		MaterialGraph g;
 		const int out = g.addNode(MatNodeType::Output);
 		g.findNode(out)->p[1] = 1.0f;
 		const int a = g.addNode(MatNodeType::ConstFloat);
 		g.connect(a, 0, out, HE::kMatOutputOpacityPin);
-		const std::string cut = MSL::maskedDepthFragment(HE::generateFragment(g).glslGBuffer);
+		const std::string cut = MSL::maskedDepthFragment(HE::generateFragment(g).glslGBuffer, mp.pass);
 		const auto& df = lib.fragment(std::hash<std::string>{}(cut), cut, B::HLSL);
 		REQUIRE_MESSAGE(df.ok, df.log);
 		ComPtr<ID3DBlob> ps = fxcBlob(df.source, "ps_5_0", err);
@@ -6970,6 +7051,12 @@ TEST_CASE("D3D12: the deferred resolve and G-buffer PSOs build against their sig
 		pd.PS                    = { ps->GetBufferPointer(), ps->GetBufferSize() };
 		pd.InputLayout           = { layout, 7 };
 		pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+		pd.NumRenderTargets      = static_cast<UINT>(mp.targets.size());
+		for (size_t i = 0; i < mp.targets.size(); ++i)
+		{
+			pd.RTVFormats[i] = mp.targets[i];
+			pd.BlendState.RenderTarget[i].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+		}
 		pd.DSVFormat             = DXGI_FORMAT_D32_FLOAT;
 		pd.SampleDesc.Count      = 1;
 		pd.SampleMask            = UINT_MAX;
@@ -6982,7 +7069,7 @@ TEST_CASE("D3D12: the deferred resolve and G-buffer PSOs build against their sig
 		ComPtr<ID3D12PipelineState> pso;
 		const HRESULT hr = w.device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso));
 		const std::string why = drainInfoQueue(w);
-		CHECK_MESSAGE(SUCCEEDED(hr), "masked shadow PSO failed, hr=", hr, ": ", why);
+		CHECK_MESSAGE(SUCCEEDED(hr), "masked PSO failed, hr=", hr, ": ", why);
 	}
 }
 
