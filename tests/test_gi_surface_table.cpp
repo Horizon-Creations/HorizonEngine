@@ -12,6 +12,8 @@
 #include <MaterialGraph/MaterialGraph.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -497,4 +499,58 @@ TEST_CASE("GI reflection kernels: every copy reads a hit's material the same way
 	REQUIRE(hw != std::string::npos);
 	REQUIRE(metal.find(row, hw + 1) != std::string::npos);                    // its software kernel's own copy
 	CHECK(block(metal, "staticfloat4giTile(", "staticboolgiHole(") .substr(0, 400) == block(metal, "staticfloat4giTile(", "staticboolgiHole(", hw + 5000).substr(0, 400));
+}
+
+TEST_CASE("addNewMeshGiBvhs: many meshes at once make the store that one after the other makes")
+{
+	ContentManager cm;
+	std::vector<HE::UUID> ids;
+	for (int m = 0; m < 20; ++m)
+	{
+		StaticMeshAsset mesh;
+		mesh.type = HE::AssetType::StaticMesh;
+		mesh.name = "strip" + std::to_string(m);
+		mesh.path = "mem://" + mesh.name;
+		for (uint32_t q = 0; q < 3u + static_cast<uint32_t>(m); ++q)
+		{
+			const float x = static_cast<float>(q), y = static_cast<float>(m) + std::sin(x);
+			mesh.vertices.insert(mesh.vertices.end(), { x, y, 0, x + 1, y, 0, x, y, 1 });
+			mesh.indices.insert(mesh.indices.end(), { q * 3, q * 3 + 1, q * 3 + 2 });
+		}
+		ids.push_back(cm.registerStaticMesh(mesh));
+	}
+	std::vector<HE::UUID> asked = ids;
+	asked.push_back(ids[4]);                 // named twice, as every second house does
+	asked.push_back(HE::UUID{ 9, 9 });       // not loaded: left for later, not remembered as empty
+
+	HE::GiBvhRefitCache cacheA, cacheB;
+	HE::GiBlasStore one, many;
+	one.add(ids[2], HE::buildMeshGiBvh(&cm, ids[2], cacheA));
+	many.add(ids[2], HE::buildMeshGiBvh(&cm, ids[2], cacheB));   // was there before
+	for (const HE::UUID& id : ids) if (!one.find(id)) one.add(id, HE::buildMeshGiBvh(&cm, id, cacheA));
+	HE::addNewMeshGiBvhs(&cm, asked, cacheB, many);
+
+	CHECK(many.entries() == ids.size());
+	CHECK(many.find(HE::UUID{ 9, 9 }) == nullptr);
+	REQUIRE(one.nodes().size() == many.nodes().size());
+	REQUIRE(one.tris().size() == many.tris().size());
+	CHECK(std::memcmp(one.nodes().data(), many.nodes().data(), one.nodes().size() * sizeof(HE::GiBvhNode)) == 0);
+	CHECK(std::memcmp(one.tris().data(), many.tris().data(), one.tris().size() * sizeof(HE::GiBvhTriangle)) == 0);
+	for (const HE::UUID& id : ids)
+	{
+		REQUIRE(many.find(id));
+		CHECK(many.find(id)->nodeOffset == one.find(id)->nodeOffset);
+		CHECK(many.find(id)->triOffset == one.find(id)->triOffset);
+	}
+
+	// A mesh that is built again (a sculpted one) is not new: it stays with the cache that can refit it.
+	for (HE::GiBvhRefitCache* cache : { &cacheA, &cacheB })
+	{
+		HE::buildMeshGiBvh(&cm, ids[7], *cache);
+		HE::buildMeshGiBvh(&cm, ids[7], *cache);
+	}
+	CHECK(cacheA.refits() == cacheB.refits());
+	many.erase(ids[7]);
+	HE::addNewMeshGiBvhs(&cm, ids, cacheB, many);
+	CHECK(many.find(ids[7]) == nullptr);
 }

@@ -1044,6 +1044,39 @@ TEST_CASE("PhysicsWorld: a Mesh collider is built at the entity's composed world
     CHECK(beyond.hit);
 }
 
+TEST_CASE("PhysicsWorld: a level's many mesh colliders are each their own mesh at their own scale")
+{
+    // initialize() cuts them on several threads: every body has to end up with the shape of
+    // ITS entity, a hull among them that needs a second try, and a mesh nobody can load too.
+    HorizonWorld   world;
+    ContentManager cm;
+    const HE::UUID house  = cm.registerStaticMesh(wedgeHouseMesh());
+    const HE::UUID sphere = cm.registerStaticMesh(denseSphereMesh());
+    struct Placed { Entity e; float x, scale; bool hull; };
+    std::vector<Placed> placed;
+    for (int i = 0; i < 40; ++i)
+    {
+        const float x = 30.0f * static_cast<float>(i), scale = 1.0f + 0.1f * static_cast<float>(i);
+        const bool  hull = i % 5 == 4;
+        placed.push_back({ makeMeshCollider(world, "Piece", hull ? sphere : house, hull ? ColliderShape::ConvexHull : ColliderShape::Mesh,
+                                            RigidBodyType::Static, { x, 0.0f, 0.0f }, glm::vec3(scale)), x, scale, hull });
+    }
+    const Entity lost = makeMeshCollider(world, "Lost", HE::UUID{ 5, 5 }, ColliderShape::Mesh, RigidBodyType::Static, { -30.0f, 0.0f, 0.0f });
+
+    PhysicsWorld phys;
+    phys.setContentManager(&cm);
+    phys.initialize(world);
+    for (const Placed& p : placed)
+    {
+        REQUIRE(phys.hasPhysics(static_cast<uint32_t>(p.e)));
+        const auto hit = phys.raycast({ p.x + 0.001f, 100.0f, 0.001f }, { 0.0f, -1.0f, 0.0f }, 200.0f);
+        REQUIRE(hit.hit);
+        CHECK(hit.entityId == static_cast<uint32_t>(p.e));
+        CHECK(hit.point.y == doctest::Approx((p.hull ? 1.0f : wedgeRoofY(0.0f)) * p.scale).epsilon(0.03));
+    }
+    CHECK(phys.hasPhysics(static_cast<uint32_t>(lost)));   // the box, as ever
+}
+
 // Red under MUT-BOX.
 TEST_CASE("PhysicsWorld: a Convex Hull is the mesh's hull, and unlike Mesh it can move")
 {

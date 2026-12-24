@@ -48,6 +48,7 @@ JPH_SUPPRESS_WARNINGS
 
 #include <Diagnostics/Log.h>
 #include <ContentManager/ContentManager.h>
+#include <JobSystem/JobSystem.h>
 #include <Physics/CollisionLayers.h>
 
 #include "HorizonScene/PhysicsWorld.h"
@@ -497,6 +498,19 @@ private:
     std::vector<PhysicsWorld::CollisionEvent> m_exitedOverlap;
 };
 
+namespace {
+// A built collider plus the one thing the caller cannot see from the shape: a
+// triangle mesh is a surface, not a solid, and Jolt cannot simulate it as
+// anything but static (MeshShape::MustBeStatic returns true). Jolt does not
+// ENFORCE that — it simply integrates a body with meaningless inertia — so the
+// engine has to.
+struct ColliderBuild
+{
+    JPH::ShapeSettings::ShapeResult result;
+    bool                            mustBeStatic = false;
+};
+} // namespace
+
 // ─── Impl ─────────────────────────────────────────────────────────────────────
 struct PhysicsWorld::Impl
 {
@@ -527,6 +541,8 @@ struct PhysicsWorld::Impl
 
     // Entity id (cast to uint32_t) → Jolt body id
     std::unordered_map<uint32_t, JPH::BodyID> entityToBody;
+    // Shapes initialize() built ahead on several threads; buildBodyFor takes them out.
+    std::unordered_map<uint32_t, ColliderBuild> shapesAhead;
     // Ground that belongs to no entity (addGroundField), by the caller's key.
     std::unordered_map<uint64_t, JPH::BodyID> groundFields;
 
@@ -1074,17 +1090,6 @@ void writeBackWorldPose(HorizonWorld& world, Entity entity, TransformComponent& 
 
 // ─── Collision shapes ─────────────────────────────────────────────────────────
 namespace {
-
-// A built collider plus the one thing the caller cannot see from the shape: a
-// triangle mesh is a surface, not a solid, and Jolt cannot simulate it as
-// anything but static (MeshShape::MustBeStatic returns true). Jolt does not
-// ENFORCE that — it simply integrates a body with meaningless inertia — so the
-// engine has to.
-struct ColliderBuild
-{
-    JPH::ShapeSettings::ShapeResult result;
-    bool                            mustBeStatic = false;
-};
 
 // The mesh a collider is built from: LOD0 when the entity has LODs, otherwise
 // MeshComponent's own id.
@@ -1749,7 +1754,8 @@ bool PhysicsWorld::buildBodyFor(HorizonWorld& world, uint32_t entityId, BodyBatc
     const WorldPose pose = worldPoseOf(world, entity);
 
     const auto* col   = reg.try_get<ColliderComponent>(entity);
-    ColliderBuild build = buildColliderShape(reg, entity, pose.scale, m_impl->content);
+    auto          ahead = m_impl->shapesAhead.extract(entityId);
+    ColliderBuild build = ahead ? std::move(ahead.mapped()) : buildColliderShape(reg, entity, pose.scale, m_impl->content);
     if (build.result.HasError())
     {
         HE_LOG_ERROR(Physics, "Entity %u: rigid-body collider shape could not be built (%s) "
@@ -2420,8 +2426,29 @@ void PhysicsWorld::initialize(HorizonWorld& world)
         collect(reg.view<TransformComponent, CharacterControllerComponent>());
     const std::vector<uint32_t> jointed = collect(reg.view<JointComponent>());
 
+    // Cutting triangle meshes into Jolt's trees is nearly all of this function's time (0.7 s
+    // for 144 bodies), and no shape needs another: ahead, on several threads. The bodies are
+    // made below in the same order as ever. The loads stay here, a ContentManager takes them
+    // from one thread only; on the workers the meshes are only read.
+    struct Cut { uint32_t entityId; glm::vec3 scale; ColliderBuild build; };
+    std::vector<Cut> cuts;
+    for (uint32_t entityId : bodies)
+    {
+        const Entity entity = static_cast<Entity>(entityId);
+        const auto*  col    = reg.try_get<ColliderComponent>(entity);
+        if (col && (col->shape == ColliderShape::Mesh || col->shape == ColliderShape::ConvexHull) &&
+            colliderSourceMesh(reg, entity, m_impl->content))
+            cuts.push_back({ entityId, worldPoseOf(world, entity).scale, {} });
+    }
+    parallel_for(cuts.size(),[&](std::size_t i) {
+        cuts[i].build = buildColliderShape(reg, static_cast<Entity>(cuts[i].entityId), cuts[i].scale, m_impl->content);
+    }, "Collider shapes", 1);
+    for (Cut& c : cuts)
+        m_impl->shapesAhead.emplace(c.entityId, std::move(c.build));
+
     for (uint32_t entityId : bodies)
         buildBodyFor(world, entityId);
+    m_impl->shapesAhead.clear();
     for (uint32_t entityId : characters)
         buildCharacterFor(world, entityId);
 

@@ -8,6 +8,7 @@
 #include <Diagnostics/EngineProfiler.h>
 #include <Diagnostics/Logger.h>
 #include <Diagnostics/Profiler.h>
+#include <JobSystem/JobSystem.h>
 
 #include <algorithm>
 #include <chrono>
@@ -42,6 +43,21 @@ GiBvh buildMeshGiBvh(const ContentManager* cm, const UUID& meshId, GiBvhRefitCac
 	packGiTriangleAttributes(bvh, source, asset->uvs.size() >= verts * 2 ? asset->uvs.data() : nullptr, verts, 2,
 	                         idx, nIdx, sectionEnds);
 	return bvh;
+}
+
+void addNewMeshGiBvhs(const ContentManager* cm, const std::vector<UUID>& meshIds, GiBvhRefitCache& cache, GiBlasStore& store)
+{
+	if (!cm) return;
+	std::vector<UUID> fresh;
+	for (const UUID& id : meshIds)
+		if (!store.find(id) && cm->getStaticMesh(id) && cache.firstBuild(id)) fresh.push_back(id);
+	std::vector<GiBvh> built(fresh.size());
+	parallel_for(fresh.size(), [&](size_t i)
+	{
+		GiBvhRefitCache none;   // the caller's belongs to its thread, and has nothing on a first build
+		built[i] = buildMeshGiBvh(cm, fresh[i], none);
+	}, "GI triangle trees", 1);
+	for (size_t i = 0; i < fresh.size(); ++i) store.add(fresh[i], built[i]);
 }
 
 void GiSurfaceTable::clear()

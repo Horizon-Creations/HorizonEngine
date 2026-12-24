@@ -16058,6 +16058,7 @@ void VulkanRenderer::SetSSRSettings(const SSRSettings& s)
 HE::GiBvh VulkanRenderer::BuildGIBvh(const HE::UUID& meshId)
 {
     HE_PROFILE_SCOPE_N("Vulkan::GiBuildBlas");
+    const HE::StartupPart part("ray tracing: the meshes' triangle trees");
     return HE::buildMeshGiBvh(m_contentManager, meshId, m_giBvhCache);
 }
 
@@ -16387,6 +16388,18 @@ void VulkanRenderer::updateGiAccel()
             }
         }
     };
+    // New meshes since the last frame (their buffers are made before this): their trees ahead, on several threads.
+    // Whatever is left out here is built by resolveRange as it comes.
+    if (m_meshCache.size() != m_giMeshesAhead)
+    {
+        m_giMeshesAhead = m_meshCache.size();
+        const HE::StartupPart part("ray tracing: the meshes' triangle trees");
+        std::vector<HE::UUID> ids;
+        for (const RenderObject& obj : m_renderWorld.objects)
+            if (obj.castsShadow && !obj.isCluster() && (casterFilter.keeps(obj) || shadowFilter.keeps(obj))) ids.push_back(obj.meshAssetId);
+        if (m_giReflEnabled) for (const RenderObject& obj : m_giMirror.objects()) ids.push_back(obj.meshAssetId);
+        HE::addNewMeshGiBvhs(m_contentManager, ids, m_giBvhCache, m_giBlas);
+    }
     for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, false);
     if (m_giReflEnabled) for (const RenderObject& obj : m_giMirror.objects()) addInstance(obj, true);
     m_giReflInstanceCount = static_cast<int>(reflInstances.size());

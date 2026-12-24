@@ -93,6 +93,9 @@ public:
 	GiBvh build(const UUID& meshId, const float* positions, size_t vertexCount, size_t strideFloats,
 	            const uint32_t* indices, size_t indexCount, int leafSize = 4,
 	            std::vector<uint32_t>* sourceTriangles = nullptr);
+	// Notes that `meshId` is built now, by somebody else. True when it never was before; a mesh that was
+	// may be a refit and has to go through build().
+	bool   firstBuild(const UUID& meshId) { return !m_entries.count(meshId) && m_seen.insert(meshId).second; }
 	void   clear() { m_entries.clear(); m_seen.clear(); }
 	size_t refits()   const { return m_refits; }     // builds answered by a refit (tests, counters)
 	size_t rebuilds() const { return m_rebuilds; }   // builds answered by a full build

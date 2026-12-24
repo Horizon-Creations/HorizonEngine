@@ -52,6 +52,11 @@ static_assert(sizeof(GiMaterialGpu) == 144, "GiMat is 9 vec4 in the kernels");
 // A static mesh's BVH with its UVs and slots packed into it (both vertex layouts the backends upload). Invalid
 // when the mesh is not loaded or has no triangles.
 HE_RENDERING_API GiBvh buildMeshGiBvh(const ContentManager* cm, const UUID& meshId, GiBvhRefitCache& cache);
+// The same for many meshes met for the first time (a level's first frame has hundreds, 2 ms each): built on several
+// threads and added to `store` in the order of `meshIds`, so the store is what one after the other would have made it.
+// Leaves out what is in the store, not loaded, or was built before (GiBvhRefitCache::firstBuild).
+HE_RENDERING_API void addNewMeshGiBvhs(const ContentManager* cm, const std::vector<UUID>& meshIds, GiBvhRefitCache& cache,
+                                       GiBlasStore& store);
 
 class HE_RENDERING_API GiSurfaceTable
 {

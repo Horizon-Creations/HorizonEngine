@@ -1997,6 +1997,7 @@ private:
 	};
 	HE::GiBvh    BuildGIBvh(const HE::UUID& meshId);
 	HE::GiBvhRefitCache m_giBvhCache;   // a re-stitched / sculpted mesh refits its tree instead of rebuilding it
+	size_t              m_giMeshesAhead = 0;   // m_meshCache's size when updateGiAccel last looked for new meshes
 	void         updateGiAccel();  // lazy BLAS append + per-frame instance upload
 	void         destroyGiAccel();
 
