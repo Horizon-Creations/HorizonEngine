@@ -21,7 +21,7 @@ namespace fs = std::filesystem;
 namespace
 {
 	struct Size { int w, h; };
-	constexpr Size kScreens[] = { { 1920, 1080 }, { 3440, 1440 }, { 1024, 768 } };   // 16:9, 21:9, 4:3
+	constexpr Size kScreens[] = { { 1920, 1080 }, { 3440, 1440 }, { 1024, 768 }, { 3840, 2160 } };   // 16:9, 21:9, 4:3, 4K
 
 	// A picture with something to see in it: a dark sky, a circle in the middle that
 	// must stay a circle, and a red frame that a cover crop cuts on two sides.
@@ -261,6 +261,34 @@ TEST_CASE("Splash picture: painted over the whole surface, in proportion, with b
 				CHECK(withText.saveImage((fs::path(dump) / ("loading_" + std::to_string(s.w) + "x" + std::to_string(s.h)
 				                          + (density > 1.0f ? "_150" : "_100") + ".bmp")).string()));
 		}
+	he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("Splash picture: a long line is written smaller in a narrow window, not cut off")
+{
+	const fs::path dir = scratch();
+	const std::string line = "A studio with a rather long name presents its first game, version 1.12.3";
+	for (const Size s : { Size{ 1024, 768 }, Size{ 720, 1280 }, Size{ 3840, 2160 } })
+	{
+		INFO("window " << s.w << "x" << s.h);
+		HE::SplashConfig cfg = pictureConfig("no such file.png");   // black: every lit pixel is text or bar
+		cfg.subtitle = line + ".";
+		HE::SplashScreen dot, wide;
+		REQUIRE(dot.openOffscreen(cfg, s.w, s.h, 1.0f));
+		cfg.subtitle = line + "M";
+		REQUIRE(wide.openOffscreen(cfg, s.w, s.h, 1.0f));
+		const Shot a(dot, dir / "dot.bmp"), b(wide, dir / "wide.bmp");
+		const HE::SplashLayout l = HE::splashLayout(s.w, s.h, 1.0f, 0, 0);
+		size_t last = 0, beyond = 0;
+		for (int y = 0; y < static_cast<int>(l.bar.y); ++y)
+			for (int x = 0; x < s.w; ++x)
+			{
+				last   += std::abs(a.at(x, y)[1] - b.at(x, y)[1]) > 40;
+				beyond += b.at(x, y)[1] > 40 && x > l.bar.x + l.bar.w + 1.0f;
+			}
+		CHECK(last > 10);      // its last letter is there to see
+		CHECK(beyond == 0);    // and it ends where the bar does
+	}
 	he_test::removeAllQuiet(dir);
 }
 

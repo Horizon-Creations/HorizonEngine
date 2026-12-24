@@ -1691,7 +1691,10 @@ void GameApplication::awaitStreaming(double patience)
 		const size_t left = contentManager().asyncInFlightCount();
 		if (left == 0) break;
 		most = std::max(most, left);
-		HE::startupPulse(1.0f - static_cast<float>(left) / static_cast<float>(most));
+		// Never 0: that is "one more piece done", and the bar would run to the end of the step
+		// while a slow disk has not delivered anything.
+		HE::startupPulse(std::max(1e-6f, 1.0f - static_cast<float>(left) / static_cast<float>(most)));
+		SDL_PumpEvents();   // a bar that stands still does not do it, and Windows calls a silent window hung after 5 s
 		if (arrived.empty()) SDL_Delay(1);
 	}
 }
@@ -3332,9 +3335,9 @@ bool GameApplication::StillComing()
 {
 	// DLSS that starts beside the first frames comes in with a swapchain made again (up to
 	// 0.2 s) and another look: that belongs behind the loading picture, not into the player's
-	// first second. A game that draws without it has nothing to wait for.
+	// first second. A game that draws without it has nothing to wait for, nor has any app.
 	const IRenderer* const r = renderer();
-	return r && HE::impl::settings::aaMethodFor(m_projectSettings.graphics.antiAliasing) == static_cast<int>(HE::AAMethod::DLSS)
+	return r && !m_appMode && HE::impl::settings::aaMethodFor(m_projectSettings.graphics.antiAliasing) == static_cast<int>(HE::AAMethod::DLSS)
 	    && r->GetCapabilities().dlssStarting;
 }
 

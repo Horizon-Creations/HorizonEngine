@@ -493,7 +493,13 @@ void SplashScreen::buildBackground()
 	m_builtW = w;
 	m_builtH = h;
 	m_layout = splashLayout(w, h, m_scale, m_picture ? m_picture->w : 0, m_picture ? m_picture->h : 0);
-	if (!m_cfg.subtitle.empty()) makeFace(m_faceSmall, m_layout.textPx);
+	if (!m_cfg.subtitle.empty())
+	{
+		makeFace(m_faceSmall, m_layout.textPx);
+		// A line too long for a narrow window gets smaller letters instead of losing its end.
+		if (const float wide = textWidth(m_faceSmall, m_cfg.subtitle); wide > m_layout.bar.w)
+			makeFace(m_faceSmall, std::floor(m_layout.textPx * m_layout.bar.w / wide));
+	}
 
 	SDL_Surface* bg = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_XRGB8888);   // black
 	if (!bg) return;
