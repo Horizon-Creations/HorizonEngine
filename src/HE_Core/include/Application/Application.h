@@ -111,11 +111,9 @@ namespace HE
 		// The steps Run() owns — window, renderer, "starting" — are reported
 		// here; a subclass only has to describe its own OnInit. Keep the text
 		// short and in the present participle ("Loading project"): it is a
-		// caption, not a log line.
-		void splashStatus(const std::string& text, float progress = -1.0f)
-		{
-			m_splash.setStatus(text, progress);
-		}
+		// caption, not a log line. It also names the step in the table of start times.
+		// `until`: where the bar stands when the step is over; startupPulse() moves it there.
+		void splashStatus(const std::string& text, float progress = -1.0f, float until = -1.0f);
 
 		// The splash is still up: it stays until the first frames are on screen, or
 		// longer when the game holds it. What the player presses meanwhile is meant
@@ -260,6 +258,8 @@ namespace HE
 		// End of a frame: counts it, and closes the splash once the application is
 		// really on screen.
 		void stepSplash(bool presented, double frameSeconds);
+		// StartupTimes' rows into the log.
+		void logStartupTimes(const char* until);
 		// An event that belongs to the splash (its own window's, or input).
 		bool splashTakesEvent(const SDL_Event& e);
 

@@ -401,7 +401,8 @@ void SplashScreen::follow()
 	m_scale = SDL_GetWindowDisplayScale(m_window);
 	if (m_scale < 0.25f || m_scale > 8.0f) m_scale = 1.0f;
 	buildBackground();
-	m_drawnAt = -1.0f;   // the new size is not painted yet
+	m_drawnAt    = -1.0f;   // the new size is not painted yet
+	m_lastDrawNs = 0;       // ... and that does not wait for the next repaint that is due
 	HE_LOG_INFO(Core, "Splash: took the window's new size, %dx%d", w, h);
 }
 
@@ -417,6 +418,7 @@ bool SplashScreen::createWindow(int width, int height, uint64_t extraFlags)
 		            SDL_GetError());
 		return false;
 	}
+	blackUntilDrawn(m_window, true);   // for as long as it lives: it follows the window it covers
 
 	// Renderer choice is about staying out of the engine's way. On Windows and
 	// X11 the software renderer draws straight into a native framebuffer (GDI /

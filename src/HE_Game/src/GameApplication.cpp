@@ -25,6 +25,7 @@
 #endif
 #include <Diagnostics/Logger.h>
 #include <Diagnostics/Profiler.h>
+#include <Diagnostics/StartupTimes.h>
 #include <Diagnostics/GlobalState.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/CellPhysics.h>
@@ -2358,7 +2359,10 @@ void GameApplication::startPhysics()
 	{
 		return m_cellRuntime.active();
 	});
-	m_physicsWorld->initialize(*m_world);
+	{
+		const HE::StartupPart part("physics world");
+		m_physicsWorld->initialize(*m_world);
+	}
 	// Every runtime spawn goes through the entity host, so it is the host that
 	// has to know where bodies are built. Set HERE rather than at the two call
 	// sites because this function is the only place the physics world is
@@ -2408,6 +2412,7 @@ void GameApplication::updateScripts(float dt)
 {
 	if (!m_scriptContext || dt <= 0.0f) return;
 	HE_PROFILE_SCOPE_N("ScriptUpdate");
+	const HE::StartupPart part("the scripts' update");
 	for (auto& [entityId, instId] : m_scriptInstances)
 		m_scriptContext->callOnUpdate(instId, dt);
 }

@@ -11,6 +11,10 @@
 #include "Platform/BuildProfile.h"   // HE_FEATURE_TEST_HOOKS: the HE_HIDDEN_WINDOW family
 #include <stdexcept>
 
+#ifdef _WIN32
+#  include <windows.h>   // blackUntilDrawn
+#endif
+
 namespace HE
 {
 namespace
@@ -48,7 +52,69 @@ namespace
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     }
+
+#ifdef _WIN32
+    // The window's own procedure while blackProc sits in front of it, and whether it is on.
+    constexpr const wchar_t* kNextProc = L"HorizonEngine.BlackUntilDrawn.Next";
+    constexpr const wchar_t* kBlackOn  = L"HorizonEngine.BlackUntilDrawn.On";
+
+    LRESULT CALLBACK blackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+    {
+        const auto next = reinterpret_cast<WNDPROC>(GetPropW(hwnd, kNextProc));
+        if (msg == WM_ERASEBKGND && GetPropW(hwnd, kBlackOn))
+        {
+            // Into the device context of the message: it covers what came up and nothing else.
+            RECT r{};
+            GetClientRect(hwnd, &r);
+            FillRect(reinterpret_cast<HDC>(wp), &r, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            return 1;
+        }
+        if (msg == WM_NCDESTROY) { RemovePropW(hwnd, kBlackOn); RemovePropW(hwnd, kNextProc); }
+        return next ? CallWindowProcW(next, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
+    }
+#endif
 } // namespace
+
+    void blackUntilDrawnHwnd(void* handle, bool on)
+    {
+#ifdef _WIN32
+        const HWND hwnd = static_cast<HWND>(handle);
+        if (!hwnd) return;
+        const auto next = GetPropW(hwnd, kNextProc);
+        if (on)
+        {
+            if (!next)
+            {
+                SetPropW(hwnd, kNextProc, reinterpret_cast<HANDLE>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC)));
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&blackProc));
+            }
+            SetPropW(hwnd, kBlackOn, reinterpret_cast<HANDLE>(1));
+        }
+        else if (next)
+        {
+            RemovePropW(hwnd, kBlackOn);
+            // Out of the chain, unless somebody has put a procedure of his own in front of this
+            // one since: he calls it, so it stays and hands everything on.
+            if (GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(&blackProc))
+            {
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(next));
+                RemovePropW(hwnd, kNextProc);
+            }
+        }
+#else
+        (void)handle; (void)on;
+#endif
+    }
+
+    void blackUntilDrawn(SDL_Window* window, bool on)
+    {
+        // Null for a window that has none: another system, SDL's dummy driver.
+        if (window)
+            blackUntilDrawnHwnd(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                                       SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr), on);
+    }
+
+    void Window::SetBlackUntilDrawn(bool on) { blackUntilDrawn(m_window, on); }
 
     bool hiddenWindowFromEnv(const char* hiddenWindow, const char* exitAfterFrames,
                              const char* dumpPath)
@@ -292,6 +358,8 @@ namespace
                         static_cast<unsigned long long>(flags), SDL_GetError());
             throw std::runtime_error("SDL_CreateWindow failed: " + std::string(SDL_GetError()));
         }
+        // Before anything can change its size. Off again in Application::Run.
+        if (m_isPrimary) SetBlackUntilDrawn(true);
 
         if (props.restoreRect)
         {

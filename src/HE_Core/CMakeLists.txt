@@ -12,6 +12,7 @@ add_library(HorizonCore ${HE_ENGINE_LIB_TYPE}
 	src/Diagnostics/GlobalState.cpp
 	src/Diagnostics/Log.cpp
 	src/Diagnostics/HardwareInfo.cpp
+	src/Diagnostics/StartupTimes.cpp
 	src/Diagnostics/Logger.cpp
 	src/Diagnostics/EngineProfiler.cpp
 	src/Diagnostics/DevStatsTile.cpp

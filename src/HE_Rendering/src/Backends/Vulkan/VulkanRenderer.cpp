@@ -33,6 +33,7 @@
 #include <memory>
 #include <functional>
 #include <Diagnostics/Logger.h>
+#include <Diagnostics/StartupTimes.h>
 #include <Backends/Vulkan/VulkanLandscape.h> // the world-scale landscape (Thema 326)
 #include <Diagnostics/Profiler.h>   // HE_PROFILE_SCOPE_N — GI accel split of Render()
 #include <HorizonRendering/ClipSpace.h>
@@ -783,6 +784,7 @@ void VulkanRenderer::Render()
 
     {
         HE_PROFILE_SCOPE_N("WaitFrame");   // the CPU idles here when the GPU is the slower side
+        const HE::StartupPart part("waiting for the card");
         vkWaitForFences(m_device, 1, &m_frameFence[fi], VK_TRUE, UINT64_MAX);
     }
     sl.marker(HE::StreamlineDlss::Marker::RenderSubmitStart);   // the frame's command buffer is recorded from here
@@ -1055,6 +1057,7 @@ void VulkanRenderer::Render()
     m_frameSerial[fi] = ++m_submitSerial;
     {
         HE_PROFILE_SCOPE_N("Submit");
+        const HE::StartupPart part("handed to the card");
         submitGraphics(si, m_frameFence[fi]);
     }
     sl.marker(HE::StreamlineDlss::Marker::RenderSubmitEnd);
@@ -1069,6 +1072,7 @@ void VulkanRenderer::Render()
     VkResult pres;
     {
         HE_PROFILE_SCOPE_N("Present");
+        const HE::StartupPart part("presented");
         sl.marker(HE::StreamlineDlss::Marker::PresentStart);
         m_antiLag.presentPoint();   // VK_AMD_anti_lag's present stage, the same frame as the input stage
         pres = m_fsr.queuePresent(m_graphicsQueue, &pi);   // FSR's proxy / Streamline's DLSS-G generate inside this
@@ -1996,6 +2000,7 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL vkDebugCallback(
 
 void VulkanRenderer::createInstance()
 {
+    const HE::StartupPart part("Vulkan's instance");
     uint32_t extCount = 0;
     const char* const* sdlExts = SDL_Vulkan_GetInstanceExtensions(&extCount);
 
@@ -2342,6 +2347,7 @@ void VulkanRenderer::pickPhysicalDevice()
 
 void VulkanRenderer::createDevice()
 {
+    const HE::StartupPart part("Vulkan's device");
     uint32_t qCount = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(m_physDevice, &qCount, nullptr);
     std::vector<VkQueueFamilyProperties> qProps(qCount);
@@ -4621,6 +4627,7 @@ void VulkanRenderer::destroySkyEnvCube()
 // dead-band that is invisible; a static sun is exact from the second frame.
 void VulkanRenderer::updateSkyEnvCube(VkCommandBuffer cmd)
 {
+    const HE::StartupPart part("the sky's reflection");
     if (!m_skyEnvView || !m_skyEnvStaging[m_currentFrame].mapped) return;
     const glm::vec3 sunDir = m_renderWorld.sunDirection;
     if (m_skyEnvValid && glm::distance(sunDir, m_skyEnvSunDir) < 2.0e-3f) return;
@@ -8449,6 +8456,7 @@ void VulkanRenderer::pointSceneAoAtWhite()
 
 void VulkanRenderer::createViewportResources(uint32_t w, uint32_t h)
 {
+    const HE::StartupPart part("render targets");
     // Retire the OLD color image/view/memory: ImGui's viewport descriptor still points at
     // them for the CURRENT frame (the editor only updates it next frame on
     // HasViewportResourceChanged). Destroying them now → ImGui samples a dead image → null
@@ -10952,6 +10960,7 @@ bool VulkanRenderer::drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, co
 
 void VulkanRenderer::extractFrame(float aspect)
 {
+    const HE::StartupPart part("the world walked for drawing");
     if (!m_world) return;
     // The cascades are fit against the camera frustum, so this extract needs
     // the real aspect (the old whole-scene single map never cared) and the
@@ -10965,6 +10974,7 @@ void VulkanRenderer::extractFrame(float aspect)
 
 void VulkanRenderer::refineObjectBounds()
 {
+    const HE::StartupPart part("the objects' bounds");
     // What the loop writes depends only on an object's transform and its mesh's bound, and the
     // walk stays in m_renderWorld for the whole frame (RenderExtractor::beginFrame): a second loop
     // over the same walk writes the same values again, and a Vulkan frame ran it up to five times
@@ -10989,6 +10999,7 @@ void VulkanRenderer::cullCameraObjects()
 
 void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
 {
+    const HE::StartupPart part("shadows recorded");
     GpuPassScope _passTimer(this, "Shadow");
     m_shadowRenderedThisFrame = false;
     m_localShadowLayerCount   = 0;
@@ -11556,7 +11567,10 @@ void VulkanRenderer::noteUpload(bool mesh, VkDeviceSize bytes, uint64_t startNs)
         m_upStats.syncWaits += 1;
         m_upStats.waitMs += double(uploadClockNs() - w0) * 1e-6;
     }
-    m_upStats.cpuMs += double(uploadClockNs() - startNs) * 1e-6;
+    const double ms = double(uploadClockNs() - startNs) * 1e-6;
+    m_upStats.cpuMs += ms;
+    HE::StartupPart::took(mesh ? "meshes to the card" : "textures to the card", ms);
+    HE::startupPulse();
 }
 
 VkResult VulkanRenderer::submitGraphics(const VkSubmitInfo& si, VkFence fence)
@@ -11592,6 +11606,7 @@ void VulkanRenderer::attachStreamline()
 
 void VulkanRenderer::joinStreamline()
 {
+    const HE::StartupPart part("DLSS taken over");
     HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
     if (!sl.starting()) return;
     int w = 0, h = 0;
@@ -11689,7 +11704,9 @@ VkResult VulkanRenderer::createGraphicsPipelines(uint32_t n, const VkGraphicsPip
 {
     const uint64_t t0 = uploadClockNs();
     const VkResult r = vkCreateGraphicsPipelines(m_device, m_pipelineCache, n, ci, alloc, out);
-    m_pipelineMs += double(uploadClockNs() - t0) * 1e-6;
+    const double ms = double(uploadClockNs() - t0) * 1e-6;
+    m_pipelineMs += ms;
+    HE::StartupPart::took("pipelines", ms);
     m_pipelinesCreated += n;
     HE::startupPulse();
     return r;
@@ -11700,7 +11717,9 @@ VkResult VulkanRenderer::createComputePipelines(uint32_t n, const VkComputePipel
 {
     const uint64_t t0 = uploadClockNs();
     const VkResult r = vkCreateComputePipelines(m_device, m_pipelineCache, n, ci, alloc, out);
-    m_pipelineMs += double(uploadClockNs() - t0) * 1e-6;
+    const double ms = double(uploadClockNs() - t0) * 1e-6;
+    m_pipelineMs += ms;
+    HE::StartupPart::took("pipelines", ms);
     m_pipelinesCreated += n;
     HE::startupPulse();
     return r;
@@ -11716,6 +11735,7 @@ uint64_t VulkanRenderer::GetPipelineCache() const
 
 void VulkanRenderer::createPipelineCache()
 {
+    const HE::StartupPart part("the pipeline cache's file");
     if (const char* v = std::getenv("HE_VK_PIPELINE_CACHE"); v && v[0] == '0')
     {
         m_pipelineCacheState = "off (HE_VK_PIPELINE_CACHE=0)";
@@ -12744,6 +12764,7 @@ void VulkanRenderer::landscapeDraw(VkCommandBuffer cmd, uint32_t width, uint32_t
 
 void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr)
 {
+    const HE::StartupPart part("the scene recorded");
     if (!m_world || m_scenePipeline == VK_NULL_HANDLE || width == 0 || height == 0) return;
 
     // A frame that goes straight to the swapchain has no HDR target to run the clouds-over-geometry pass in,
@@ -16572,6 +16593,7 @@ void VulkanRenderer::destroyGiHwBlas(GiHwBlas& b)
 VulkanRenderer::GiHwBlas VulkanRenderer::buildGiHwBlas(const HE::UUID& /*meshId*/, const GIBlasRange& range)
 {
     HE_PROFILE_SCOPE_N("Vulkan::GiBuildHwBlas");
+    const HE::StartupPart part("ray tracing: the card's structures");
     GiHwBlas out;
     if (!m_giHwRt || !range.valid || range.triCount <= 0) return out;
     if (static_cast<size_t>(range.triOffset) + static_cast<size_t>(range.triCount) > m_giBlas.tris().size()) return out;
@@ -17644,6 +17666,7 @@ void VulkanRenderer::destroyGiProbeAtlas()
 // camera as the scene pass, dominant light, tight temporal tolerance) baked in.
 void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
 {
+    const HE::StartupPart part("ray tracing: the rest");
     GpuPassScope _passTimer(this, "GI");
     // Reflections trace the same BVH and read the G-buffer prepass this
     // function also builds, so a reflections-only session (diffuse GI off)

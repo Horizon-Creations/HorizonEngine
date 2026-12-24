@@ -39,6 +39,7 @@ void bindRuntimeTextureIds(ContentManager& cm, MaterialAsset& m)
 #include "JobSystem/JobSystem.h"
 #include "Diagnostics/Logger.h"
 #include "Diagnostics/Profiler.h"
+#include "Diagnostics/StartupTimes.h"
 #include "Diagnostics/GlobalState.h" // engineContentCacheDir() — the third "Engine/" resolution tier
 #include <nlohmann/json.hpp>             // parse the pak's __asset_index__ / __asset_types__
 #include <Types/TypeRegistry.h>          // struct/enum defs mirror into the registry on load
@@ -1624,6 +1625,7 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 	// nothing and do not count against the budget.
 	using Clock = std::chrono::steady_clock;
 	const Clock::time_point start = Clock::now();
+	const HE::StartupPart part("streamed assets taken over");
 	size_t toRegister = 0;
 	size_t handled    = 0;
 
@@ -2264,6 +2266,7 @@ std::vector<uint8_t> ContentManager::readMountedEntry(HE::UUID id)
 	if (it == m_pakResidency.end()) return {};
 	MountedPak& mount = m_mounts[it->second];
 	if (!mount.reader) return {};
+	const HE::StartupPart part("read from the package while waiting");
 	return mount.reader->readEntry(id, mount.encrypted ? mount.key.data() : nullptr);
 }
 
@@ -4174,6 +4177,7 @@ const TextureAsset* ContentManager::restoreCpuPixels(HE::UUID id)
 	if (it == m_pakResidency.end()) return t;
 	MountedPak& mount = m_mounts[it->second];
 	if (!mount.reader) return t;
+	const HE::StartupPart part("textures read from the package a second time");
 	const std::vector<uint8_t> bytes = mount.reader->readEntry(id, mount.encrypted ? mount.key.data() : nullptr);
 	HAsset::Reader reader;
 	if (bytes.empty() || !reader.openData(bytes)) return t;
@@ -4209,6 +4213,7 @@ bool ContentManager::ensureResident(HE::UUID id)
 
 	MountedPak& mount = m_mounts[it->second];
 	if (!mount.reader) return false;
+	const HE::StartupPart part("read from the package while waiting");
 	auto data = mount.reader->readEntry(id, mount.encrypted ? mount.key.data() : nullptr);
 	if (data.empty()) return false;
 

@@ -4,6 +4,7 @@
 #include "Diagnostics/Logger.h"
 #include "Diagnostics/Profiler.h"
 #include "Diagnostics/EngineProfiler.h"
+#include "Diagnostics/StartupTimes.h"
 #include "Diagnostics/HardwareInfo.h"    // the GPU and the display go to HE::setGpuInfo / setDisplayInfo (Thema 337)
 #include "Platform/BuildProfile.h"   // HE_FEATURE_PROFILER_CAPTURE / _TEST_HOOKS
 #include <SDL3/SDL.h>
@@ -16,31 +17,7 @@
 #include <thread>
 #include <vector>
 
-#ifdef _WIN32
-#  include <windows.h>   // GetProcessTimes
-#endif
-
 namespace {
-// Milliseconds since the operating system started this process. That is the wait
-// the player has: loading the engine's libraries comes before main().
-// shortcut: other systems count from this library's load, a few ms late; read the
-// process's own start time there once somebody measures on one.
-const std::chrono::steady_clock::time_point g_libraryLoaded = std::chrono::steady_clock::now();
-double msSinceProcessStart()
-{
-#ifdef _WIN32
-	FILETIME created{}, exited{}, kernel{}, user{}, now{};
-	if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
-	{
-		GetSystemTimePreciseAsFileTime(&now);
-		const auto ticks = [](const FILETIME& f) {
-			return (static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
-		return static_cast<double>(ticks(now) - ticks(created)) * 1e-4;
-	}
-#endif
-	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_libraryLoaded).count();
-}
-
 const char* rhiName(HE::RendererBackend api)
 {
 	switch (api)
@@ -273,6 +250,19 @@ namespace HE
 		}
 	}
 
+	void Application::splashStatus(const std::string& text, float progress, float until)
+	{
+		StartupTimes::instance().step(text, msSinceProcessStart());
+		m_splash.setStatus(text, progress, until);
+	}
+
+	void Application::logStartupTimes(const char* until)
+	{
+		const std::vector<std::string> rows = StartupTimes::instance().rows(msSinceProcessStart());
+		HE_LOG_INFO(Core, "[startup] times until %s: ms since the process started, ms taken", until);
+		for (const std::string& row : rows) HE_LOG_INFO(Core, "[startup] %s", row.c_str());
+	}
+
 	void Application::holdLoadingScreen(bool hold)
 	{
 		if (!m_splash.isOpen() || hold == m_splashLife.held()) return;   // a script may say it every frame
@@ -446,6 +436,9 @@ namespace HE
 		constexpr uint64_t kStartupFrameWatch  = 300;   // early frames that are watched
 		constexpr double   kStartupSlowFrameMs = 250.0; // and logged when this slow
 		bool firstPresentLogged = false;
+		StartupTimes& startupTimes = StartupTimes::instance();
+		startupTimes.start("Libraries, settings");
+		startupTimes.step("Window system and window", msSinceProcessStart());
 
 		// ── Hidden mode (see hiddenWindowRequested) ─────────────────────────
 		// Before ANY SDL_Init(VIDEO), which the splash below may already do: on
@@ -557,6 +550,7 @@ namespace HE
 		// Up before anything else can take a second: a renderer alone needs one to
 		// four, and until now that time was spent staring at an empty window.
 		const StartupClock::time_point splashT0 = StartupClock::now();
+		startupTimes.step("Loading picture", msSinceProcessStart());
 		m_splashLife = SplashLife(/*untilCalm=*/cfg.splash.style == SplashStyle::Fullscreen);
 		if (m_splash.open(cfg.splash, m_window->GetNativeWindow()))
 		{
@@ -582,9 +576,13 @@ namespace HE
 			m_window->Show();
 			wp.startHidden = false;
 		}
+		startupTimes.step("Controllers", msSinceProcessStart());
 		m_window->InitGamepads();
 
-		m_splash.setStatus("Initialising renderer", 0.04f, 0.38f);
+		startupTimes.step("Initialising renderer", msSinceProcessStart());
+		// The bar's shares are the measured times of a start with DLSS (the table in
+		// docs/game-loading-screen-2026-12-24.md): renderer, OnInit, first frame, the rest.
+		m_splash.setStatus("Initialising renderer", 0.04f, 0.28f);
 		HE_LOG_INFO(Core, "[startup] app phase=window+splash ms=%.1f", startupMs(startupT0));
 		const StartupClock::time_point rendererT0 = StartupClock::now();
 		// The GPU choice (Thema 337), read before the renderer exists: the backends that can pick an adapter
@@ -640,7 +638,8 @@ namespace HE
 			return 1;
 		}
 
-		m_splash.setStatus("Starting up", 0.38f, 0.46f);
+		startupTimes.step("Starting up", msSinceProcessStart());
+		m_splash.setStatus("Starting up", 0.28f, 0.55f);
 		const StartupClock::time_point onInitT0 = StartupClock::now();
 		m_running = true;   // before OnInit: a script may quit in its onBeginPlay
 		OnInit();
@@ -649,7 +648,8 @@ namespace HE
 
 		// The splash STAYS: the first frames build the pipelines and take as long
 		// again as everything before them. stepSplash() takes it down.
-		m_splash.setStatus("Drawing the first frame", 0.46f, 0.72f);
+		startupTimes.step("Frame 1", msSinceProcessStart());
+		m_splash.setStatus("Drawing the first frame", 0.55f, 0.80f);
 		// In hidden mode the window was created hidden regardless of startHidden
 		// and Show() declines, so a hidden run stays hidden past this line.
 		if (wp.startHidden) m_window->Show();
@@ -1207,12 +1207,30 @@ namespace HE
 					HE_LOG_INFO(Core, "[startup] app first frame presented: frame=%llu ms=%.1f since Run, "
 					                  "frameBusyMs=%.1f",
 					            static_cast<unsigned long long>(m_frameIndex), startupMs(startupT0), busyMs);
+					logStartupTimes("the first frame was presented");
 				}
 				else if (busyMs >= kStartupSlowFrameMs)
 					HE_LOG_INFO(Core, "[startup] app slow frame=%llu busyMs=%.1f (%.1f since Run)",
 					            static_cast<unsigned long long>(m_frameIndex), busyMs, startupMs(startupT0));
 			}
-			stepSplash(present, static_cast<double>(SDL_GetTicksNS() - nowTick) * 1e-9);
+			const double frameSeconds = static_cast<double>(SDL_GetTicksNS() - nowTick) * 1e-9;
+			stepSplash(present, frameSeconds);
+
+			// The start is over with the loading picture; without one, with the first quick frame.
+			if (startupTimes.running() && firstPresentLogged)
+			{
+				constexpr uint64_t kOwnRows = 10;   // a picture that is held stands for thousands of frames
+				const bool slow = frameSeconds * 1e3 >= kStartupSlowFrameMs && m_frameIndex < kStartupFrameWatch;
+				if (!m_splash.isOpen() && !slow)
+				{
+					logStartupTimes("the start was over");
+					startupTimes.stop();
+					m_window->SetBlackUntilDrawn(false);
+				}
+				else if (m_frameIndex <= kOwnRows)
+					startupTimes.step(m_frameIndex < kOwnRows ? "Frame " + std::to_string(m_frameIndex + 1)
+					                                          : "Frames after that", msSinceProcessStart());
+			}
 
 			// Pull per-frame GPU timing + render counters from the backend while a
 			// capture records (full per-pass) OR the editor's live HUD is open (cheap

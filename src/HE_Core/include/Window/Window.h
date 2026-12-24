@@ -113,6 +113,17 @@ namespace HE
     HE_API uint64_t backgroundThrottleDelayNs(uint64_t intervalNs, bool inBackground,
                                               bool profilerRecording, uint64_t elapsedNs);
 
+    // Windows shows white in every part of a window that nothing has been drawn into: when it
+    // appears, and in each strip a change of size uncovers (going fullscreen, all of it).
+    // With `on` those parts are filled black the moment they come up. SDL does that for the
+    // first one of the whole process only, and its hint for "always" cannot be taken back
+    // for a window that exists, where a border dragged later would flash. Nothing to do on
+    // the other systems: SDL's view on macOS is black by itself, X11 paints no background at
+    // all, and Wayland shows no window before its first picture.
+    HE_API void blackUntilDrawn(SDL_Window* window, bool on);
+    // The same for a bare HWND, for a test with a window that can never be on a screen.
+    HE_API void blackUntilDrawnHwnd(void* hwnd, bool on);
+
     class HE_API Window
     {
     public:
@@ -193,6 +204,10 @@ namespace HE
         // focus from it. `front` becomes a window of this one's: it stays above it,
         // and closes before it.
         void        ShowBehind(SDL_Window* front);
+
+        // Nothing has been drawn into this window yet: keep it black (see
+        // blackUntilDrawn). On from its creation, off once the start is over.
+        void        SetBlackUntilDrawn(bool on);
 
         // Look for controllers. Its own call because it takes 0.2 s on Windows, which
         // the primary window's owner spends behind the splash and not before it. SDL
