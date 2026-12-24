@@ -34,11 +34,15 @@ function M.onBeginPlay(self) Engine.Platform.App.holdLoadingScreen(true) end
 
 | Measured on the exported test game, Vulkan, hidden, 2560x1440 | before | now |
 |---|---|---|
-| picture presented, from process start | none | 184 to 213 ms (first start after copying the files: 0.4 to 1.0 s) |
-| first frame presented, from `Run` | 5.6 to 6.0 s | 4.9 to 5.5 s (same work, noise of a busy PC) |
-| picture closed, from process start | before the first frame | 5.0 to 5.8 s, 30 to 130 ms after the first frame |
+| picture presented, from process start | none | 184 to 236 ms (first start after copying the files: 0.4 to 1.0 s) |
+| first frame presented, from `Run` | 5.6 to 6.0 s | 4.9 to 5.7 s (same work, noise of a busy PC) |
+| picture closed, from process start | before the first frame | 5.0 to 5.9 s, 30 to 130 ms after the first frame |
 | same with an empty pipeline cache | | first frame 10.3 s after `Run`, second +0.4 s, closed right after |
 | D3D11 | | second frame alone 5.9 s; closed after it (15.8 s) |
+
+**These times are of a splash painted into memory** (`HE_SPLASH_LOG_ONLY`), because no window may open on the PC they
+were measured on. Creating and showing its window comes on top. The same log lines appear in every visible start of a
+development export: `[startup] splash presented`, `app first frame presented`, `splash closed`.
 
 ## Decisions
 
@@ -68,9 +72,11 @@ function M.onBeginPlay(self) Engine.Platform.App.holdLoadingScreen(true) end
   `test_loading_screen_run.cpp` (a real `Application::Run` on SDL's dummy driver: up in frame 1 and 2, held, closed,
   follows the window, swallows keys). Exported game, hidden with `HE_SPLASH_LOG_ONLY=1`: Vulkan, OpenGL, D3D11, D3D12;
   held 2 s, held and forgotten (closed after 60 s), quit while held, saved mode "Windowed" over a fullscreen config.
+  The four touched files compile with the release profile and carry no test-hook names.
   Pictures: `HE_UI_DUMP_DIR=<dir>` on the first test, `HE_SPLASH_DUMP=<file.bmp>` on a game. Whole `he_tests` (Windows
-  Release): 7037 cases, 0 failed. `editor_help_audit.py --check`: clean.
-- **Not verified, needs a person at the screen (Windows):** that no black shows when the picture opens and when it
+  Release): 7038 cases, 0 failed. `editor_help_audit.py --check`: clean.
+- **Not verified: the splash's window on SDL's Windows driver has never run,** only on the dummy driver (`createWindow`,
+  `ShowBehind`, the focus handover in `closeSplash`). It needs a person at the screen: that no black shows when the picture opens and when it
   goes; focus and captured mouse afterwards; Alt+Tab away and back; that the taskbar stays away; exclusive
   resolution; a window dragged while loading; whether the taskbar shows two buttons for that moment. The code for
   it follows SDL 3.2.14's Windows sources. macOS and Linux: not built. On a Mac a fullscreen window lives in its own
