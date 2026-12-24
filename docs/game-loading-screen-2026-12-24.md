@@ -83,6 +83,8 @@ the PC they were measured on. Creating and showing its window comes on top.
 
 The review measured five more pairs, with its fixes in: picture gone after 6517 ms (6155 to 8394) before and 3970 ms (3936 to
 4426) now, frame 1 2865 and 640, frame 2 1710 and 36, OnInit 732 and 882, renderer 601 and 507, picture there 179 and 179.
+Others were at work: a build beside one start of each engine, the card about 65 % busy before three of the ten starts. The
+slowest new start is still 1.7 s faster than the fastest old one.
 
 | Picture gone, from process start (s, two pairs each) | before | now |
 |---|---|---|
@@ -90,8 +92,9 @@ The review measured five more pairs, with its fixes in: picture gone after 6517 
 | D3D12, shader cache warm | 7.1, 7.8 | 4.2, 4.4 |
 | D3D11, shader cache warm | 10.5, 10.2 | 7.4, 6.9 (4.4 of it the renderer: DLSS does not start beside the frames there) |
 
-The review's pairs, on a PC that others were using as well: D3D12 7.0 and 4.1, 12.2 and 5.9, 12.1 and 6.1; D3D11 30.0 and
-9.5, 13.2 and 7.5. The first start of a new build in a new folder is slower once (D3D12: 8.5), the driver has its own cache.
+The review's pairs, on a PC that others were using as well: D3D12 10.2 and 8.5, 7.0 and 4.1, 12.2 and 5.9, 12.1 and 6.1;
+D3D11 30.0 and 9.5, 13.2 and 7.5. In the first D3D12 pair it was the new build's first start in a new folder, so the driver's
+own cache was probably empty (assumed, not looked into); the old engine was slow in it too.
 
 OpenGL ran as well (picture gone at about 7 s, once, before the changes that are left for it below).
 
@@ -175,9 +178,10 @@ What is left, with what it would save:
 - **Verified by the review:** whole `he_tests` with its fixes in: 7085 cases, 0 failed. The game dropped every mesh, material and texture while it ran and drew on (Vulkan with
   validation, D3D12 and D3D11 with their debug layers): no new message, all materials there again, everything released at
   the end. The black procedure of a hidden game's window, asked from outside: on from its creation, gone with the picture.
-  Quitting after one, two and three frames ends the process. Linux: engine, all its renderers and the game compile and
-  link (GCC, WSL; the packaging step after it needs a checkout with LF scripts), and the splash, loading and start-time
-  tests pass there.
+  Quitting after one, two and three frames (2.4 s in, not earlier) ends the process. Linux: engine, all its renderers and
+  the game compile and link (GCC, WSL; the packaging step after it needs a checkout with LF scripts), and the splash,
+  loading and start-time tests pass there, the one with a GL context on SDL's off-screen driver. On this Windows PC that
+  one skips itself (no EGL).
 - **Not verified: nobody has looked at the window.** That it is black and never white, the picture's own window, focus and
   mouse afterwards, Alt+Tab, taskbar, exclusive resolution, dragging while loading: all on SDL's dummy driver or read in
   its sources. One visible start of an exported game settles it. macOS: not built in this step; only one line was added
@@ -191,11 +195,12 @@ What is left, with what it would save:
   `HE_VK_PIPELINE_CACHE_DIR`, `HE_DLSS_START_DIR`, `HE_SPIRV_CACHE_DIR` and `HE_D3D_SHADER_CACHE_DIR` keep a measurement out
   of the user's folder; `HE_SPIRV_CACHE=0` turns that cache off. When `runGlslang`'s options change, raise
   `spirvcache::kMagic`. Export into a fresh folder if a game from the old one is still listed: a Vulkan game that quits
-  within seconds of its start sometimes stays as a dead process that locks its exe. Run he_tests with TMP and APPDATA on
+  within seconds of its start sometimes stays as a dead process that locks its exe (mended on claude/dlss-start by b108bce61
+  and 6d6b67912, not merged here yet). Run he_tests with TMP and APPDATA on
   F:. `SDL_Quit` forgets the hints: a second `Run` in one test without setting the video driver again opens real windows.
   The engine DLLs beside `he_tests.exe` are only refreshed when the exe links: after a change inside a DLL copy them there.
 - **Pending:** the website's API page (`gen_reference.py` needs the website checkout; the bundled `he-docs.json` has
   the two functions by hand).
-- **Next steps:** 1. Merge the later commits of claude/dlss-start (up to b108bce61: no conflict, tried in memory only).
+- **Next steps:** 1. Merge the later commits of claude/dlss-start (up to 19256409d: no conflict, tried in memory only).
   2. Start an exported game visibly once. 3. Export Sturmwerft with this branch's editor. 4. CI for macOS and Linux.
   5. From the list of what is left: share the textures on OpenGL and Metal, reflection tiles at the upload.
