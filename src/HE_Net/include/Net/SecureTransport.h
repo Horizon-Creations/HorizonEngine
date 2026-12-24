@@ -108,8 +108,10 @@ public:
     static std::string generateJoinSecret();
     // May `secret` stand in for a generated one? Only the generator's alphabet
     // (0-9, A-Z without I, L, O, U) and at least kMinJoinSecret characters,
-    // 100 bits: whoever recorded a handshake can try codes offline, so a
-    // shorter one or a word would be found.
+    // 100 bits when they are random: whoever recorded a handshake can try codes
+    // offline, so a shorter one would be found. "000…" and "ABAB…" are refused
+    // too, but no check can tell a made-up code from a random one: keep one that
+    // generateJoinSecret made.
     static constexpr std::size_t kMinJoinSecret = 20;
     static bool isUsableJoinSecret(const std::string& secret);
 

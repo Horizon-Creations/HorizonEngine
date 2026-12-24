@@ -910,6 +910,39 @@ TEST_CASE("Relay: a kept join code still taken there is reported, retried, and t
     CHECK(host.roster().size() == 2u);
 }
 
+TEST_CASE("Relay: a game join the relay never answers fails in the end, and stays failed")
+{
+    FakeRelay relay;
+    NetGameSession::HostOptions opts;
+    opts.announceLan  = false;
+    opts.relayAddress = addressText(relay);
+    HorizonWorld   hostWorld, clientWorld;
+    NetGameSession host, client;
+    host.setWorld(&hostWorld);
+    client.setWorld(&clientWorld);
+    REQUIRE(host.host(opts));
+    REQUIRE(pumpGames(&relay, { &host }, [&] { return host.lastError().empty(); }));
+
+    // The port is open and the connection stands, but nobody speaks (a relay that
+    // hangs): no close and no refusal, so only the clock can end this.
+    NetGameSession::JoinOptions join;
+    join.joinCode     = host.joinCode();
+    join.relayAddress = addressText(relay);
+    REQUIRE(client.joinDirect("127.0.0.1", 1, join));
+    for (int i = 0; i < 60 && client.status() == NetGameSession::Status::Connecting; ++i) {
+        client.update(1.0f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(client.status() == NetGameSession::Status::Failed);
+    CHECK(client.lastError().find("Could not join the session") != std::string::npos);
+
+    // It wakes up. The script was told "failed" and may be doing something else by
+    // now, so neither side gets a player out of it.
+    pumpGames(&relay, { &host, &client }, [] { return false; }, std::chrono::milliseconds(600));
+    CHECK(client.status() == NetGameSession::Status::Failed);
+    CHECK(host.roster().size() == 1u);
+}
+
 TEST_CASE("Relay: setUseRelay(false) hosts and joins directly although a relay is set")
 {
     FakeRelay relay;

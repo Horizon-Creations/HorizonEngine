@@ -16,21 +16,29 @@ S.lastError()                           -- "" once people can join
 | Case | Before | Now |
 |---|---|---|
 | Hosting after any earlier session in the same process | nothing replicated, every call lost | works, also after having been a guest |
-| Join code | always generated | optional third argument of `host`: at least 20 characters, digits and capital letters without I, L, O, U (100 bits); anything else is refused, `lastError` says why |
+| Join code | always generated | optional third argument of `host`: at least 20 characters, digits and capital letters without I, L, O, U, at least 8 different ones; anything else is refused, `lastError` says why. Keep one that `joinCode()` gave: a made-up one passes and can still be guessed |
 | Relay set, but playing at home | every session went to the relay, the LAN list stayed empty | `setUseRelay(false)` before `host` / `joinLan` / `joinDirect`; stronger than `HE_NET_RELAY` |
 | The host's relay does not answer | `host` true, no error, a code nobody can use | `lastError`: "Nobody can join yet: ... (reason)", empty once the relay has the session, back when it is lost. Status stays Hosting, the link keeps trying (1 s doubling to 30 s) |
 | The relay still holds a session with the kept code (a crashed host) | could not happen | the same text with `id-taken`, tried again until it is free |
 | Direct join, nobody there | Connecting for good | Failed after the project's Timeout, "the host could not be reached" |
 | Direct join, wrong code | Connecting for good | Failed at once, "the host did not accept the join code" |
+| Join over a relay that takes the connection and then hangs | Connecting for good | Failed after 20 s, "no answer through the relay server"; if it wakes up later nobody gets seated |
+| Hosting in `onBeginPlay` (GameInstance OnInit, On Level Loaded) | without the project's settings (no relay), 0 entities replicated; in a level that was just loaded a crash | works; the editor's Play too |
+| Loading a level after a join failed or the host was lost, without `leave()` | the session kept following pointers into the destroyed level | it is left: `status()` is Idle in the new level, `lastError()` stays readable |
+| Joining after an earlier session in the same process | an entity the new host does not share kept its old number and stood for another one | all numbers and owners start fresh |
 | Pause or slow motion on one machine | its snapshots stopped, a paused host refused calls after two seconds' worth | the session runs on real time |
-| Window loses focus during a session | the game paused, for a host the whole session | no pause while a session is active |
+| Window loses focus during a session | the game paused, for a host the whole session | no pause while a session is active; it comes when the session ends with the window still in the background |
 | `leave()` inside a function called over the net or an `onRep_` | the drain went on with freed memory | allowed |
 | Lua string with zero bytes | cut at the first one | whole, up to 65535 bytes, in remote calls and in replicated variables (typed functions too) |
 | Lua string `"1337"` | arrived as a number | stays a string |
 | Lua list `{ 1.5, 2 }` | arrived as 1.5, 0 | 1.5, 2.0 (all floats; whole numbers above 2^24 lose their last digits) |
 
 A string of digits passed to an Int or Float parameter of a **HorizonCode** function is refused now; it used
-to arrive as a number. Pass a number.
+to arrive as a number. Pass a number: with the anti-cheat on, a call that does not fit the function counts as
+one no honest client makes, and the caller can be kicked for it.
+
+A path with a zero byte in it is refused by every file function (`fs::resolved`). Whole strings reach them from
+Lua now, and the system stops reading at the zero byte: `"..\0"` would have been the folder above the sandbox.
 
 ## Saved graphs
 
@@ -56,9 +64,10 @@ way and can still be old after a change inside a DLL. Compare md5 before believi
 - **Branch / commit:** claude/game-net, from 932d2dbd1 (pushed: no)
 - **Done:** the table above; the flaky `Platform.Hardware.ramFreeMB` comparison is out of the direct API pass; the build trap
 - **Files touched:** `src/HE_Scene/src/Net/NetGameSession.cpp` (`host`, `joinDirect`, `noteRelayState`, the failed-join block in
-  `update`), `src/HE_Net/src/SecureTransport.cpp` (`isUsableJoinSecret`, `failure`), `src/HE_Scene/src/Net/SpawnReplicator.cpp`
-  (`bindSceneEntities`), `src/HE_Scene/include/HorizonScene/Net/NetEvents.h` (`drain`, used by game and editor),
-  `src/HE_Game/src/GameApplication.cpp` (session update, focus), `src/HE_Scene/src/ScriptContext.cpp` (`luaGuessValue`),
+  `update`, the reset of ids and owners in `startCommon`), `src/HE_Net/src/SecureTransport.cpp` (`isUsableJoinSecret`, `failure`),
+  `src/HE_Scene/include/HorizonScene/Net/NetEvents.h` (`drain`, used by game and editor),
+  `src/HE_Game/src/GameApplication.cpp` (session update; world and settings before the first script; `swapToWorld`; the focus pause
+  in `OnRender`), `src/HE_Editor/EditorApplication.cpp` (`setPlayMode`), `src/HE_Scene/src/ScriptContext.cpp` (`luaGuessValue`),
   `src/HE_Scene/src/HcCodegen.cpp`, `src/HE_Game/CMakeLists.txt`, root `CMakeLists.txt`
 - **Verified:** Windows Release. New tests in `test_net_rpc.cpp` (Lua to Lua both ways with every byte, host again, leave inside a
   call), `test_net_relay.cpp` (relay silent / lost, code taken and freed, relay off, host and three clients with one broadcast),
@@ -68,7 +77,11 @@ way and can still be old after a change inside a DLL. Compare md5 before believi
   while the host's game was paused. md5 of all four `HorizonEngine.dll` after touching one engine file: equal.
   The whole suite through ctest, one process per test file: 423 of 423 (the gamepad file with SDL's physical pad drivers off,
   `sdk_example_project` in a shell with vcvars). `python scripts/editor_help_audit.py --check`: clean.
-- **Not verified:** a real relay server and two PCs. The LAN list between two processes: in loopback-only mode no announcement
+  Review of the branch (2026-12-24): four more cases seen failing first (codes like `000…`, a relay that hangs, a zero byte in a
+  path, an old id in the next session), and an exported game that crashed (0xC0000005) when a level script hosted in `onBeginPlay`
+  after `Level.load`, replicated nothing when the first level did, and does both right now.
+- **Not verified:** a real relay server and two PCs. In the editor's Play the same order (world, settings and `setUseRelay(true)`
+  before the scripts) was only read, not run. The LAN list between two processes: in loopback-only mode no announcement
   arrives, and without it Windows asks the person at the PC; the log shows the announcement with a relay address set. The focus rule
   in a running game (a hidden window has no focus to lose). The freed memory after `leave()` inside a call does not show without a
   sanitizer, so that test passes on the old code too. macOS and Linux builds.

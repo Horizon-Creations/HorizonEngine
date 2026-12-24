@@ -80,10 +80,7 @@ int SpawnReplicator::bindSceneEntities()
 	std::vector<Entity> candidates;
 	for (const Entity e : reg.view<NetworkComponent>())
 	{
-		auto& nc = reg.get<NetworkComponent>(e);
-		// An id this session does not know is left over from an earlier one in the
-		// same process (hosted or joined). Kept, the walk would skip the entity.
-		if (nc.netId != 0 && m_rep->entityOf(nc.netId) != e) nc.netId = 0;
+		const auto& nc = reg.get<NetworkComponent>(e);
 		if (!nc.replicates) continue;
 		if (nc.netId != 0) continue;   // already in this session
 		candidates.push_back(e);

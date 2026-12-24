@@ -201,13 +201,16 @@ void startHost(Rig& rig, NetGameSession::HostOptions options = defaultHost()) {
     REQUIRE(rig.host.session->hostOn(std::move(lossy), options));
 }
 
-Peer& addClient(Rig& rig, std::uint32_t seed, NetGameSession::JoinOptions options = defaultJoin()) {
+// `world`: one that was in a session before; null = a new one.
+Peer& addClient(Rig& rig, std::uint32_t seed, NetGameSession::JoinOptions options = defaultJoin(),
+                std::unique_ptr<HorizonWorld> world = nullptr) {
     const ConnectionId id = rig.fabric->next++;
     rig.fabric->up[id] = true;
     rig.fabric->hostIn.push_back(NetEvent{ NetEventType::Connected, id, {} });
     rig.fabric->clientIn[id].push_back(NetEvent{ NetEventType::Connected, 1, {} });
 
     auto peer  = std::make_unique<Peer>();
+    if (world) peer->world = std::move(world);
     auto ep    = std::make_unique<HubEndpoint>(rig.fabric, /*host*/ false, id);
     auto lossy = LossyTransport::wrap(std::move(ep), hostileNet(seed));
     peer->lossy = lossy.get();
@@ -1378,4 +1381,30 @@ TEST_CASE("rpc: hosting after an earlier session in the same process replicates 
     pump(again);
     CHECK(again.host.runtime.getVariable(hostInst, "Opened").b == true);
     CHECK(client.runtime.getVariable(clientInst, "Opened").b == true);
+}
+
+TEST_CASE("rpc: an entity from an earlier session does not stand for another one in the next") {
+    Rig first;
+    const Entity lamp = authoredEntity(*first.host.world, "Lamp");
+    const Entity bell = authoredEntity(*first.host.world, "Bell");
+    startHost(first);
+    Peer& guest = addClient(first, 84);
+    const Entity guestLamp = mirrorOf(*first.host.world, lamp, *guest.world);
+    const Entity guestBell = mirrorOf(*first.host.world, bell, *guest.world);
+    pump(first);
+    REQUIRE(guest.session->status() == NetGameSession::Status::Joined);
+    guest.session->leave();
+
+    // Another host, with one entity of its own: it gets an id that lamp or bell had.
+    Rig second;
+    const Entity door = authoredEntity(*second.host.world, "Door");
+    startHost(second);
+    Peer& again = addClient(second, 85, defaultJoin(), std::move(guest.world));
+    const Entity guestDoor = mirrorOf(*second.host.world, door, *again.world);
+    pump(second);
+    REQUIRE(again.session->status() == NetGameSession::Status::Joined);
+
+    CHECK_FALSE(again.session->rpc()->callServer(guestLamp, "Open", {}));
+    CHECK_FALSE(again.session->rpc()->callServer(guestBell, "Open", {}));
+    CHECK(again.session->rpc()->callServer(guestDoor, "Open", {}));
 }

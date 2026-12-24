@@ -5703,23 +5703,9 @@ void EditorApplication::dispatchNetEvents()
 
 void EditorApplication::startPlayNetSession()
 {
-	// Read HERE and not once at project load: the Multiplayer and Anti-Cheat
-	// pages save the moment an edit ends, and the next session started is the
-	// one that should carry them. A session already running keeps what it began
-	// with. Before the plain-Play return: a script's Host Session in a plain
-	// Play hosts with the same numbers and the same anti-cheat as Play as Host.
-	if (!m_projectManager.currentProject().path.empty())
-	{
-		m_netSession.setProjectDefaults(m_projectManager.currentProject().settings.multiplayer);
-		m_netSession.setProjectAntiCheat(m_projectManager.currentProject().settings.antiCheat);
-	}
-	// The session outlives a Play run; a script's choice must not reach the next one.
-	m_netSession.setUseRelay(true);
 	if (m_playNetIntent == PlayNetIntent::None) return;
 	const PlayNetIntent intent = m_playNetIntent;
 	m_playNetIntent = PlayNetIntent::None;   // one click, one attempt
-
-	m_netSession.setWorld(m_editorWorld.get());
 
 	if (intent == PlayNetIntent::Host)
 	{
@@ -13220,6 +13206,20 @@ void EditorApplication::setPlayMode(bool play)
 		// GameInstance just below, the entity and player hosts and the level script
 		// look their class up once (the packaged game loads them first too).
 		startGameLogic();
+
+		// What a session needs, before the first script runs, as in the packaged
+		// game: one may host in its onBeginPlay. The settings are read HERE and not
+		// once at project load: the Multiplayer and Anti-Cheat pages save the moment
+		// an edit ends, and the next session started is the one that should carry
+		// them. A session already running keeps what it began with.
+		m_netSession.setWorld(m_editorWorld.get());
+		if (!m_projectManager.currentProject().path.empty())
+		{
+			m_netSession.setProjectDefaults(m_projectManager.currentProject().settings.multiplayer);
+			m_netSession.setProjectAntiCheat(m_projectManager.currentProject().settings.antiCheat);
+		}
+		// The session outlives a Play run; a script's choice must not reach the next one.
+		m_netSession.setUseRelay(true);
 
 		// GameInstance OnInit fires first — before scripts, the level and any
 		// widgets — mirroring the packaged game's "before anything loads".

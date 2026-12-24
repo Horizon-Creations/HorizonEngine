@@ -52,6 +52,10 @@ namespace
 		return cfg;
 	}
 
+	// How long a join through a relay may wait for its link to the host. Longer
+	// than the 15 s the relay gives the host to accept, whose refusal says more.
+	constexpr float kRelayJoinTimeoutSec = 20.0f;
+
 	const char* reasonName(NetGameSession::RejectReason r)
 	{
 		switch (r)
@@ -141,7 +145,8 @@ bool NetGameSession::host(const HostOptions& options)
 	{
 		m_error  = "The join code is too easy to guess: it needs at least " +
 		           std::to_string(SecureTransport::kMinJoinSecret) +
-		           " characters, only digits and capital letters, without I, L, O and U.";
+		           " characters, only digits and capital letters, without I, L, O and U, "
+		           "and not the same few again and again.";
 		m_status = Status::Failed;
 		HE_LOG_ERROR(Replication, "%s", m_error.c_str());
 		return false;
@@ -469,6 +474,16 @@ bool NetGameSession::startCommon(std::unique_ptr<ITransport> transport, NetRole 
 {
 	if (!transport) return false;
 
+	// Ids and owners are a session's own. What an earlier one in this process
+	// (hosted or joined) left on the components would hide an entity from the
+	// registry walk, or stand for another one in this session.
+	if (m_world)
+		for (auto [e, nc] : m_world->registry().view<NetworkComponent>().each())
+		{
+			nc.netId = 0;
+			nc.owner = 0;
+		}
+
 	m_transport = std::move(transport);
 	m_role      = role;
 	m_net       = std::make_unique<NetSession>(m_transport.get(), role);
@@ -606,6 +621,7 @@ bool NetGameSession::joinOn(std::unique_ptr<ITransport> transport, const JoinOpt
 	m_roster.clear();
 	m_localPlayer = kNoPlayer;   // the host assigns it in the Welcome
 	m_disconnectExplained = false;
+	m_joinWaitSec = 0.0f;
 
 	m_status = Status::Connecting;
 	m_error.clear();
@@ -705,7 +721,12 @@ void NetGameSession::installHandlers()
 	}
 	else
 	{
-		m_net->onConnect([this](ConnectionId) { sendHello(); });
+		m_net->onConnect([this](ConnectionId conn) {
+			// Too late: this join was given up (update()), and without a Hello the
+			// host seats nobody.
+			if (m_status != Status::Connecting) { m_net->disconnect(conn); return; }
+			sendHello();
+		});
 		m_net->onDisconnect([this](ConnectionId) {
 			if (m_disconnectExplained) return;
 			m_disconnectExplained = true;
@@ -1111,6 +1132,12 @@ void NetGameSession::update(float dt)
 		}
 		else if (m_secureLink && !m_secureLink->failure().empty())
 			joinFailed = "Could not join the session: " + m_secureLink->failure() + ".";
+		// TCP says nothing about a relay that took the connection and hangs, or a
+		// host that does after the pairing. Direct, the UDP timeout covers both.
+		// A frame counts as a second at most: a level load is not waiting.
+		else if (m_relayLink && m_net->connections().empty() &&
+		         (m_joinWaitSec += std::min(dt, 1.0f)) > kRelayJoinTimeoutSec)
+			joinFailed = "Could not join the session: no answer through the relay server.";
 	}
 	if (!joinFailed.empty())
 	{

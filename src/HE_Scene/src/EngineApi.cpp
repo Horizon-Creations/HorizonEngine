@@ -3159,6 +3159,9 @@ bool isGranted(const std::filesystem::path& p)
 // An empty return means "no", and every row already treats it that way.
 std::filesystem::path resolved(const std::string& rel)
 {
+    // The system stops reading at a zero byte and the checks below do not: to them
+    // "..\0" is a name like any other, to the disk it is the parent directory.
+    if (rel.find('\0') != std::string::npos) return {};
     const std::filesystem::path p(rel);
     if (!p.empty() && (p.is_absolute() || p.has_root_name() || p.has_root_directory()))
     {

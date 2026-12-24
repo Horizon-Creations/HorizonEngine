@@ -1102,7 +1102,9 @@ TEST_CASE("net session: a host may bring its join code, but not a guessable one"
     for (const char* weak : { "KEPTC0DE0123456789A",                 // 19 characters
                               "keptc0de0123456789ab",                // lower case is another code
                               "KEPTCODE0123456789AB",                // O is not in the alphabet
-                              "KEPTC0DE-0123456789-AB" }) {
+                              "KEPTC0DE-0123456789-AB",
+                              "00000000000000000000",                // long enough, and the first guess
+                              "ABABABABABABABABABABABABAB" }) {
         INFO(std::string(weak));
         opts.joinCode = weak;
         CHECK_FALSE(host.host(opts));

@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstring>
 #include <random>
+#include <set>
 #include <utility>
 
 namespace HE::Net {
@@ -99,8 +100,10 @@ void makeGcmNonce(std::uint8_t out[12], std::uint32_t direction, std::uint64_t c
 static constexpr char kAlphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 bool SecureTransport::isUsableJoinSecret(const std::string& secret) {
+    // Eight different characters: a generated code has fewer about once in 10^10.
     return secret.size() >= kMinJoinSecret &&
-           secret.find_first_not_of(kAlphabet) == std::string::npos;
+           secret.find_first_not_of(kAlphabet) == std::string::npos &&
+           std::set<char>(secret.begin(), secret.end()).size() >= 8;
 }
 
 std::string SecureTransport::generateJoinSecret() {

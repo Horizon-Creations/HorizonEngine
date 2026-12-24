@@ -2424,6 +2424,12 @@ TEST_CASE("fs: sandboxed I/O works inside the root and rejects escapes")
     CHECK(!HE::impl::fs::writeText("a/../../outside.txt", "nope"));
     CHECK(!HE::impl::fs::writeText("/tmp/abs.txt", "nope"));
     CHECK(HE::impl::fs::readText("../secret").empty());
+    // A zero byte (Lua strings carry them, another player's name too): the system
+    // stops reading there, so "..\0" is the parent and "x.bat\0.txt" is no text file.
+    CHECK_FALSE(HE::impl::fs::isDir(std::string("..\0", 3)));
+    CHECK(HE::impl::fs::list(std::string("..\0", 3)).empty());
+    CHECK_FALSE(HE::impl::fs::writeText(std::string("x.bat\0.txt", 10), "nope"));
+    CHECK_FALSE(HE::impl::fs::exists("x.bat"));
 
     std::filesystem::remove_all(root, ec);
 }

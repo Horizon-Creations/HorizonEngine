@@ -516,6 +516,8 @@ private:
 	// SecureTransport::failure(). Without it a join that gets no answer, or has
 	// the wrong code, would sit in Connecting for good.
 	HE::Net::SecureTransport*     m_secureLink = nullptr;
+	// Client over a relay: seconds without a link to the host so far (update()).
+	float                         m_joinWaitSec = 0.0f;
 
 	// The project's Multiplayer page, copied at the moment it was handed over.
 	// Default-constructed until somebody does, which is the behaviour every

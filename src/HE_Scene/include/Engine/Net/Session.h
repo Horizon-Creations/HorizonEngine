@@ -43,8 +43,9 @@ HE_ENGINE_ENUM(DisconnectReason, "Net.Session", Leave, Timeout, Kicked, Rejected
 // Open a session on `port` (0 = the project's default, which may let the OS
 // choose); `displayName` is what the others see. Hosting again ends the running one.
 // `joinCode` is a code the players keep, so that they enter it once: at least 20
-// of the characters 0-9 and A-Z without I, L, O, U, or it is refused (false,
-// lastError()). Empty: a new one each time.
+// of the characters 0-9 and A-Z without I, L, O, U, and not the same few again
+// and again, or it is refused (false, lastError()). Best one that joinCode() gave
+// once. Empty: a new one each time.
 bool host(int port, const std::string& displayName, const std::string& joinCode = {});
 // false: the next host() and join calls go direct although the project has a relay
 // server, so the session is announced on the local network and has an address.
