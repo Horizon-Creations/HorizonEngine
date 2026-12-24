@@ -1,9 +1,9 @@
-# Loading picture for games (2026-12-24)
+# Loading picture for games, and what a start spends its time on (2026-12-24)
 
-A started game showed a black window for 7 to 11 seconds (Vulkan, RTX 4070, warm pipeline cache): renderer 3.6 to
-4 s, OnInit 0.7 s, first frame 2.7 to 3.1 s, second frame 1.4 to 3.2 s. The splash that existed was a small panel,
-off by default, and it was closed *before* the first frame, the worst part of the wait. Now the project's picture
-fills the place of the game's window about 0.2 s after the process starts and stays until the game is really there.
+A started game showed a black window for 7 to 11 seconds (Vulkan, RTX 4070, warm pipeline cache). The splash that
+existed was a small panel, off by default, and it was closed *before* the first frame, the worst part of the wait. Now
+the project's picture fills the place of the game's window about 0.2 s after the process starts and stays until the game
+is really there, and most of the wait is gone.
 
 ## How a project turns it on
 
@@ -23,29 +23,100 @@ function M.onBeginPlay(self) Engine.Platform.App.holdLoadingScreen(true) end
 
 ## What happens at a start
 
-1. The primary window is created hidden; a worker decodes the PNG meanwhile (90 ms for 4K, file and decoder only).
+1. The primary window is created hidden, black wherever nothing has been drawn (Decisions); a worker decodes the PNG
+   meanwhile (90 ms for 4K, file and decoder only).
 2. The splash opens over that window's place: the whole display if it goes fullscreen, else its exact client area.
 3. The game's window is shown *behind* it without the focus, at its final size, owning it, so nothing appears or
-   changes size later. Then the controllers are looked for (0.2 s, used to come first) and the renderer starts.
-4. Steps, pipelines and shaders move the bar (`HE::startupPulse`; repaint at most every 40 ms, 1.3 ms at 4K).
-5. It goes after two frames in a row under 250 ms with no asset loading, or after ten seconds *and* ten frames.
-   A script's hold comes on top, at most 60 s from there. It goes at once on an error box, on quit, and when closed.
-6. The game's window takes the focus first, then the picture goes, then everything typed and clicked is thrown away.
+   changes size later. Then the controllers are looked for (0.2 s) and the renderer starts; DLSS starts beside it.
+4. The scene is read, then the workers read its assets while the physics world and the scripts come up. Behind a splash
+   OnInit waits for them ("Loading the level", 10 s at most), and the first frame once more, 0.25 s at most, for what the
+   scripts' first update put on.
+5. Steps, pipelines, shaders and uploads move the bar (`HE::startupPulse`; repaint at most every 40 ms, 1.3 ms at 4K).
+6. It goes after two frames in a row under 250 ms with no asset loading and no DLSS still starting (only if the game
+   draws with DLSS: `StillComing`), or after ten seconds *and* ten frames. A script's hold comes on top, at most 60 s
+   from there. The bar runs to its end first (0.15 s). It goes at once on an error box, on quit, and when closed.
+7. The game's window takes the focus first, then the picture goes, then everything typed and clicked is thrown away.
 
-| Measured on the exported test game, Vulkan, hidden, 2560x1440 | before | now |
+## The table of start times
+
+Every start logs one, game and editor, all backends: search the log for `[startup]`. Steps in order, ms since the process
+started and ms taken; under each step its parts (`HE::StartupPart`: own time only, and how often). At the first
+presented frame, and the rest when the start is over. Steps are named by `Application::Run` and `splashStatus()`; a new
+part is one line where the work is done.
+
+```
+[startup] times until the first frame was presented: ms since the process started, ms taken
+[startup]     442     509  Initialising renderer
+[startup]                       141 Vulkan's device (1)
+[startup]    1919     644  Frame 1
+[startup]                       183 textures to the card (132)
+```
+
+## What the time went into, and what was done
+
+Sturmwerft (exported, Vulkan, RTX 4070, window 2400x1350, hidden, warm caches). The guess was pipelines and shaders. It was
+neither: 126 pipelines take 12 ms from the cache. Of the 6.5 s that frames 1 and 2 took in the start this was read from,
+4.2 s went into **reading the package on the main thread**.
+
+| What | before | now | how |
+|---|---|---|---|
+| Textures read a second time (175) | 2.7 s | 0 | An exported game frees a texture's bytes after its upload, and every mesh, material and graph slot uploaded a copy of its own: each use after the first read, decompressed and uploaded it again. Vulkan, D3D11 and D3D12 share one now (`SharedTexture`, `D3DSharedTextures.h`) |
+| Assets read by the draw itself (195) | 1.5 s | 0 | The workers were reading the same ones. The start waits for them behind the picture (0.6 s for 400 to 650 assets, most of it beside the scripts and the physics). A material's graph textures, and the materials of a mesh that a script or the physics had loaded alone, were never requested at all; fixed in `ContentManager`, so later levels gain too |
+| Physics world, 144 bodies | 0.75 s | 0.1 s | the mesh colliders are cut on all threads |
+| Trees for ray tracing, 190 meshes | 0.39 s | 0.10 s | built on all threads (Vulkan) |
+| Shaders, GLSL to SPIR-V | 0.28 s | 0.01 s | remembered in the user's folder, all backends (`SpirvCache.h`); new ones on all threads (Vulkan's warm-up) |
+
+| Seven pairs, alternating (median, ms) | before | now |
 |---|---|---|
-| picture presented, from process start | none | 184 to 236 ms (first start after copying the files: 0.4 to 1.0 s) |
-| first frame presented, from `Run` | 5.6 to 6.0 s | 4.9 to 5.7 s (same work, noise of a busy PC) |
-| picture closed, from process start | before the first frame | 5.0 to 5.9 s, 30 to 130 ms after the first frame |
-| same with an empty pipeline cache | | first frame 10.3 s after `Run`, second +0.4 s, closed right after |
-| D3D11 | | second frame alone 5.9 s; closed after it (15.8 s) |
+| picture there, from process start | 165 | 186 |
+| renderer | 594 | 472 |
+| OnInit | 717 | 880 (with the level's assets) |
+| frame 1 | 3007 | 765 |
+| frame 2 | 1778 | about 40 |
+| first frame presented, from `Run` (before: six logs) | 4860 | 2398 |
+| **picture gone, from process start** | **6540** (6215 to 8743) | **3913** (3763 to 4728), 1.4 s of it only waiting for DLSS |
+| textures on the card | 4026 MB | 1474 MB |
 
-**These times are of a splash painted into memory** (`HE_SPLASH_LOG_ONLY`), because no window may open on the PC they
-were measured on. Creating and showing its window comes on top. The same log lines appear in every visible start of a
-development export: `[startup] splash presented`, `app first frame presented`, `splash closed`.
+"Before" is the merged branch, where DLSS starts on its own thread already; with DLSS in front of everything the picture
+went after 9.4 s. **These times are of a splash painted into memory** (`HE_SPLASH_LOG_ONLY`), because no window may open on
+the PC they were measured on. Creating and showing its window comes on top.
+
+| Picture gone, from process start (s, two pairs each) | before | now |
+|---|---|---|
+| Vulkan, first start ever: pipeline, shader and DLSS caches empty | 9.9, 10.0 | 6.0, 5.9 (3.7 of it the renderer, which asks NVIDIA first) |
+| D3D12, shader cache warm | 7.1, 7.8 | 4.2, 4.4 |
+| D3D11, shader cache warm | 10.5, 10.2 | 7.4, 6.9 (4.4 of it the renderer: DLSS does not start beside the frames there) |
+
+OpenGL ran as well (picture gone at about 7 s, once, before the changes that are left for it below).
+
+What is left, with what it would save:
+
+- **1.4 s: the picture waits for DLSS**, because the switch to it was asked for "still behind the loading picture".
+  NVIDIA's start takes 3.2 to 3.6 s on its thread. Without the wait (`GameApplication::StillComing`) the picture would go
+  at about 2.5 s, and a second into the menu the swapchain is made again (15 to 190 ms) and the look changes from TAA to
+  DLSS. Starting `slInit` in the first line of the start instead of with the device could save about 0.4 s of it.
+- 0.35 s: the first uploads in frame 1 (1.5 GB). A transfer queue on a thread of its own; not small.
+- 0.2 s: controllers. SDL wants them on the main thread; they could wait until the picture goes, but a script that asks
+  in `onBeginPlay` would hear "none".
+- 0.4 s: window system, window, Vulkan's instance and device: the system's and the driver's.
+- After the start: GI reflection tiles read their textures from the package again, one a frame for about 130 frames, 5 to
+  14 ms each (`GiSurfaceTable::loadTile`). Making the tile at the upload would end that.
+- First start ever (empty caches): NVIDIA is asked in its own order then, 3.4 s in the renderer. The G-buffer SPIR-V
+  could travel in the package (`MaterialShaderBake`): saves compiling about 40 shaders once, 0.3 s on one thread.
+- OpenGL and Metal still upload one texture per use (OpenGL: 1.75 s of frame 1 in this game).
 
 ## Decisions
 
+- **Black from the first moment** (`HE::blackUntilDrawn`, Windows): SDL fills black on the first erase of the process
+  only; its hint for "always" is read when a window is created, cannot be taken back, and fills the whole window. So the
+  engine puts its own window procedure in front that fills what comes up, and takes it out when the start is over. The
+  splash keeps it for its life and paints itself again when it was wiped (`SplashScreen::exposed`). Going into fullscreen
+  and out of it while the start runs is a change of size like any other: read, not seen. macOS: SDL's view is black by
+  itself. X11 paints no background (what was there before stays for a moment, not white); Wayland shows no window before
+  its first picture. Those three are read in SDL's sources only.
+- **A project names no assets that come first.** The scene already lists what it needs, and all of it is read before the
+  first frame in 0.6 s. A list by hand would save nothing and go stale.
+- **Waiting for the assets happens behind a splash only.** Without one the level fills in over the first frames as before.
 - **The panel gets the same repair** (editor and old projects): it stays over the first frame. The editor's window
   is shown and has the focus as before, the panel goes after that one frame, not after calm ones, because the
   editor may ask something in its first frames.
@@ -65,42 +136,48 @@ development export: `[startup] splash presented`, `app first frame presented`, `
   would build everything it has in the splash's context. OpenGL is the default backend there, editor included.
 - **A size is asked for once.** A tiling window manager gives another one; asking again at every pipeline would cost
   0.1 s each on X11.
+- **Vulkan: an opaque material drawn into the G-buffer gets no forward pipeline in the warm-up.** A player who switches the
+  render path in the menu waits for them at the next draw instead.
 
 ## Handoff
 
-- **Topic / step:** loading screen for games, one step
-- **Branch / commit:** claude/game-loading-screen from 932d2dbd1 (pushed: no)
-- **Files touched:** `src/HE_Core/src/Application/SplashScreen.cpp` (layout, `SplashLife`, picture, pulse),
-  `src/HE_Core/src/Application/Application.cpp` (`Run`, `stepSplash`, `closeSplash`, `splashTakesEvent`),
-  `src/HE_Core/src/Window/Window.cpp` (`ShowBehind`, `InitGamepads`), `src/HE_Game/src/GameApplication.cpp`
-  (start mode, `m_inputCovered`, host hooks), `src/HE_Editor/AppMetadataRows.cpp` (setting),
-  `src/HE_Scene/src/EngineApi.cpp` (two rows)
-- **Verified:** `test_splash_screen.cpp` (layout, life, painted pixels at 16:9, 21:9, 4:3, density 1 and 1.5) and
-  `test_loading_screen_run.cpp` (a real `Application::Run` on SDL's dummy driver: up in frame 1 and 2, held, closed,
-  follows the window, swallows keys). Exported game, hidden with `HE_SPLASH_LOG_ONLY=1`: Vulkan, OpenGL, D3D11, D3D12;
-  held 2 s, held and forgotten (closed after 60 s), quit while held, saved mode "Windowed" over a fullscreen config.
-  The four touched files compile with the release profile and carry no test-hook names.
-  Pictures: `HE_UI_DUMP_DIR=<dir>` on the first test, `HE_SPLASH_DUMP=<file.bmp>` on a game. Whole `he_tests` (Windows
-  Release, after the review): 7041 cases, 0 failed. `editor_help_audit.py --check`: clean.
-- **Linux (WSL, GCC 15):** HorizonCore builds, both test files pass, and the engine's GL context is checked on a real GL
-  4.5 context (SDL's off-screen driver; the same test fails without `KeepGL`). No visible window, X11 or Wayland, has run.
-- **Not verified: the splash's window on SDL's Windows driver has never been looked at,** only on the dummy driver (`createWindow`,
-  `ShowBehind`, the focus handover in `closeSplash`). It needs a person at the screen: that no black shows when the picture opens and when it
-  goes; focus and captured mouse afterwards; Alt+Tab away and back; that the taskbar stays away; exclusive
-  resolution; a window dragged while loading; whether the taskbar shows two buttons for that moment. The code for
-  it follows SDL 3.2.14's Windows sources. Also from the sources only: a mouse button held while the picture goes
-  (SDL would swallow the release, see `closeSplash`). macOS: not built. There a fullscreen window lives in its own space,
-  and a covered Metal layer hands out no drawable for up to a second; the picture's window says it is not opaque so that
-  the game's does not count as covered (`kOverTheGame`), which nobody has tried. Metal has no pulses.
+- **Topic / step:** loading screen for games, second step: the start itself
+- **Branch / commit:** claude/game-next from claude/game-loading-screen, with origin/release/0.9.0 (6a4df1331) and
+  claude/dlss-start (1a8cadd5f; later commits of it are not in) merged; pushed: no
+- **Files touched:** `src/HE_Core/src/Diagnostics/StartupTimes.cpp` (table), `src/HE_Core/src/Window/Window.cpp`
+  (`blackUntilDrawn`), `src/HE_Core/src/Application/Application.cpp` (`Run`, `stepSplash`), `SplashScreen.cpp` (text, bar),
+  `src/HE_Core/src/ContentManager/ContentManager.cpp` (`expandFrontier`, `loadUuidAsync`),
+  `src/HE_Game/src/GameApplication.cpp` (`awaitStreaming`, `StillComing`), `src/HE_Scene/src/PhysicsWorld.cpp`
+  (`initialize`), `src/HE_Tools/ShaderCompiler/SpirvCache.h`, `src/HE_Rendering/src/material/MaterialShaderLibrary.cpp`
+  (`rememberSpirv`, `compileAhead`), `src/HE_Rendering/src/GiSurfaceTable.cpp` (`addNewMeshGiBvhs`), `VulkanRenderer.cpp`
+  (`uploadTextureImage`, `freeTexture`, `drainMaterialWarmup`, `updateGiAccel`), `D3D_Shared/D3DSharedTextures.h`
+- **Verified:** new `test_startup_times.cpp`, `test_spirv_cache.cpp` (damaged files, many threads equal one),
+  `test_window_black.cpp` (a message-only window, never on a screen); extended `test_loading_screen_run.cpp` (bar full
+  before the picture goes, waits for what is coming), `test_splash_screen.cpp`, `test_hpak.cpp` (graph textures, a mesh
+  loaded alone), `test_gi_surface_table.cpp` (trees byte for byte), `test_physics.cpp` (41 colliders),
+  `test_d3d_shader_cache.cpp`. Whole `he_tests` (Windows Release): 7082 cases, 0 failed; after it only the repaint of a
+  wiped splash was added, and the splash, loading and window files ran again. The game's menu, looked at in captures on
+  Vulkan (old and new engine), D3D11 and D3D12: all materials there. Vulkan validation: the same one warning before and
+  after, no error. D3D12's debug layer: only the two failed pipelines the old engine has too (interface materials that
+  blur what is behind them, tried as mesh materials in the warm-up; harmless). The editor starts, and an export compiled
+  with its SDK builds.
+- **Not verified: nobody has looked at the window.** That it is black and never white, the picture's own window, focus and
+  mouse afterwards, Alt+Tab, taskbar, exclusive resolution, dragging while loading: all on SDL's dummy driver or read in
+  its sources. One visible start of an exported game settles it. macOS and Linux: not built in this step; only one line
+  was added to `MetalRenderer.mm`.
 - **Known limits:** On Wayland windows have no positions: the picture is centred by the system, not laid over a windowed
-  game exactly. A windowed game dragged by its title bar while it loads gets its picture back when it is let go. Alt+Tab during loading in an exclusive resolution leaves the desktop in that resolution until the
-  game had the focus once. PNG only. With an NVIDIA GPU the bar rests twice for 1.5 s, inside Streamline and
-  `vkCreateDevice`.
-- **Traps:** export into a fresh folder if a game from the old one is still listed: a Vulkan game that quits within
-  seconds of its start sometimes stays as a dead process that locks its exe. The unchanged engine does it too.
-  `deploy/Game` gets its engine library only when `HorizonGame` relinks. Run he_tests with TMP on F:. `SDL_Quit` forgets
-  the hints: a second `Run` in one test without setting the video driver again opens real windows on the desktop.
+  game exactly. A windowed game dragged by its title bar while it loads gets its picture back when it is let go. Alt+Tab
+  during loading in an exclusive resolution leaves the desktop in that resolution until the game had the focus once.
+  PNG only. The bar's shares are those of this game; another one's bar moves unevenly, but never back. A level that never
+  stops streaming keeps the picture up to 10 s in OnInit and the splash's own 10 s after that.
+- **Traps:** `HE_CAPTURE_FRAME` and `HE_PROFILE_CAPTURE` put DLSS in front of everything: never measure a start with them.
+  `HE_VK_PIPELINE_CACHE_DIR`, `HE_DLSS_START_DIR`, `HE_SPIRV_CACHE_DIR` and `HE_D3D_SHADER_CACHE_DIR` keep a measurement out
+  of the user's folder; `HE_SPIRV_CACHE=0` turns that cache off. When `runGlslang`'s options change, raise
+  `spirvcache::kMagic`. Export into a fresh folder if a game from the old one is still listed: a Vulkan game that quits
+  within seconds of its start sometimes stays as a dead process that locks its exe. Run he_tests with TMP and APPDATA on
+  F:. `SDL_Quit` forgets the hints: a second `Run` in one test without setting the video driver again opens real windows.
 - **Pending:** the website's API page (`gen_reference.py` needs the website checkout; the bundled `he-docs.json` has
   the two functions by hand).
-- **Next steps:** 1. Start an exported game visibly once and go through the list above. 2. Set the picture in
-  Sturmwerft and export it with this branch's editor. 3. CI for macOS and Linux.
+- **Next steps:** 1. Merge the later commits of claude/dlss-start (up to b108bce61: no conflict, tried in memory only).
+  2. Start an exported game visibly once. 3. Export Sturmwerft with this branch's editor. 4. CI for macOS and Linux.
+  5. From the list of what is left: share the textures on OpenGL and Metal, reflection tiles at the upload.
