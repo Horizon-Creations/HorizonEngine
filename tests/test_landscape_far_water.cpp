@@ -3,6 +3,7 @@
 #include "doctest.h"
 #include <ContentManager/ContentManager.h>
 #include <HorizonRendering/GIProbeGrid.h>
+#include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/WaterClip.h>
 #include <HorizonScene/Components/LandscapeProxyComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
@@ -479,4 +480,18 @@ TEST_CASE("far water: an export puts the map of the shipped tiles into its copy,
 	CHECK(*open(copy)->farWaterMap() != map);
 	CHECK(*open(copy)->farWaterMap() == LandscapeFarWater::bakeMap(*open(copy)));
 	std::filesystem::remove_all(root);
+}
+
+TEST_CASE("far water: a backdrop is blended before what stands in front of it, however near its middle is")
+{
+	DrawCall sea, smoke, glass;
+	sea.backdrop = true;                                                        // its block's middle is beside the camera
+	sea.transform = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, -2));
+	smoke.transform = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, -500));
+	glass.transform = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, -20));
+	std::vector<const DrawCall*> v = { &glass, &sea, &smoke };
+	RenderSorter::sortBackToFront(v, glm::vec3(0.0f));
+	CHECK(v[0] == &sea);
+	CHECK(v[1] == &smoke);
+	CHECK(v[2] == &glass);
 }

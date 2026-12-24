@@ -68,6 +68,7 @@ struct DrawCall {
     uint32_t     entityId      = 0;                    // editor picking / debug
     uint8_t      lod           = 0;
     bool         contributesAO = true;                 // false → skipped by the SSAO prepass
+    bool         backdrop      = false;                // RenderObject::backdrop: blended before everything else
     // See RenderObject::receivesShadow. Shared across the whole batch when
     // instanceTransforms is non-empty: GeometryPass only batches runs that agree
     // on it, so a backend can hand it to the shader once per draw.

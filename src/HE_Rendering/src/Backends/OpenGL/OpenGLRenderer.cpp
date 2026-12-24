@@ -14899,7 +14899,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 						TPDraw tp{ HE::drawClip(viewProj, t, dc.materialAssetId), t, baseColor,
 						           cMetallic, cRoughness, opacity, tex, vao, indexCount,
 						           RenderSorter::backToFrontKey(t, camPos) };
-						tp.prio           = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
+						tp.prio           = RenderSorter::drawSortPriority(m_contentManager, dc);
 						tp.indexOffset    = indexOffset;
 						tp.receivesShadow = dc.receivesShadow;
 						tp.matProg = matProg;
@@ -15158,7 +15158,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 					TPDraw tp{ HE::drawClip(viewProj, t, dc.materialAssetId), t, baseColor,
 					           cMetallic, cRoughness, opacity, tex, vao, indexCount,
 					           RenderSorter::backToFrontKey(t, camPos) };
-					tp.prio           = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
+					tp.prio           = RenderSorter::drawSortPriority(m_contentManager, dc);
 					tp.indexOffset    = indexOffset;
 					tp.receivesShadow = dc.receivesShadow;
 					tp.matProg = tpProg;

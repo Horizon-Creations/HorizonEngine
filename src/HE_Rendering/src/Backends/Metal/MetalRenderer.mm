@@ -18737,7 +18737,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 				{
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
-					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
+					t.prio        = RenderSorter::drawSortPriority(m_contentManager, dc);
 					t.indexOffset = indexOffset;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					// Translucent graph materials keep their own (blended) pipeline + state.
@@ -20668,7 +20668,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				{
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
-					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
+					t.prio        = RenderSorter::drawSortPriority(m_contentManager, dc);
 					t.indexOffset = indexOffset;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					if (cMaterialPipelineBlend)
