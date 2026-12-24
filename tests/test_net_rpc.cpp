@@ -1270,6 +1270,7 @@ TEST_CASE("rpc: what a Lua script sends is what a Lua script gets, both ways") {
         "function S:open()\n"
         "  _G._opened = Engine.Net.Rpc.setAllowAnyClient(self.entity, 'onServer') and 1 or 0\n"
         "  Engine.Net.Replication.declareVariable(self.entity, 'blob', bytes, false)\n"
+        "  Engine.Net.Replication.declareVariableString(self.entity, 'typed', bytes, false)\n"
         "end\n"
         "function S:ask()\n"
         "  Engine.Net.Rpc.callServer(self.entity, 'onServer', bytes, '1337', { 1.5, 2, 3.5 },\n"
@@ -1281,7 +1282,8 @@ TEST_CASE("rpc: what a Lua script sends is what a Lua script gets, both ways") {
         "end\n"
         "function S:onClient(...) check(...) end\n"
         "function S:readBlob()\n"
-        "  _G._blob = Engine.Net.Replication.variable(self.entity, 'blob') == bytes and 1 or 0\n"
+        "  _G._blob  = Engine.Net.Replication.variable(self.entity, 'blob') == bytes and 1 or 0\n"
+        "  _G._typed = Engine.Net.Replication.variableString(self.entity, 'typed') == bytes and 1 or 0\n"
         "end\n"
         "return S\n";
 
@@ -1311,6 +1313,7 @@ TEST_CASE("rpc: what a Lua script sends is what a Lua script gets, both ways") {
     for (LuaSide* side : { &host, &guest }) {
         side->run("readBlob");
         CHECK(side->global("_blob") == 1.0);
+        CHECK(side->global("_typed") == 1.0);
     }
 }
 

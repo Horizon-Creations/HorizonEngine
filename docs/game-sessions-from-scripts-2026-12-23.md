@@ -25,7 +25,7 @@ S.lastError()                           -- "" once people can join
 | Pause or slow motion on one machine | its snapshots stopped, a paused host refused calls after two seconds' worth | the session runs on real time |
 | Window loses focus during a session | the game paused, for a host the whole session | no pause while a session is active |
 | `leave()` inside a function called over the net or an `onRep_` | the drain went on with freed memory | allowed |
-| Lua string with zero bytes | cut at the first one | whole, up to 65535 bytes |
+| Lua string with zero bytes | cut at the first one | whole, up to 65535 bytes, in remote calls and in replicated variables (typed functions too) |
 | Lua string `"1337"` | arrived as a number | stays a string |
 | Lua list `{ 1.5, 2 }` | arrived as 1.5, 0 | 1.5, 2.0 (all floats; whole numbers above 2^24 lose their last digits) |
 
@@ -66,6 +66,8 @@ way and can still be old after a change inside a DLL. Compare md5 before believi
   them were seen failing on the old code. Two exported games on one PC (hidden, loopback only): a dead relay reported, the same
   process hosting again directly with the kept code, 400 calls of 256 bytes each way at 20 a second, all answered, 15 s of them
   while the host's game was paused. md5 of all four `HorizonEngine.dll` after touching one engine file: equal.
+  The whole suite through ctest, one process per test file: 423 of 423 (the gamepad file with SDL's physical pad drivers off,
+  `sdk_example_project` in a shell with vcvars). `python scripts/editor_help_audit.py --check`: clean.
 - **Not verified:** a real relay server and two PCs. The LAN list between two processes: in loopback-only mode no announcement
   arrives, and without it Windows asks the person at the PC; the log shows the announcement with a relay address set. The focus rule
   in a running game (a hidden window has no focus to lose). The freed memory after `leave()` inside a call does not show without a

@@ -481,7 +481,8 @@ static HorizonCode::Value luaReadValue(lua_State* L, int& idx, HorizonCode::PinT
     case P::Double: return V::ofDouble(luaL_checknumber(L, idx++));
     case P::Int:    return V::ofInt(static_cast<int>(luaL_checkinteger(L, idx++)));
     case P::Enum:   return V::ofInt(static_cast<int>(luaL_checkinteger(L, idx++)));
-    case P::String: return V::ofString(luaL_checkstring(L, idx++));
+    case P::String: { size_t len = 0; const char* s = luaL_checklstring(L, idx++, &len);
+                      return V::ofString(std::string(s, len)); }   // whole, zero bytes included
     case P::Vec2:   { float x = (float)luaL_checknumber(L, idx++), y = (float)luaL_checknumber(L, idx++);
                       return V::ofVec2({ x, y }); }
     case P::Color:  { float r = (float)luaL_checknumber(L, idx++), g = (float)luaL_checknumber(L, idx++),
@@ -511,7 +512,7 @@ static int luaPushValue(lua_State* L, const HorizonCode::Value& v, HorizonCode::
     case P::Bool:   lua_pushboolean(L, v.b); return 1;
     case P::Double: lua_pushnumber(L, v.d); return 1;
     case P::Int:    lua_pushinteger(L, v.i); return 1;
-    case P::String: lua_pushstring(L, v.s.c_str()); return 1;
+    case P::String: lua_pushlstring(L, v.s.data(), v.s.size()); return 1;
     case P::Vec2:   lua_pushnumber(L, v.v2.x); lua_pushnumber(L, v.v2.y); return 2;
     case P::Color:  lua_pushnumber(L, v.col.x); lua_pushnumber(L, v.col.y);
                     lua_pushnumber(L, v.col.z); lua_pushnumber(L, v.col.w); return 4;
