@@ -628,6 +628,19 @@ std::shared_ptr<LandscapePackSource> LandscapePackSource::open(const std::string
 			tailEnd = off;
 		}
 	}
+	// The far water's map, the same way. Its bytes are only kept: whoever draws the far water reads them, or the tiles if they do not fit.
+	if (version == 2 && tailEnd >= indexEnd + kLandscapePackHlodTrailerBytes)
+	{
+		uint8_t tr[kLandscapePackHlodTrailerBytes];
+		if (src->readAt(tailEnd - sizeof(tr), tr, sizeof(tr)) && get32(tr + 16) == kLandscapePackFarWaterMagic)
+		{
+			const uint64_t off = get64(tr), size = get64(tr + 8);
+			if (off < indexEnd || size == 0 || size > tailEnd || off + size + sizeof(tr) != tailEnd) return fail("pack far water map points outside the file");
+			src->m_farWater.resize(static_cast<size_t>(size));
+			if (!src->readAt(off, src->m_farWater.data(), src->m_farWater.size())) return fail("pack far water map cannot be read");
+			tailEnd = off;
+		}
+	}
 	src->m_coreSize = tailEnd;   // the coarse regions below belong to the core: a rewrite of the tail sections keeps them
 	// The coarse world in regions: only the index is read now, a region when a window asks for it (coarseWindow).
 	if (version == 2 && tailEnd >= indexEnd + kLandscapePackHlodTrailerBytes)
@@ -776,18 +789,22 @@ uint64_t LandscapePackSource::storedHash(LandscapeTileKey key) const
 	return h ? h : 1;   // 0 means "no tile"
 }
 
-bool landscapePackSetTails(const std::string& packPath, const LandscapeHlodTable* hlod, const LandscapeFarTable* farTable, std::string* error)
+bool landscapePackSetTails(const std::string& packPath, const LandscapeHlodTable* hlod, const LandscapeFarTable* farTable, std::string* error,
+                           const std::vector<uint8_t>* farWater)
 {
 	const auto fail = [&](const char* why) { if (error) *error = why; return false; };
 	// What the pack has now: a section the caller did not name is kept.
 	LandscapeHlodTable keptHlod;
 	LandscapeFarTable  keptFar;
+	std::vector<uint8_t> water;
 	uint64_t           core = 0;
 	{
 		auto pack = LandscapePackSource::open(packPath);
 		if (!pack) return fail("not a landscape pack");
 		if (!hlod && pack->hlod()) keptHlod = *pack->hlod();
 		if (!farTable && pack->farImage()) keptFar = *pack->farImage();
+		if (farWater) water = *farWater;
+		else if (pack->farWaterMap()) water = *pack->farWaterMap();
 		core = pack->coreSize();
 	}   // closed: the file is renamed over below (Windows)
 	const LandscapeHlodTable& h = hlod ? *hlod : keptHlod;
@@ -811,6 +828,7 @@ bool landscapePackSetTails(const std::string& packPath, const LandscapeHlodTable
 			left -= n;
 		}
 		uint64_t pos = core;
+		if (!water.empty()) pos += writeTail(out, pos, water, kLandscapePackFarWaterMagic);
 		if (!f.empty()) pos += writeTail(out, pos, f.encode(), kLandscapeFarMagic);
 		if (h.cellCount() > 0) pos += writeTail(out, pos, h.encode(), kLandscapePackHlodMagic);
 		out.flush();

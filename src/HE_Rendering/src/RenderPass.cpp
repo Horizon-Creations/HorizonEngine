@@ -94,6 +94,7 @@ void GeometryPass::execute(const RenderWorld&           world,
 		dc.entityId        = first.entityId;
 		dc.lod             = first.lod;
 		dc.contributesAO   = first.contributesAO;
+		dc.backdrop        = first.backdrop;
 		dc.receivesShadow  = first.receivesShadow; // batching guarantees the whole run shares this
 		dc.baseColor       = first.baseColor;
 		dc.metallic        = first.metallic;

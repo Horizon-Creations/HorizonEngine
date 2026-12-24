@@ -147,8 +147,9 @@ constexpr size_t   kLandscapeTileHeaderBytes = 18;
 // A backend this build does not have falls back to Store (the header says what was used).
 std::vector<uint8_t> encodeLandscapeTile(const LandscapeTile& tile, LandscapeCodec codec = LandscapeCodec::best());
 
-// Decodes the first `maxLevels` levels of heights and of weights (< 0: all). On false `out` is
-// unspecified and `error` (if given) says why.
+// Decodes the first `maxLevels` levels of heights and of weights (< 0: all; kLandscapeWaterOnly: only the water rasters, the other
+// streams are stepped over). On false `out` is unspecified and `error` (if given) says why.
+constexpr int kLandscapeWaterOnly = -2;
 bool decodeLandscapeTile(const uint8_t* data, size_t size, LandscapeTile& out, int maxLevels = -1,
                          std::string* error = nullptr);
 

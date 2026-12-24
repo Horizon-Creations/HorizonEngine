@@ -76,8 +76,12 @@ It holds 2048 now on Vulkan and D3D12, of which the passes before the scene may 
 ## Handoff
 
 - **Topic / step:** boxes round the grass, single step
-- **Branch / commit:** `claude/masked-prepass`, cut from `claude/game-next` 8cee6d39b (pushed: no)
+- **Branch / commit:** `claude/masked-prepass`, cut from `claude/game-next` 8cee6d39b; merged with it into `release/0.9.0` on 24.12.
 - **Done:** see above
+- **Merged with ccbeb4026** (`docs/foliage-section-materials-gi-mask-2026-12-23.md`), which had cut the holes in the GI pre-pass of D3D12
+  and Vulkan alone: its `maskedGiFragment` and second passes are gone, its normal stays. The GI passes write the normal the material
+  shades with (`heN`), on every backend now. Checked: all of he_tests, the game's ridge and garden on Vulkan, the garden on D3D12.
+  Not looked at again: the forest scene of that document, D3D11 and OpenGL pictures, frame times
 - **Files a reader must open:** `MaterialShaderLibrary.cpp` (`maskedTail`, `maskedDepthFragment`), `RenderExtractor.cpp`
   (`resolveShadowCasters`), `VulkanRenderer.cpp` (`shadowMaterial`, `drawMaskedDepth`, `drawBatchParts`), `D3D12Renderer.cpp`
   (`keepMasked`, `drawMaskedDraws`), `D3D11Renderer.cpp` (`drawMaskedPrepass`), `OpenGLRenderer.cpp` (`DrawMaskedPrepass`),

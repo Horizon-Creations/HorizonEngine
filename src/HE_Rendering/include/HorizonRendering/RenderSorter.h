@@ -61,6 +61,12 @@ public:
     }
     // The material's sort priority, 0 when it is not resident (or none is given).
     static int8_t materialSortPriority(const ContentManager* cm, const HE::UUID& materialId);
+    // A draw's: its material's, but a backdrop (RenderObject::backdrop) comes before everything. Its origin is the middle of a sheet
+    // kilometres wide and says nothing about what lies in front of it: smoke over the shore would be painted over by the sea behind it.
+    static int8_t drawSortPriority(const ContentManager* cm, const DrawCall& dc)
+    {
+        return dc.backdrop ? int8_t(-128) : materialSortPriority(cm, dc.materialAssetId);
+    }
 
     // Split a frame's draw calls into the opaque and the blended pass, preserving
     // record order within each (the opaque pass relies on that for its

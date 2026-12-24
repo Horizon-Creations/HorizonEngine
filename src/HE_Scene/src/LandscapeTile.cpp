@@ -383,8 +383,10 @@ bool decodeLandscapeTile(const uint8_t* data, size_t size, LandscapeTile& out, i
 	const LandscapeGeometry& g = h.geometry;
 	out = LandscapeTile{};
 	out.geometry = g;
-	const int hl = maxLevels < 0 ? h.hLevels : std::min(maxLevels, h.hLevels);
-	const int wl = maxLevels < 0 ? h.wLevels : std::min(maxLevels, h.wLevels);
+	const bool waterOnly = maxLevels == kLandscapeWaterOnly;
+	if (waterOnly && !h.water) return true;
+	const int hl = waterOnly ? 0 : maxLevels < 0 ? h.hLevels : std::min(maxLevels, h.hLevels);
+	const int wl = waterOnly ? 0 : maxLevels < 0 ? h.wLevels : std::min(maxLevels, h.wLevels);
 
 	size_t pos = kLandscapeTileHeaderBytes;
 	std::vector<uint8_t> raw;
@@ -424,7 +426,7 @@ bool decodeLandscapeTile(const uint8_t* data, size_t size, LandscapeTile& out, i
 		else v = raw;
 		out.weights.push_back(std::move(v));
 	}
-	if (h.water && wl > 0)   // level-0 data: kept under any maxLevels that keeps level 0
+	if (h.water && (wl > 0 || waterOnly))   // level-0 data: kept under any maxLevels that keeps level 0
 	{
 		const int w = g.weightDim(0);
 		const size_t texels = static_cast<size_t>(w) * w;

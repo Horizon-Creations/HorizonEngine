@@ -4479,13 +4479,17 @@ TEST_CASE("Live sync: a planner page travels both ways under the Config key, and
     REQUIRE(pumpUntil(host, client, [&] { return !clientGot.empty(); }));
     CHECK(clientGot == R"({"title":"Design","v":1})");
     CHECK_FALSE(host.ownsAssetLock(key));
+    // The release is a message of its own behind the file: until it is in, Bob still sees
+    // Anna's lock and his save is refused, not queued.
+    REQUIRE(pumpUntil(host, client, [&] { return !client.assetLockInfo(key); }));
 
     // Bob saves the same page right after: a client waits for the grant, sends, gives it back.
     write(R"({"title":"Design","v":2})");
     client.publishAsset(key, file.string());
     REQUIRE(pumpUntil(host, client, [&] { return !hostGot.empty(); }));
     CHECK(hostGot == R"({"title":"Design","v":2})");
-    REQUIRE(pumpUntil(host, client, [&] { return !client.ownsAssetLock(key); }));
+    // Free at the host too: the client forgets its lock as it sends the release.
+    REQUIRE(pumpUntil(host, client, [&] { return !client.assetLockInfo(key) && !host.assetLockInfo(key); }));
 
     // And Anna again: nothing is held against her.
     clientGot.clear();

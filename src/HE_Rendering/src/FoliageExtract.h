@@ -1,7 +1,9 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <entt/entt.hpp>
 #include "HorizonRendering/RenderWorld.h"
@@ -87,9 +89,19 @@ struct FoliageLodMemory
 // clusters are boxed with; null leaves the boxes invalid (never culled), exactly what
 // an ordinary object gets for a mesh the extractor cannot read. `memory` carries the
 // level hysteresis from one call to the next; null chooses every plant's level by its
-// distance alone (what a first frame does anyway).
-void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager* cm,
-                    FoliageLodMemory* memory = nullptr);
+// distance alone (what a first frame does anyway). A level whose material neither it nor the
+// layer names draws with its mesh's own: `cm` loads those, `missingMaterials` is the extractor's
+// memory of the paths that failed (null: asked again on every call).
+void extractFoliage(entt::registry& reg, RenderWorld& out, ContentManager* cm,
+                    FoliageLodMemory* memory = nullptr,
+                    std::unordered_set<std::string>* missingMaterials = nullptr);
+
+// The materials `mesh` draws with when nothing overrides them, by an entity's rules (RenderExtractor.cpp,
+// resolveEntitySlots): the slots of a mesh with several sections, or an empty list and the one material in
+// `whole`. `lod0` is the mesh this one is a detail level of (itself if none): it fills a slot that names no
+// material. May load the materials.
+std::vector<RenderSection> meshOwnMaterials(const UUID& mesh, const UUID& lod0, ContentManager& cm,
+                                            std::unordered_set<std::string>& missing, UUID& whole);
 
 // How the foliage reaches the RenderWorld.
 //   Clusters     the default: one cluster object per bucket in range (above).

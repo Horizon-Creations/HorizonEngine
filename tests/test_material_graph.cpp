@@ -647,6 +647,10 @@ TEST_CASE("Blend modes: opaque forces alpha 1, masked discards, translucent feed
 			for (size_t at = 0; (at = f.find(") out ", at)) != std::string::npos; ++at) ++outs;
 			CHECK(outs == targets);
 			CHECK(f.rfind(" = vec4(") > mask);   // nothing is written in front of the mask
+			// The GI passes: the normal the material shades with, not the triangle's (a card lit from above must not go black with its plane).
+			const size_t heN = f.find("vec3 heN = ", mask);
+			CHECK((heN != std::string::npos) == halfRes);
+			if (halfRes) CHECK(f.find("oNorm = vec4(normalize(heN)", heN) != std::string::npos);
 			CHECK(MSL::maskedDepthFragment(HE::generateFragment(makeG(0.0f)).glslGBuffer, pass).empty());
 			for (const auto b : { MSL::Backend::HLSL, MSL::Backend::Metal, MSL::Backend::GLSL410, MSL::Backend::SpirV })
 			{

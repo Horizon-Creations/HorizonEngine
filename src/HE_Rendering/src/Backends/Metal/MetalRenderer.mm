@@ -35,6 +35,7 @@
 #include <Renderer/UIFont.h>             // shared baked UI font atlas
 #include <material/PreviewMesh.h> // shared preview primitives (sphere/cube/plane)
 #include <HorizonRendering/Fsr1.h>       // FSR 1's constant blocks and AMD's header text (render scale < 1)
+#include <HorizonRendering/WaterClip.h>
 #include "ShaderCompiler.h"              // he::shaderc: FSR 1's GLSL → MSL at first use
 #include <Diagnostics/Logger.h>
 #include <cstdlib> // std::getenv / atoi / atof (HE_* debug + capture knobs)
@@ -18649,7 +18650,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 		for (const DrawCall& dc : cmds.drawCalls())
 		{
 			UnlitUniforms u;
-			u.mvp   = viewProj * dc.transform;
+			u.mvp   = HE::drawClip(viewProj, dc.transform, dc.materialAssetId);
 			u.model = dc.transform;
 
 			// An explicit MaterialComponent override wins over the mesh's own
@@ -18796,7 +18797,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 				{
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
-					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
+					t.prio        = RenderSorter::drawSortPriority(m_contentManager, dc);
 					t.indexOffset = indexOffset;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					// Translucent graph materials keep their own (blended) pipeline + state.
@@ -20600,7 +20601,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 		for (const DrawCall& dc : cmds.drawCalls())
 		{
 			UnlitUniforms u;
-			u.mvp   = viewProj * dc.transform;
+			u.mvp   = HE::drawClip(viewProj, dc.transform, dc.materialAssetId);
 			u.model = dc.transform;
 
 			if (!matValid || dc.materialAssetId != lastMatId)
@@ -20727,7 +20728,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				{
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
-					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
+					t.prio        = RenderSorter::drawSortPriority(m_contentManager, dc);
 					t.indexOffset = indexOffset;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					if (cMaterialPipelineBlend)

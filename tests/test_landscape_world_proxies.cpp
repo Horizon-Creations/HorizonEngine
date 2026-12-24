@@ -104,7 +104,7 @@ TEST_CASE("landscape world proxies: foliage and water become hidden entities at 
 		}
 		else
 		{
-			++water;
+			water += proxy.kind == LandscapeProxyComponent::Kind::Water;   // the rest is the far water, there once its map is read
 			REQUIRE(reg.all_of<MeshComponent>(e));
 			CHECK(reg.get<MeshComponent>(e).meshAssetId == proxy.meshId);
 			CHECK_FALSE(reg.get<MeshComponent>(e).castsShadow);
@@ -166,7 +166,7 @@ TEST_CASE("landscape world proxies: a different world than before is not touched
 	proxies.sync(b, rt, cm, nullptr);   // the first world is gone; the bookkeeping starts over in the new one
 	const size_t n = b.registry().view<LandscapeProxyComponent>().size();
 	CHECK(n > 0);
-	CHECK(n == proxies.stats().foliageEntities + proxies.stats().waterEntities);
+	CHECK(n == proxies.stats().foliageEntities + proxies.stats().waterEntities + proxies.stats().farWaterEntities);
 	proxies.clear(b, cm, nullptr);
 	CHECK(b.registry().view<LandscapeProxyComponent>().size() == 0);
 }

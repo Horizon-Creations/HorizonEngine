@@ -33,8 +33,7 @@ namespace HE
 // a renderer draws it at  region.centre + (surface.center.x, level, surface.center.y) - floatingOrigin  (absolute metres, doubles until the
 // subtraction). UVs are world coordinates (`uvOrigin` is the region's centre as a float: 8 mm at 100 km, fine for a texture).
 //
-// Beyond the region there is no water here: a far sea plane and the ripples, the waves, WaterIndex / buoyancy and the surface entities are
-// part of the renderer step. Brushes and the lake tool write fields: step 6.
+// Beyond the region the world's flat water is LandscapeFarWater's: only to look at, nothing asks it for a level.
 struct LandscapeWaterConfig
 {
 	int   tilesPerSide = 4;

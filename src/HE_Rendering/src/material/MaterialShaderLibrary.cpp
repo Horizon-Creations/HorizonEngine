@@ -1690,7 +1690,7 @@ bool MaterialShaderLibrary::resolveGBufferShaders(const ContentManager& cm, cons
 namespace
 {
 // What a camera pre-pass writes behind the mask: `decl` in front of main(), `body` at its end. The same values as the
-// pass's plain fragment (gi_gbuf.frag, ssao_pos.frag, kReflPrepassFS). The view position is put together from the two
+// pass's plain fragment (gi_gbuf.frag, ssao_pos.frag, kReflPrepassFS), but for the GI normal, see maskedDepthFragment. The view position is put together from the two
 // parts of the world position, so it keeps its millimetres far from the origin as the plain pass's view * model does.
 struct MaskedTail { const char* decl; const char* body; };
 MaskedTail maskedTail(MaterialShaderLibrary::MaskedPass pass)
@@ -1737,8 +1737,21 @@ std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbuffe
     // The GI pre-pass has half the resolution and its shadow mask is read bilinearly: a blade thinner than its texels
     // would get the light of what is behind it and shine before a sunlit cloud. Half the cutoff keeps such a blade in.
     const bool halfRes = pass == MaskedPass::GiGBuffer || pass == MaskedPass::GiGBufferMat;
+    const size_t behind = at + kDiscard.size();
+    std::string text, out = tail.body;
+    // The GI passes write the normal the material shades with, not the triangle's: the shadow kernel sends no ray from a
+    // surface that faces away from the light, and a tree card whose graph lights it from above would go black with its plane.
+    if (const size_t heN = halfRes ? gbufferGlsl.find("    vec3 heN = ", behind) : std::string::npos; heN != std::string::npos)
+    {
+        text = gbufferGlsl.substr(behind, gbufferGlsl.find(";\n", heN) + 2 - behind);
+        // Not with inputs the pre-pass does not bind (a painted landscape's weights, a virtual texture).
+        if (text.find("heLandscapeWeights") == std::string::npos && text.find("heRvt") == std::string::npos)
+            out.replace(out.find("normalize(vNormal)"), std::strlen("normalize(vNormal)"), "normalize(heN)");
+        else
+            text.clear();
+    }
     std::string depth = gbufferGlsl.substr(0, body) + tail.decl
-                      + gbufferGlsl.substr(body, at - body) + (halfRes ? " * 0.5" : "") + kDiscard + tail.body + "}\n";
+                      + gbufferGlsl.substr(body, at - body) + (halfRes ? " * 0.5" : "") + kDiscard + text + out + "}\n";
     // Nothing writes the G-buffer's outputs any more, and none of these passes has targets for them.
     for (size_t line = 0; (line = depth.find("layout(location = ", line)) != std::string::npos;)
     {

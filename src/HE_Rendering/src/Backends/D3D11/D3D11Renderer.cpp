@@ -65,6 +65,7 @@
 #include <HorizonRendering/RenderConstants.h> // shadow-map size, GPU timer ring depth
 #include <HorizonRendering/TemporalAA.h>      // TAA jitter sequence + jittered matrix (shared with D3D12/Vulkan)
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
+#include <HorizonRendering/WaterClip.h>
 #include <Diagnostics/Profiler.h>             // HE_PROFILE_SCOPE_N — GI accel split of Render()
 #include <Renderer/GpuPassTimeline.h>         // per-pass GPU timing: GpuPassScope
 #include "Backends/D3D_Shared/HlslSources.h"  // HLSL byte-identical to the D3D12 backend
@@ -9951,7 +9952,7 @@ void D3D11Renderer::DrawScene(int width, int height)
                             ctx->VSSetConstantBuffers(9, 1, p.m_matParamCB.GetAddressOf()); // b9 HeParams (WPO VS)
                         };
                         auto drawMatInstance = [&](const glm::mat4& model) {
-                            uploadMatDraw(viewProj * model, model);
+                            uploadMatDraw(HE::drawClip(viewProj, model, dc.materialAssetId), model);
                             ctx->DrawIndexed(range.count, range.start, 0);
                             ++p.counters.draws;
                             p.counters.tris += range.count / 3;

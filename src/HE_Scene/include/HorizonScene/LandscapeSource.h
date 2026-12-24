@@ -110,6 +110,9 @@ public:
 	virtual int  tilesZ() const = 0;
 	// Decodes the first `maxLevels` levels (< 0: all). False: the tile is missing or unreadable.
 	virtual bool load(LandscapeTileKey key, int maxLevels, LandscapeTile& out) const = 0;
+	// The tile's water rasters, for a reader that wants every tile of the world (LandscapeFarWater); the rest of `out` is unspecified. As
+	// thread-safe as load().
+	virtual bool loadWater(LandscapeTileKey key, LandscapeTile& out) const { return load(key, 1, out); }
 	// Metres of a stored height 0 and of 65535 above it. False when the source does not say (the caller then needs its own).
 	virtual bool heightRange(float& minM, float& scaleM) const { (void)minM; (void)scaleM; return false; }
 	// The always-resident coarse world, or null when the source has none (a version 1 pack). Valid as long as the source.
@@ -126,6 +129,8 @@ public:
 	virtual const LandscapeHlodTable* hlod() const { return nullptr; }
 	// The baked far image (LandscapeFarMap.h), or null when the world has none (it is then shaded from the coarse weights).
 	virtual const LandscapeFarTable* farImage() const { return nullptr; }
+	// The world's water in coarse cells as LandscapeFarWater::bakeMap wrote it, or null: then whoever draws the far water reads the tiles.
+	virtual const std::vector<uint8_t>* farWaterMap() const { return nullptr; }
 };
 
 // ── Procedural world ─────────────────────────────────────────────────────────
@@ -189,6 +194,8 @@ private:
 //   The baked far image (LandscapeFarMap.h, LandscapeFarTable::encode) is a second tail section of the same shape with the magic 'HLFM'
 //   (kLandscapeFarMagic). It is written BEFORE the cell HLOD section, so the HLOD trailer stays the last 20 bytes (a reader from before the
 //   far image still finds it); the far trailer is the 20 bytes in front of where the HLOD table starts, or the last 20 without one.
+//   The far water's map (LandscapeFarWater::bakeMap) is a third one, magic 'HLFW', in front of the far image for the same reason. It is
+//   what the pack's tiles say, so only what does not touch them keeps it: baking edits into a pack leaves it out, an export makes it last.
 // coarseHeightLevel 255 = the pack has no coarse world. Grid sizes: heights (tilesX * (hCells >> level) + 1) x (tilesZ * ...),
 // weights (tilesX * (wTexels >> level)) x (tilesZ * ...).
 constexpr uint32_t kLandscapePackMagic   = 0x31504c48u;
@@ -206,6 +213,7 @@ constexpr uint32_t kLandscapePackCoarseRegionMagic = 0x52434c48u;   // 'HLCR'
 constexpr int      kLandscapeCoarseRegionTiles = 64;                // the step a render window moves in
 constexpr int      kLandscapePackWholeCoarseMaxTiles = 256;         // a render window: up to here the coarse world is one piece
 constexpr uint32_t kLandscapePackHlodMagic = 0x46444c48u;   // 'HLDF'
+constexpr uint32_t kLandscapePackFarWaterMagic = 0x57464c48u;   // 'HLFW'
 constexpr size_t   kLandscapePackHlodTrailerBytes = 20;
 
 // Writes a pack: tiles are appended in the order add() is called (any order, each key once), the index
@@ -269,6 +277,7 @@ public:
 	int  tilesX() const override { return m_tilesX; }
 	int  tilesZ() const override { return m_tilesZ; }
 	bool load(LandscapeTileKey key, int maxLevels, LandscapeTile& out) const override;
+	bool loadWater(LandscapeTileKey key, LandscapeTile& out) const override { return load(key, kLandscapeWaterOnly, out); }
 	// Null for a pack that keeps its coarse world in regions (a world larger than a render window): ask coarseWindow.
 	const LandscapeCoarseWorld* coarse() const override { return m_coarse.valid() ? &m_coarse : nullptr; }
 	std::shared_ptr<const LandscapeCoarseWorld> coarseWindow(LandscapeTileKey origin, int tilesX, int tilesZ) const override;
@@ -279,6 +288,7 @@ public:
 	const LandscapeWaterTable* water() const override { return m_hasWater ? &m_water : nullptr; }
 	const LandscapeHlodTable* hlod() const override { return m_hlod.cellCount() > 0 ? &m_hlod : nullptr; }
 	const LandscapeFarTable* farImage() const override { return m_far.empty() ? nullptr : &m_far; }
+	const std::vector<uint8_t>* farWaterMap() const override { return m_farWater.empty() ? nullptr : &m_farWater; }
 	int  version() const { return m_version; }
 	bool heightRange(float& minM, float& scaleM) const override { minM = m_heightMinM; scaleM = m_heightScaleM; return m_heightScaleM > 0.0f; }
 	bool has(LandscapeTileKey key) const;
@@ -308,6 +318,7 @@ private:
 	bool                  m_hasWater = false;
 	LandscapeHlodTable    m_hlod;
 	LandscapeFarTable     m_far;
+	std::vector<uint8_t>  m_farWater;
 	std::vector<uint64_t> m_offset;
 	std::vector<uint32_t> m_size;
 	uint64_t              m_fileSize = 0;
@@ -334,9 +345,10 @@ LandscapeCoarseWorld landscapeCoarseCrop(const LandscapeCoarseWorld& coarse, Lan
 // needs so the far levels show it. Tiles need the mips the coarse world is made of (LandscapeTile::buildMips). Keys outside are skipped.
 void landscapeCoarsePatch(LandscapeCoarseWorld& coarse, const std::vector<std::pair<LandscapeTileKey, std::shared_ptr<const LandscapeTile>>>& tiles);
 
-// Rewrites the tail sections of an existing pack in ONE copy of the file (written to a sibling, renamed over). For each of the two: null
+// Rewrites the tail sections of an existing pack in ONE copy of the file (written to a sibling, renamed over). For each of the three: null
 // keeps what the pack has, an empty table removes the section, anything else replaces it. False (and the pack untouched) for a file that
 // is not a pack or cannot be written beside.
-bool landscapePackSetTails(const std::string& packPath, const LandscapeHlodTable* hlod, const LandscapeFarTable* farTable, std::string* error = nullptr);
+bool landscapePackSetTails(const std::string& packPath, const LandscapeHlodTable* hlod, const LandscapeFarTable* farTable, std::string* error = nullptr,
+                           const std::vector<uint8_t>* farWater = nullptr);
 
 } // namespace HE

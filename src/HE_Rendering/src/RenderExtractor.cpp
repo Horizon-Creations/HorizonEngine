@@ -31,7 +31,8 @@
 #include <HorizonScene/Components/WeatherComponent.h>
 #include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>       // landscape layer weightmap
-#include <HorizonScene/Components/LandscapeWorldComponent.h> // the tile landscape's GI entry
+#include <HorizonScene/Components/LandscapeProxyComponent.h> // which water is the far water
+#include <HorizonScene/Components/LandscapeWorldComponent.h>// the tile landscape's GI entry
 #include <MaterialGraph/AutoLandscapeMaterial.h>
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/RvtSplit.h>
@@ -587,6 +588,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		const entt::registry& creg        = reg;
 		const auto*           matPool     = creg.storage<MaterialComponent>();
 		const auto*           lodPool     = creg.storage<LODComponent>();
+		const auto*           proxyPool   = creg.storage<LandscapeProxyComponent>();
 
 		// The walk runs wide in three phases over blocks of kBlock entities: (1) which entities draw,
 		// (2) every drawing entity built straight into its slot of out.objects (the slots are the
@@ -758,6 +760,8 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				else if (kind == Kind::Sections) blk.needSections.push_back(static_cast<uint32_t>(slot));
 				obj.materialAssetId = matId;
 				obj.worldBounds     = local.isValid() ? local.transformed(t.worldMatrix) : HE::AABB{};
+				obj.backdrop        = matId == HE::kEngineWaterMaterialId && proxyPool && proxyPool->contains(e)
+				                   && proxyPool->get(e).kind == LandscapeProxyComponent::Kind::FarWater;
 				// Settle the entity's row (each entity is in one block, so a row has one writer).
 				// Not resolved yet (mesh not resident) stays Pending and is walked again next frame. A final
 				// one-section result with nothing that varies per frame is kept; the rest is walked for good:
@@ -1972,7 +1976,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				for (size_t i = from; i < to; ++i)
 				{
 					const RenderObject& o = out.objects[i];
-					if ((o.castsShadow || o.contributesAO) && !o.isCluster()) parts[b].expand(o.worldBounds);
+					if ((o.castsShadow || o.contributesAO) && !o.isCluster() && !o.backdrop) parts[b].expand(o.worldBounds);
 				}
 			}, "ShadowSceneBox", 1);
 			for (const HE::AABB& p : parts) if (p.isValid()) sceneBox.expand(p);
@@ -2174,6 +2178,22 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 
 namespace HE
 {
+
+std::vector<RenderSection> meshOwnMaterials(const UUID& mesh, const UUID& lod0, ContentManager& cm,
+                                            std::unordered_set<std::string>& missing, UUID& whole)
+{
+	whole = UUID{};
+	const StaticMeshAsset* m = cm.getStaticMesh(mesh);
+	if (!m) return {};
+	std::vector<MeshSection> table = meshSectionsOf(*m), base;
+	if (lod0 != mesh)
+		if (const StaticMeshAsset* m0 = cm.getStaticMesh(lod0)) base = meshSectionsOf(*m0);
+	const MeshSection first = table[0];   // meshSectionsOf never answers an empty table
+	std::vector<RenderSection> out = resolveEntitySlots(std::move(table), std::move(base), nullptr, cm, missing, whole);
+	// A whole draw with a null material shades with the mesh's texture alone, not with the material's graph.
+	if (out.empty() && whole == UUID{}) whole = resolveSectionMaterial(first, cm, missing);
+	return out;
+}
 
 CascadeSphere fitCascadeSphere(float nearD, float farD, float tanHalfFovX, float tanHalfFovY)
 {
@@ -2561,7 +2581,7 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	extractParticleBatches(reg, out, m_particleSpritesCapable);
 	extractPrecipitation(reg, out);
 	if (!m_foliageLod) m_foliageLod = std::make_unique<HE::FoliageLodMemory>();
-	{ HE_PROFILE_SCOPE_N("Extract::foliage"); HE::extractFoliage(reg, out, m_contentManager, m_foliageLod.get()); }
+	{ HE_PROFILE_SCOPE_N("Extract::foliage"); HE::extractFoliage(reg, out, m_contentManager, m_foliageLod.get(), &m_sectionMaterialMissing); }
 	extractSkinnedMeshes(reg, out, m_contentManager, m_sectionMaterialMissing);
 	extractDecals(reg, out);
 	// Ropes are ordinary mesh objects and must land in out.objects before the

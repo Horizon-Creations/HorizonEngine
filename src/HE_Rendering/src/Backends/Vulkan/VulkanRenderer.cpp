@@ -66,6 +66,7 @@
 #endif
 #include <HorizonRendering/SsaoKernel.h>
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
+#include <HorizonRendering/WaterClip.h>
 #include <MaterialGraph/MaterialGraph.h>      // kMatMaxGraphTextures (heTexP0..3)
 
 #ifndef VK_KHR_compute_shader_derivatives
@@ -13877,7 +13878,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             return;
                         }
                         auto drawMatInstance = [&](const glm::mat4& model) {
-                            if (!bindMatSlot(matPipe, viewProj * model, model)) return;
+                            if (!bindMatSlot(matPipe, HE::drawClip(viewProj, model, dc.materialAssetId), model)) return;
                             if (skinDraw)
                             {
                                 const VkBuffer     vbs[2]     = { skinMesh->boneIdVb, skinMesh->boneWgtVb };
