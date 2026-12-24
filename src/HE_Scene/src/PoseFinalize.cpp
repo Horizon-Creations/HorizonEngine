@@ -45,6 +45,7 @@ void refreshMaskCache(AnimationLayerComponent& lc, ContentManager& cm,
 
     lc.resolvedMasks.assign(n, {});
     lc.resolvedMaskIds.assign(n, HE::UUID{});
+    bool missing = false;
     for (size_t i = 0; i < n; ++i)
     {
         lc.resolvedMaskIds[i] = lc.layers[i].maskId;
@@ -62,6 +63,7 @@ void refreshMaskCache(AnimationLayerComponent& lc, ContentManager& cm,
                             lc.layers[i].name.c_str(),
                             static_cast<unsigned long long>(lc.layers[i].maskId.hi),
                             static_cast<unsigned long long>(lc.layers[i].maskId.lo));
+            missing = true;
             lc.resolvedMasks[i].assign(mesh.skeleton.size(), 0.0f);
             continue;
         }
@@ -80,7 +82,7 @@ void refreshMaskCache(AnimationLayerComponent& lc, ContentManager& cm,
     }
 
     lc.resolvedForMeshId = meshId;
-    lc.masksDirty        = false;
+    lc.masksDirty        = missing;   // a mask still streaming in is looked for again next frame
 }
 
 // One layer, onto `pose`. Advances the layer's own playhead, collects its

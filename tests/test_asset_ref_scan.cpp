@@ -439,13 +439,18 @@ TEST_CASE("A scene component's asset id is a reference; an entity id is not")
 		           { { HAsset::CHUNK_ASMG, rawChunk(
 		                 R"({"states":[{"name":"Idle","clip":{"hi":)" + std::to_string(kBigId.hi) +
 		                 R"(,"lo":)" + std::to_string(kBigId.lo) + R"(}}],"transitions":[]})") } });
+		writeAsset(dir.path, "Space.hasset", HE::AssetType::BlendSpace, HE::UUID::generate(),
+		           { { HAsset::CHUNK_BLSP, rawChunk(
+		                 R"({"samples":[{"clipId":{"hi":)" + std::to_string(kBigId.hi) +
+		                 R"(,"lo":)" + std::to_string(kBigId.lo) + R"(},"x":0.0}]})") } });
 
 		HE::AssetRefs::ScanTargets targets;
 		targets.uuids.push_back(kBigId);
 		const HE::AssetRefs::ScanResult res =
 			HE::AssetRefs::findReferrers(targets, requestFor(dir));
 
-		CHECK(res.referrers.size() == 2);
+		CHECK(res.referrers.size() == 3);
+		CHECK(findRef(res, "Space.hasset") != nullptr);
 		const HE::AssetRefs::Referrer* scene = findRef(res, "Big.hescene");
 		REQUIRE(scene != nullptr);
 		CHECK(scene->kind == HE::AssetRefs::RefKind::Uuid);

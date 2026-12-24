@@ -81,6 +81,7 @@ struct ParticleSystemComponent {
     HE::ParticleEmitterConfig authoredConfig;
     HE::UUID                  resolvedFromAssetId;
     bool                       configDirty = true;
+    bool                       configMissing = false; // the asset was not there: resolved again once it is (an editor download)
 
     // ── Legacy migration staging (SceneSerializer only) ─────────────────────────
     // Old scenes serialized the emitter config INLINE on this component (no asset
