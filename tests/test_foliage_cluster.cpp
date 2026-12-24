@@ -14,6 +14,7 @@
 //     buckets rather than instances.
 #include "doctest.h"
 #include "FoliageEntityScatter.h"
+#include "TestFsUtil.h"
 #include "../src/HE_Rendering/src/FoliageExtract.h"
 #include <Renderer/IRenderer.h>
 #include <HorizonRendering/CommandBuffer.h>
@@ -34,6 +35,7 @@
 #include <HorizonScene/Components/TransformComponent.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/DefaultAssets.h>
+#include <MaterialGraph/MaterialGraph.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
@@ -1374,7 +1376,10 @@ TEST_CASE("D3D11, D3D12 and Vulkan read a run's instances in place and prepare t
 		INFO(rel);
 		const std::string text = readFile(dir / rel);
 		REQUIRE(!text.empty());
-		CHECK(countOf(text, "setInstanceSpans(RenderSorter::instanceSpansEnabled())") == 1);
+		// Every GeometryPass a backend runs: the scene's, and Vulkan's second one that splits the Masked objects of
+		// the GI pre-pass.
+		CHECK(countOf(text, "setInstanceSpans(RenderSorter::instanceSpansEnabled())")
+		      == (std::string(rel).find("Vulkan") == 0 ? 2 : 1));
 		CHECK(text.find("instanceTransforms") == std::string::npos);
 		CHECK(countOf(text, "prepareShadowViews(") == 1);
 		CHECK(text.find("batchDepthCasters(") == std::string::npos);       // FrameCull does it, per view
@@ -1421,4 +1426,166 @@ TEST_CASE("The SSAO position pre-pass depth is D32 on D3D11, D3D12 and Vulkan, a
 		for (const auto& [use, n] : s.uses)
 			CHECK_MESSAGE(countOf(text, use) == n, std::string(use));
 	}
+}
+
+// ─── Materials per section ────────────────────────────────────────────────────
+
+namespace
+{
+	// Bark (solid) and leaves (Masked) on one mesh, the way a tree is imported.
+	struct TreeMesh
+	{
+		HE::UUID bark, leaves, card, mesh;
+		explicit TreeMesh(ContentManager& cm)
+		{
+			MaterialAsset ma; ma.type = HE::AssetType::Material;
+			ma.name = "bark"; bark = cm.registerMaterial(ma);
+			ma.name = "leaves"; ma.blendMode = static_cast<uint8_t>(HE::MatBlendMode::Masked); leaves = cm.registerMaterial(ma);
+			ma.name = "card"; card = cm.registerMaterial(ma);
+			mesh = add(cm, { section(0, 3, bark), section(3, 6, leaves) });
+		}
+		static MeshSection section(uint32_t offset, uint32_t count, const HE::UUID& material)
+		{
+			MeshSection s; s.indexOffset = offset; s.indexCount = count; s.materialId = material;
+			return s;
+		}
+		static HE::UUID add(ContentManager& cm, std::vector<MeshSection> sections)
+		{
+			StaticMeshAsset m; m.type = HE::AssetType::StaticMesh; m.name = "tree";
+			m.indices = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+			m.boundsMin[0] = m.boundsMin[1] = m.boundsMin[2] = -0.5f;
+			m.boundsMax[0] = m.boundsMax[1] = m.boundsMax[2] =  0.5f;
+			m.sections = std::move(sections);
+			return cm.registerStaticMesh(m);
+		}
+	};
+
+	// The draws GeometryPass makes of the sorted world, the terrain's own left out.
+	std::vector<DrawCall> foliageDraws(Field& f, const RenderWorld& rw)
+	{
+		std::vector<uint32_t> idx;
+		RenderSorter().sort(rw, {}, idx);
+		CommandBuffer cmds;
+		GeometryPass{}.execute(rw, idx, cmds);
+		std::vector<DrawCall> out;
+		for (const DrawCall& dc : cmds.drawCalls())
+			if (dc.meshAssetId == f.fol().layers[0].meshAssetId
+			    || (!f.fol().layers[0].lods.empty() && dc.meshAssetId == f.fol().layers[0].lods[0].meshAssetId)) out.push_back(dc);
+		return out;
+	}
+}
+
+TEST_CASE("A foliage layer without a material draws each section of its mesh with its own, instanced")
+{
+	Field f(80.0f, 0.2f, 30.0f);
+	const TreeMesh t(f.cm);
+	f.fol().layers[0].meshAssetId = t.mesh;
+	const size_t plants = storeInRange(f, glm::vec3(0.0f, 5.0f, 0.0f)).size();
+	REQUIRE(plants > 100u);
+	for (HE::FoliageMode mode : { HE::FoliageMode::Clusters, HE::FoliageMode::Ordered, HE::FoliageMode::PerInstance })
+	{
+		CAPTURE(static_cast<int>(mode));
+		f.fol().layers[0].materialAssetId = {};
+		{
+			const std::vector<DrawCall> d = foliageDraws(f, extractField(f, camAt({ 0.0f, 5.0f, 0.0f }, { 0.0f, 0.0f, 9.0f }), mode));
+			REQUIRE(d.size() == 2u);   // one per section, however many plants and buckets
+			CHECK(d[0].materialAssetId == t.bark);
+			CHECK(d[0].indexOffset == 0u); CHECK(d[0].indexCount == 3u);
+			CHECK(d[1].materialAssetId == t.leaves);
+			CHECK(d[1].indexOffset == 3u); CHECK(d[1].indexCount == 6u);
+			for (const DrawCall& dc : d) CHECK(dc.instanceTotal() == plants);
+		}
+		// A material on the layer still replaces every section: one draw, as ever.
+		f.fol().layers[0].materialAssetId = t.card;
+		const std::vector<DrawCall> d = foliageDraws(f, extractField(f, camAt({ 0.0f, 5.0f, 0.0f }, { 0.0f, 0.0f, 9.0f }), mode));
+		REQUIRE(d.size() == 1u);
+		CHECK(d[0].materialAssetId == t.card);
+		CHECK(d[0].indexCount == 0u);
+		CHECK(d[0].instanceTotal() == plants);
+	}
+}
+
+TEST_CASE("A foliage mesh with one section draws with that section's material, and a level with its own mesh's")
+{
+	Field f(80.0f, 0.2f, 30.0f);
+	const TreeMesh t(f.cm);
+	FoliageLayer& l = f.fol().layers[0];
+	const HE::UUID card = TreeMesh::add(f.cm, { TreeMesh::section(0, 9, t.card) });
+	const glm::vec3 eye(0.0f, 5.0f, 0.0f);
+	l.meshAssetId = card;
+	{
+		const std::vector<DrawCall> d = foliageDraws(f, extractField(f, camAt(eye, { 0.0f, 0.0f, 9.0f }), HE::FoliageMode::Clusters));
+		REQUIRE(d.size() == 1u);
+		CHECK(d[0].materialAssetId == t.card);   // named, not null: a null material shades without the graph
+	}
+	// Near: the tree's two sections. Far: the card, whole, with its own material although the level names none.
+	l.meshAssetId = t.mesh;
+	l.lods.resize(1);
+	l.lods[0].meshAssetId = card;
+	l.lods[0].distance    = 15.0f;
+	const RenderWorld rw = [&]
+	{
+		RenderExtractor ex; ex.setContentManager(&f.cm); ex.setMaskedShadowsCapable(true);
+		RenderWorld out;
+		const EditorCameraOverride cam = camAt(eye, { 0.0f, 0.0f, 9.0f });
+		ex.extract(f.world, out, 16.0f / 9.0f, &cam);
+		return out;
+	}();
+	size_t near = 0, far = 0;
+	for (const DrawCall& dc : foliageDraws(f, rw))
+	{
+		if (dc.meshAssetId == card) { ++far; CHECK(dc.materialAssetId == t.card); CHECK(dc.indexCount == 0u); }
+		else { ++near; CHECK(dc.materialAssetId == (dc.indexOffset ? t.leaves : t.bark)); }
+	}
+	CHECK(near == 2u);
+	CHECK(far == 1u);
+	// The holes reach the shadow too: the leaves of the tree, all of the card.
+	for (const RenderObject& o : rw.objects)
+	{
+		if (!o.isCluster()) continue;
+		REQUIRE(o.shadowCaster >= 0);
+		const ShadowCaster& c = rw.shadowCasters[static_cast<size_t>(o.shadowCaster)];
+		if (o.meshAssetId == card) { REQUIRE(c.parts.size() == 1u); CHECK(c.parts[0] == ShadowCaster::Part{ 0, 0, t.card }); continue; }
+		REQUIRE(c.parts.size() == 2u);
+		CHECK(c.parts[0] == ShadowCaster::Part{ 0, 3, {} });
+		CHECK(c.parts[1] == ShadowCaster::Part{ 3, 6, t.leaves });
+	}
+}
+
+TEST_CASE("A standing camera's foliage takes up a section material that arrives late")
+{
+	const fs::path root = fs::temp_directory_path() / "he_test_foliage_sections_late";
+	he_test::removeAllQuiet(root);
+	fs::create_directories(root);
+	{
+		ContentManager cm(root.string());
+		Field f(80.0f, 0.2f, 30.0f);
+		MeshSection a = TreeMesh::section(0, 3, {}), b = TreeMesh::section(3, 6, {});
+		a.materialPath = "late.hasset";
+		f.fol().layers[0].meshAssetId = TreeMesh::add(cm, { a, b });
+		RenderExtractor ex;
+		const EditorCameraOverride cam = camAt({ 0.0f, 5.0f, 0.0f }, { 0.0f, 0.0f, 9.0f });
+		auto slot0 = [&]
+		{
+			ex.setContentManager(&cm);
+			RenderWorld rw;
+			ex.extract(f.world, rw, 1.0f, &cam);
+			for (const RenderObject& o : rw.objects)
+				if (o.isCluster()) { REQUIRE(o.sections.size() == 2u); return o.sections[0].materialAssetId; }
+			REQUIRE(false);
+			return HE::UUID{};
+		};
+		for (int i = 0; i < 3; ++i) CHECK(slot0() == HE::UUID{});
+		CHECK(HE::lastFoliageExtractStats().replayed);
+		{
+			ContentManager other(root.string());
+			MaterialAsset m; m.type = HE::AssetType::Material; m.name = "late"; m.path = "late.hasset";
+			REQUIRE(other.saveAsset(m));
+		}
+		cm.noteContentChanged();
+		const HE::UUID found = slot0();
+		CHECK(found != HE::UUID{});
+		CHECK(found == cm.idForPath("late.hasset"));
+	}
+	he_test::removeAllQuiet(root);
 }

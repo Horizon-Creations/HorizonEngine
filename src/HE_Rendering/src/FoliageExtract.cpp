@@ -12,10 +12,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace HE
@@ -220,10 +222,40 @@ namespace
         return std::min(count, static_cast<uint32_t>(static_cast<double>(density) * count + 0.5));
     }
 
+    // What a mesh draws with when neither the level nor the layer names a material, looked up once per
+    // extract: a tile landscape has one layer component per tile, all over the same few meshes. A deque,
+    // because the levels point into it.
+    struct OwnMaterials
+    {
+        HE::UUID mesh, lod0;
+        HE::UUID whole;                        // the material of a mesh with one section
+        std::vector<RenderSection> sections;   // the slots of one with several
+    };
+
+    struct OwnMaterialCache
+    {
+        ContentManager*                  cm = nullptr;
+        std::unordered_set<std::string>* missing = nullptr;
+        std::deque<OwnMaterials>         entries;
+
+        const OwnMaterials* of(const HE::UUID& mesh, const HE::UUID& lod0)
+        {
+            if (!cm) return nullptr;
+            for (const OwnMaterials& o : entries)
+                if (o.mesh == mesh && o.lod0 == lod0) return &o;
+            OwnMaterials& o = entries.emplace_back();
+            o.mesh     = mesh;
+            o.lod0     = lod0;
+            o.sections = meshOwnMaterials(mesh, lod0, *cm, *missing, o.whole);
+            return &o;
+        }
+    };
+
     struct Level
     {
         HE::UUID mesh;
         HE::UUID material;
+        const std::vector<RenderSection>* sections = nullptr;   // the mesh's own slots; null = the mesh draws whole with `material`
         float    from    = 0.0f;   // m, ground plane, for a mean-scale plant (Levels::seen): where the level starts
         float    density = 1.0f;
         Reach    reach;
@@ -315,8 +347,9 @@ namespace
     // `parentScale` is parentYScale() of the layer's InstanceBlock: factorLo/factorHi bound
     // plantScaleOf() (layer scale times parent scale), so whole() must divide by the same
     // parent scale or it bounds a quantity the per-instance paths never compute.
-    Levels levelsOf(const FoliageLayer& fol, const ContentManager* cm, float parentScale)
+    Levels levelsOf(const FoliageLayer& fol, OwnMaterialCache& own, float parentScale)
     {
+        const ContentManager* cm = own.cm;
         Levels L;
         L.lv[0].mesh     = fol.meshAssetId;
         L.lv[0].material = fol.materialAssetId;
@@ -349,6 +382,15 @@ namespace
             l.from     = std::max(0.0f, d.distance);
             l.density  = d.density;
             l.reach    = l.mesh == fol.meshAssetId ? L.lv[0].reach : reachOf(fol, meshLocalBounds(cm, l.mesh));
+        }
+        for (int k = 0; k < L.n; ++k)
+        {
+            Level& l = L.lv[k];
+            if (l.material != HE::UUID{}) continue;
+            const OwnMaterials* o = own.of(l.mesh, fol.meshAssetId);
+            if (!o) continue;
+            l.material = o->whole;
+            if (!o->sections.empty()) l.sections = &o->sections;
         }
         // The loader sorts the levels; the inspector may not while a distance is dragged.
         std::stable_sort(L.lv + 1, L.lv + L.n, [](const Level& a, const Level& b) { return a.from < b.from; });
@@ -385,6 +427,7 @@ namespace
                 RenderObject obj;
                 obj.meshAssetId     = L.lv[level].mesh;
                 obj.materialAssetId = L.lv[level].material;
+                if (L.lv[level].sections) obj.sections = *L.lv[level].sections;
                 obj.transform       = inst;
                 // Real bounds are filled in by the backend mesh-resolve refine; leave them invalid
                 // here so a not-yet-resident instance stays visible instead of being culled against
@@ -446,6 +489,7 @@ namespace
             RenderObject obj;
             obj.meshAssetId     = lv.mesh;
             obj.materialAssetId = lv.material;
+            if (lv.sections) obj.sections = *lv.sections;
             obj.transform       = block.world(0);
             obj.worldBounds     = HE::AABB{};          // never culled: every pass draws the whole, ordered list
             obj.entityId        = static_cast<uint32_t>(e);
@@ -668,6 +712,7 @@ namespace
                 RenderObject obj;
                 obj.meshAssetId     = L.lv[level].mesh;
                 obj.materialAssetId = L.lv[level].material;
+                if (L.lv[level].sections) obj.sections = *L.lv[level].sections;
                 obj.transform       = block.world(0);          // the first instance: what a cluster-unaware reader draws
                 obj.worldBounds     = bounds;
                 obj.entityId        = static_cast<uint32_t>(P.entity);
@@ -752,6 +797,13 @@ namespace
             const Level& l = P.L.lv[k];
             key.push_back(l.mesh.hi); key.push_back(l.mesh.lo);
             key.push_back(l.material.hi); key.push_back(l.material.lo);
+            key.push_back(l.sections ? l.sections->size() : 0);
+            if (l.sections)
+                for (const RenderSection& s : *l.sections)
+                {
+                    key.push_back((static_cast<uint64_t>(s.indexOffset) << 32) | s.indexCount);
+                    key.push_back(s.materialAssetId.hi); key.push_back(s.materialAssetId.lo);
+                }
             key.push_back(bitsOf(l.from)); key.push_back(bitsOf(l.density));
             key.push_back(l.reach.known ? 1u : 0u);
             key.push_back(bitsOf(l.reach.horizontal)); key.push_back(bitsOf(l.reach.below)); key.push_back(bitsOf(l.reach.above));
@@ -841,7 +893,8 @@ const FoliageExtractStats& lastFoliageExtractStats()
     return t_stats;
 }
 
-void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager* cm, FoliageLodMemory* memory)
+void extractFoliage(entt::registry& reg, RenderWorld& out, ContentManager* cm, FoliageLodMemory* memory,
+                    std::unordered_set<std::string>* missingMaterials)
 {
     // Its own scope: the foliage share of RenderExtractor::extract, which scaled with
     // every cached instance before clusters and now scales with the buckets in range.
@@ -852,6 +905,8 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
     const HE::ActiveFilter active(reg);
     const glm::vec3 cam = out.camera.position;
     if (memory) ++memory->frame;
+    std::unordered_set<std::string> localMissing;
+    OwnMaterialCache own{ cm, missingMaterials ? missingMaterials : &localMissing, {} };
 
     // The instances of the buckets the draw distance cuts through, filtered one by one.
     // One vector for the whole frame; every such cluster is a range of it. Created on
@@ -893,7 +948,7 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
             layer.parent   = parent;
             layer.kind     = InstanceBlock::classify(parent);
 
-            const Levels L       = levelsOf(fol, cm, parentYScale(layer));
+            const Levels L       = levelsOf(fol, own, parentYScale(layer));
             const bool   leveled = L.n > 1;
 
             if (mode == FoliageMode::PerInstance)

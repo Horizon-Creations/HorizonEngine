@@ -5017,16 +5017,20 @@ float2 main(In i) : SV_Target
     }
 
     void createMaterialResources();
+    enum class MaskedPass { None, Shadow, Gi };   // `frag` is a material's mask alone, for this pass's targets
     ID3D12PipelineState* GetOrBuildMaterialPSO(uint64_t hash, const std::string& frag,
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
                                                bool hdr, bool transparent, bool gbuffer = false,
-                                               bool instanced = false, bool skinned = false, bool shadow = false);
+                                               bool instanced = false, bool skinned = false,
+                                               MaskedPass maskedPass = MaskedPass::None);
 
-    // ── Masked materials in the shadow pass ──────────────────────────────────
+    // ── Masked materials in the shadow pass and the GI pre-pass ──────────────
     // The holes of a Masked material are holes in its shadow: such a part of a caster (ShadowCaster::Part) is drawn with
     // the material's own mask (MaterialShaderLibrary::maskedDepthFragment), always through the instanced twin. One entry
     // per material and shadow pass, so every cascade shares its descriptor block; pso null = the part casts solid.
+    // The GI pre-pass draws its Masked surfaces the same way, position and normal behind the mask: drawn solid, a tree
+    // card received the ray-traced sun shadow on its whole rectangle.
     struct ShadowMat
     {
         ID3D12PipelineState* pso = nullptr;
@@ -5034,18 +5038,20 @@ float2 main(In i) : SV_Target
         bool                 textured = false;
         float                params[HE::kMatParamFloats] = {};
     };
-    std::unordered_map<HE::UUID, ShadowMat> m_shadowMats;
-    // The shadow pass may take half of the graph-material rings; the scene's own draws come after it and need the rest.
+    std::unordered_map<HE::UUID, ShadowMat> m_shadowMats, m_giMaskMats;   // one per pass, cleared where it starts
+    // The two passes may take half of the graph-material rings; the scene's own draws come after them and need the rest.
     static constexpr UINT k_shadowMatMaxDraws = k_matMaxDraws / 2;
-    const ShadowMat& shadowMaterial(ID3D12GraphicsCommandList* cl, const HE::UUID& id, ContentManager* cm)
+    const ShadowMat& shadowMaterial(ID3D12GraphicsCommandList* cl, const HE::UUID& id, ContentManager* cm, bool gi = false)
     {
-        const auto [it, fresh] = m_shadowMats.try_emplace(id);
+        const auto [it, fresh] = (gi ? m_giMaskMats : m_shadowMats).try_emplace(id);
         ShadowMat& s = it->second;
         UINT& cur = m_matSrvCursor[frameIndex];
         if (!fresh || !m_matReady || !cm || cur >= k_shadowMatMaxDraws) return s;
         uint64_t hash = 0; std::string frag, vert;
-        if (!m_matShaderLib.resolveMaskedDepthShaders(*cm, id, hash, frag, vert)) return s;
-        s.pso = GetOrBuildMaterialPSO(hash, frag, vert, nullptr, false, false, /*gbuffer=*/true, /*instanced=*/true, /*skinned=*/false, /*shadow=*/true);
+        if (!(gi ? m_matShaderLib.resolveMaskedGiShaders(*cm, id, /*receiverPbr=*/true, hash, frag, vert)
+                 : m_matShaderLib.resolveMaskedDepthShaders(*cm, id, hash, frag, vert))) return s;
+        s.pso = GetOrBuildMaterialPSO(hash, frag, vert, nullptr, false, false, /*gbuffer=*/true, /*instanced=*/true, /*skinned=*/false,
+                                      gi ? MaskedPass::Gi : MaskedPass::Shadow);
         if (!s.pso) return s;
 
         const uint32_t arrays = HE::matGlslTextureArrayMask(frag);
@@ -5069,7 +5075,8 @@ float2 main(In i) : SV_Target
     }
     // One masked part of a caster run, drawn at `clip`. The material root signature, heap and lighting are bound.
     void drawMaskedDepth(ID3D12GraphicsCommandList* cl, const ShadowMat& s, const std::vector<float>& paramOverride,
-                         const glm::mat4& clip, const InstanceRun& run, UINT indexCount, UINT startIndex)
+                         const glm::mat4& clip, const InstanceRun& run, UINT indexCount, UINT startIndex,
+                         const glm::vec4& pbr = { 0.0f, 0.5f, 1.0f, 0.0f })
     {
         UINT& cur = m_matDrawCursor[frameIndex];
         InstSlice sl;
@@ -5077,7 +5084,7 @@ float2 main(In i) : SV_Target
         if (!allocInstances(frameIndex, run.size(), sl)) return;   // the arena says so itself
         const UINT64 at = static_cast<UINT64>(cur++) * k_matSlot;
         struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{   // the scene draws' U block
-            clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+            clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), pbr };
         static_assert(sizeof(u) == 176, "material U block must be std140 176 B");
         std::memcpy(m_matObjPtr[frameIndex] + at, &u, sizeof(u));
         std::memcpy(m_matParamPtr[frameIndex] + at, s.params, sizeof(s.params));
@@ -11302,6 +11309,9 @@ float2 main(In i) : SV_Target
 
             const D3D12_GPU_VIRTUAL_ADDRESS ringBase = giGBufObjRing[fi]->GetGPUVirtualAddress();
             UINT gbufIdx = 0;
+            m_giMaskMats.clear();
+            struct MaskedDraw { const DrawCall* dc; const GpuMesh* mesh; const ShadowMat* mat; D3D12IndexRange range; };
+            std::vector<MaskedDraw> maskedDraws;   // after the solid ones: one switch of the root signature
             for (const DrawCall* dc : opaqueDCs)
             {
                 if (!dc->contributesAO) continue; // precip/particles don't shade the mask
@@ -11310,6 +11320,13 @@ float2 main(In i) : SV_Target
                 if (!m.indexCount) continue;
                 const D3D12IndexRange range = DrawIndexRange(*dc, m.indexCount); // section or whole
                 if (!range.count) continue;
+                if (mesh && dc->materialAssetId != HE::UUID{} && HE::MaterialShaderLibrary::maskedShadowsOn()
+                    && m_matDrawCursor[fi] + maskedDraws.size() < k_shadowMatMaxDraws)
+                    if (const ShadowMat& mat = shadowMaterial(cl, dc->materialAssetId, cm, /*gi=*/true); mat.pso)
+                    {
+                        maskedDraws.push_back({ dc, mesh, &mat, range });
+                        continue;
+                    }
                 cl->IASetVertexBuffers(0, 1, &m.vbv);
                 cl->IASetIndexBuffer(&m.ibv);
                 auto drawOne = [&](const glm::mat4& t)
@@ -11364,6 +11381,24 @@ float2 main(In i) : SV_Target
                     inst.forEach(drawOne);
                 else
                     drawOne(dc->transform);
+            }
+            if (!maskedDraws.empty())
+            {
+                ID3D12DescriptorHeap* mheaps[] = { m_matSrvHeap.Get() };
+                cl->SetDescriptorHeaps(1, mheaps);
+                cl->SetGraphicsRootSignature(m_matRootSig.Get());
+                const D3D12_GPU_VIRTUAL_ADDRESS lightVA = m_matLightCB[fi]->GetGPUVirtualAddress();
+                cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootLightCB, lightVA);
+                cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootLightCBVS, lightVA);
+                for (const MaskedDraw& d : maskedDraws)
+                {
+                    cl->IASetVertexBuffers(0, 1, &d.mesh->vbv);
+                    cl->IASetIndexBuffer(&d.mesh->ibv);
+                    const InstanceRun batch = d.dc->instanceRun();
+                    drawMaskedDepth(cl, *d.mat, d.dc->paramOverride, viewProj,
+                                    batch.size() ? batch : InstanceRun(nullptr, 0, &d.dc->transform, 1),
+                                    d.range.count, d.range.start, glm::vec4(d.dc->metallic, d.dc->roughness, 1.0f, 0.0f));
+                }
             }
             // The tile landscape's ground (Thema 326): its pixels get a position and a normal, so the shadow rays below
             // start from them and the ground takes the ray-traced sun shadow like any mesh. It leaves its own root
@@ -12612,7 +12647,7 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
                                                               const std::string& vertBody,
                                                               const MaterialShaderVariant* precompiled,
                                                               bool hdr, bool transparent, bool gbuffer,
-                                                              bool instanced, bool skinned, bool shadow)
+                                                              bool instanced, bool skinned, MaskedPass maskedPass)
 {
     // Cache key mixes the shader hash with the render-target + blend variant so LDR (RGBA8) /
     // HDR (RGBA16F) / opaque / transparent PSOs never collide (same constants as Vulkan A4).
@@ -12629,8 +12664,9 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     if (m_tessSupported && !skinned)
         if (auto it = m_tessDispByKey.find(hash); it != m_tessDispByKey.end()) disp = &it->second;
     if (gbuffer) { precompiled = nullptr; transparent = false; hash ^= 0x6742756666657231ULL; }
-    // `shadow`: `frag` is that tail cut off behind its mask (resolveMaskedDepthShaders, its own
-    // hash), drawn into a shadow map: no colour target, depthPSO's bias.
+    // `maskedPass`: `frag` is that tail cut off behind its mask, with a hash of its own. Shadow
+    // (resolveMaskedDepthShaders): into a shadow map, no colour target, depthPSO's bias. Gi
+    // (resolveMaskedGiShaders): into the GI pre-pass's position and normal.
     // `instanced` (Thema 182, 2f): the twin with the material's instanced vertex
     // (customVertexInstanced / standardVertexInstanced) that draws a GeometryPass
     // batch in ONE call, the model per instance at TEXCOORD4..7 from the instance
@@ -12842,7 +12878,14 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets      = 1;
     pd.RTVFormats[0]         = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
-    if (shadow)
+    if (maskedPass == MaskedPass::Gi)
+    {
+        pd.NumRenderTargets = 2;   // giGBufPSO's targets
+        pd.RTVFormats[0]    = kGiGBufPosFormat;
+        pd.RTVFormats[1]    = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        pd.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    }
+    else if (maskedPass == MaskedPass::Shadow)
     {
         pd.NumRenderTargets = 0;
         pd.RTVFormats[0]    = DXGI_FORMAT_UNKNOWN;
@@ -12922,8 +12965,10 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     if (skinned)
         HE_LOG_INFO(RHI, "%s", "D3D12Renderer: built a SKINNED material twin");
     if (instanced)
-        HE_LOG_INFO(RHI, "%s", shadow
+        HE_LOG_INFO(RHI, "%s", maskedPass == MaskedPass::Shadow
             ? "D3D12Renderer: built a masked shadow material PSO"
+            : maskedPass == MaskedPass::Gi
+            ? "D3D12Renderer: built a masked GI pre-pass material PSO"
             : gbuffer
             ? "D3D12Renderer: built an INSTANCED G-buffer material twin (one draw per batch)"
             : "D3D12Renderer: built an INSTANCED material twin (one draw per batch)");

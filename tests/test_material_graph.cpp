@@ -630,6 +630,26 @@ TEST_CASE("Blend modes: opaque forces alpha 1, masked discards, translucent feed
 	const auto& depth = lib.fragment(0x3A5C, cut, HE::MaterialShaderLibrary::Backend::HLSL);
 	CHECK_MESSAGE(depth.ok, depth.log);
 	CHECK(depth.source.find("discard") != std::string::npos);
+	// The GI pre-pass's: position and normal behind the same mask, on every compile target the pass has.
+	for (const bool pbr : { false, true })
+	{
+		CAPTURE(pbr);
+		const std::string gi = HE::MaterialShaderLibrary::maskedGiFragment(msk.glslGBuffer, pbr);
+		const size_t mask = gi.find("< 0.330000) discard;");
+		REQUIRE(mask != std::string::npos);
+		CHECK(gi.find("oGiPos  = vec4(vWorldPos", mask) != std::string::npos);
+		// The normal the material shades with, not the triangle's (a card lit from above must not go black with its plane).
+		const size_t heN = gi.find("vec3 heN = ", mask);
+		REQUIRE(heN != std::string::npos);
+		CHECK(gi.find("oGiNorm = vec4(normalize(heN)", heN) != std::string::npos);
+		CHECK(gi.find("oGB") == std::string::npos);
+		for (const auto target : { HE::MaterialShaderLibrary::Backend::HLSL, HE::MaterialShaderLibrary::Backend::SpirV })
+		{
+			const auto& c = lib.fragment(pbr ? 0x3A5E : 0x3A5D, gi, target);
+			CHECK_MESSAGE(c.ok, c.log);
+		}
+	}
+	CHECK(HE::MaterialShaderLibrary::maskedGiFragment(HE::generateFragment(makeG(0.0f)).glslGBuffer, true).empty());
 
 	const HE::MatShaderGen trn = HE::generateFragment(makeG(2.0f));
 	CHECK(trn.glsl.find("discard") == std::string::npos);
@@ -6983,6 +7003,23 @@ TEST_CASE("D3D12: the deferred resolve and G-buffer PSOs build against their sig
 		const HRESULT hr = w.device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso));
 		const std::string why = drainInfoQueue(w);
 		CHECK_MESSAGE(SUCCEEDED(hr), "masked shadow PSO failed, hr=", hr, ": ", why);
+
+		// The GI pre-pass's twin: the same vertex, position and normal as targets, the U block read by the pixel shader too.
+		const std::string gi = MSL::maskedGiFragment(HE::generateFragment(g).glslGBuffer, /*receiverPbr=*/true);
+		const auto& gf = lib.fragment(std::hash<std::string>{}(gi), gi, B::HLSL);
+		REQUIRE_MESSAGE(gf.ok, gf.log);
+		CHECK_MESSAGE(gf.source.find("register(b1)") != std::string::npos, gf.source);
+		ComPtr<ID3DBlob> gps = fxcBlob(gf.source, "ps_5_0", err);
+		REQUIRE_MESSAGE(gps.Get() != nullptr, "masked GI fragment: ", err);
+		pd.PS               = { gps->GetBufferPointer(), gps->GetBufferSize() };
+		pd.NumRenderTargets = 2;
+		pd.RTVFormats[0]    = DXGI_FORMAT_R32G32B32A32_FLOAT;
+		pd.RTVFormats[1]    = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		for (int i = 0; i < 2; ++i) pd.BlendState.RenderTarget[i].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+		ComPtr<ID3D12PipelineState> giPso;
+		const HRESULT ghr = w.device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&giPso));
+		const std::string gwhy = drainInfoQueue(w);
+		CHECK_MESSAGE(SUCCEEDED(ghr), "masked GI PSO failed, hr=", ghr, ": ", gwhy);
 	}
 }
 

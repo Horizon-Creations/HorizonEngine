@@ -2160,6 +2160,22 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 namespace HE
 {
 
+std::vector<RenderSection> meshOwnMaterials(const UUID& mesh, const UUID& lod0, ContentManager& cm,
+                                            std::unordered_set<std::string>& missing, UUID& whole)
+{
+	whole = UUID{};
+	const StaticMeshAsset* m = cm.getStaticMesh(mesh);
+	if (!m) return {};
+	std::vector<MeshSection> table = meshSectionsOf(*m), base;
+	if (lod0 != mesh)
+		if (const StaticMeshAsset* m0 = cm.getStaticMesh(lod0)) base = meshSectionsOf(*m0);
+	const MeshSection first = table[0];   // meshSectionsOf never answers an empty table
+	std::vector<RenderSection> out = resolveEntitySlots(std::move(table), std::move(base), nullptr, cm, missing, whole);
+	// A whole draw with a null material shades with the mesh's texture alone, not with the material's graph.
+	if (out.empty() && whole == UUID{}) whole = resolveSectionMaterial(first, cm, missing);
+	return out;
+}
+
 CascadeSphere fitCascadeSphere(float nearD, float farD, float tanHalfFovX, float tanHalfFovY)
 {
 	// Sphere through the slice's near + far corner rings, centre on view axis.
@@ -2546,7 +2562,7 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	extractParticleBatches(reg, out, m_particleSpritesCapable);
 	extractPrecipitation(reg, out);
 	if (!m_foliageLod) m_foliageLod = std::make_unique<HE::FoliageLodMemory>();
-	{ HE_PROFILE_SCOPE_N("Extract::foliage"); HE::extractFoliage(reg, out, m_contentManager, m_foliageLod.get()); }
+	{ HE_PROFILE_SCOPE_N("Extract::foliage"); HE::extractFoliage(reg, out, m_contentManager, m_foliageLod.get(), &m_sectionMaterialMissing); }
 	extractSkinnedMeshes(reg, out, m_contentManager, m_sectionMaterialMissing);
 	extractDecals(reg, out);
 	// Ropes are ordinary mesh objects and must land in out.objects before the
