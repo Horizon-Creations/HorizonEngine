@@ -4171,6 +4171,9 @@ void GameApplication::OnShutdown()
 	m_sceneStreamToken.cancel();
 	m_pendingStreamToken.cancel();
 	cancelZoneStreaming();
+	// Waited for here, while its thread is alive: the probe's own destructor runs at the process's end, when Windows has
+	// already ended every other thread, and a game quit in its first second or two stayed as a process without a window.
+	HE::Integrity::IntegrityProbe::instance().reset();
 
 	// Stop audio first: sounds reference asset PCM the ContentManager owns.
 	m_audioEngine.shutdown();
