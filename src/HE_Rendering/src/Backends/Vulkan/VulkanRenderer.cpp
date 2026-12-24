@@ -220,11 +220,11 @@ void VulkanRenderer::Initialize(HE::Window* window)
     m_sdlWindow = window->GetNativeWindow();
     HE::StreamlineDlss::StopOnFailure stopDlssOnThrow;
     createInstance();       HE_LOG_INFO(RHI, "%s", "VulkanRenderer: instance created");
-    HE::startupPulse(0.42f);
+    HE::startupPulse(0.25f);   // the fractions are measured (NVIDIA, Streamline on its own thread)
     createSurface();        HE_LOG_INFO(RHI, "%s", "VulkanRenderer: surface created");
     pickPhysicalDevice();   HE_LOG_INFO(RHI, "%s", "VulkanRenderer: physical device selected");
     createDevice();         HE_LOG_INFO(RHI, "%s", "VulkanRenderer: logical device created");
-    HE::startupPulse(0.89f);
+    HE::startupPulse(0.65f);
     createPipelineCache();  // before the first vkCreate*Pipelines (REN-808)
     gpuTimerInit();
     createSwapchain(window->GetWidth(), window->GetHeight()); HE_LOG_INFO(RHI, "%s", "VulkanRenderer: swapchain created");

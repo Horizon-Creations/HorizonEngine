@@ -286,6 +286,8 @@ namespace HE
 		// closed splash swallows setStatus, so splashStatus() stays callable.
 		SplashScreen               m_splash;
 		SplashLife                 m_splashLife;
+		double                     m_splashRunOutAt   = -1.0;   // when the bar began its way to the end, see stepSplash
+		float                      m_splashRunOutFrom = 0.0f;
 		uint32_t                   m_splashWindowId = 0;   // kept after it closed, see splashTakesEvent
 		Input                      m_input;
 		GameLogicLoader            m_logicLoader;

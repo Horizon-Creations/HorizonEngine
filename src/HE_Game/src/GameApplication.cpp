@@ -881,9 +881,9 @@ void GameApplication::OnInit()
 	// an A/B memory comparison.
 	contentManager().setReleaseCpuPixelsAfterUpload(std::getenv("HE_KEEP_CPU_PIXELS") == nullptr);
 
-	// The loading bar's steps in here (Run() gives OnInit 0.38 to 0.46); the names
+	// The loading bar's steps in here (Run() gives OnInit 0.28 to 0.55); the names
 	// show on the panel form of the splash only.
-	splashStatus("Opening the game data", 0.39f);
+	splashStatus("Opening the game data", 0.28f);
 	if (contentManager().mountPak(pakPath, pakKey))
 	{
 		HE_LOG_INFO(Core, "%s",
@@ -1516,7 +1516,7 @@ void GameApplication::OnInit()
 
 	// GameInstance OnInit fires before any scene. Its UI (m_widgets) and objects
 	// are app-level, so they're up from frame one and survive scene loads.
-	splashStatus("Loading the scene", 0.40f);
+	splashStatus("Loading the scene", 0.29f);
 	m_gameInstance.fireInit();
 
 	SceneSerializer serializer;
@@ -1651,7 +1651,7 @@ void GameApplication::OnInit()
 
 	// ECS gameplay scripts (Lua/Python): the packaged game drives them exactly like
 	// the editor's play mode, so a shipped game behaves like PIE.
-	splashStatus("Starting the scripts", 0.45f);
+	splashStatus("Starting the scripts", 0.35f);
 	startScripts();
 
 	// Level script "OnLevelLoaded" fires once the world + scripts are up; the

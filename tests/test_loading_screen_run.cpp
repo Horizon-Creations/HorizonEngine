@@ -4,6 +4,7 @@
 #include <Diagnostics/GlobalState.h>
 #include <Diagnostics/Log.h>
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <stdexcept>
@@ -37,6 +38,7 @@ namespace
 		int                                     focusLost = 0;
 		bool                                    eventDriven = false;
 
+		using HE::Application::loadingScreenUp;
 		using HE::Application::holdLoadingScreen;
 		using HE::Application::setLoadingProgress;
 		using HE::Application::window;
@@ -133,19 +135,19 @@ TEST_CASE("Loading picture: up until the application is on screen, and it hears 
 	REQUIRE(stage.ok);
 	LoadingApp app(stage.exe());
 	bool ownWindow = false, windowBehindShown = false, gone = false;
-	int  focusLostUnderIt = -1;
+	int  focusLostUnderIt = -1, goneAt = 0;
 	app.onFrame = [&](LoadingApp& a, int frame)
 	{
+		SDL_Delay(20);                        // the bar takes a moment to its end
 		if (frame == 1)
 		{
 			ownWindow         = a.splashWindow() != nullptr;
 			windowBehindShown = !(SDL_GetWindowFlags(a.window()->GetNativeWindow()) & SDL_WINDOW_HIDDEN);
-			a.pressKey(SDLK_A);               // polled by frame 2, still under the picture
 		}
-		if (frame == 2)
+		if (a.loadingScreenUp())
 		{
 			focusLostUnderIt = a.focusLost;
-			a.pressKey(SDLK_B);               // in the queue when the picture goes
+			a.pressKey(SDLK_B);               // polled under the picture, and once in the queue when it goes
 			if (SDL_Window* splash = a.splashWindow())
 			{
 				// What Windows does then: the picture loses the focus to the application, and
@@ -156,16 +158,20 @@ TEST_CASE("Loading picture: up until the application is on screen, and it hears 
 				SDL_PushEvent(&e);
 			}
 		}
-		if (frame == 3)
+		else if (goneAt == 0)
 		{
-			gone = a.splashWindow() == nullptr;
+			goneAt = frame;
+			gone   = a.splashWindow() == nullptr;
 			a.pressKey(SDLK_C);
 		}
-		if (frame == 5) a.Quit();
+		else if (frame == goneAt + 2) a.Quit();
 	};
 	CHECK(app.Run() == 0);
-	REQUIRE(app.up.size() == 5);
-	CHECK(app.up == std::vector<bool>{ true, true, false, false, false });
+	// Two quick frames, 0.15 s for the end of the bar, one frame in which it is full.
+	CHECK(goneAt >= 5);
+	CHECK(goneAt <= 30);
+	REQUIRE(app.up.size() == static_cast<size_t>(goneAt) + 2);
+	for (int i = 0; i < goneAt - 1; ++i) CHECK(app.up[i]);
 	CHECK(app.keysHeard == std::vector<SDL_Keycode>{ SDLK_C });
 	CHECK(gone);
 	if (!HE::hiddenWindowRequested())
@@ -187,18 +193,53 @@ TEST_CASE("Loading picture: the game holds it and lets it go")
 	Stage stage;
 	REQUIRE(stage.ok);
 	LoadingApp app(stage.exe());
+	int goneAt = 0;
 	app.onInit  = [](LoadingApp& a) { a.holdLoadingScreen(true); };
-	app.onFrame = [](LoadingApp& a, int frame)
+	app.onFrame = [&](LoadingApp& a, int frame)
 	{
 		a.setLoadingProgress(frame / 20.0f);
 		if (frame == 20) a.holdLoadingScreen(false);
-		if (frame == 22) a.Quit();
+		if (goneAt == 0 && !a.loadingScreenUp()) { goneAt = frame; a.Quit(); }
 	};
 	CHECK(app.Run() == 0);
-	REQUIRE(app.up.size() == 22);
-	for (int i = 0; i < 20; ++i) CHECK(app.up[i]);
-	CHECK_FALSE(app.up[20]);
-	CHECK_FALSE(app.up[21]);
+	CHECK(goneAt > 20);
+	CHECK(goneAt <= 22);   // the game had the bar at its end already: nothing left to wait for
+}
+
+TEST_CASE("Loading picture: the bar is full before the picture goes, and only then")
+{
+	Stage stage;
+	REQUIRE(stage.ok);
+	// Every picture that is painted, as files: the one place that shows what the player saw.
+	const std::string dump = (stage.dir / "p.bmp").string();
+	SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "HE_SPLASH_DUMP", dump.c_str(), true);
+	LoadingApp app(stage.exe());
+	app.onFrame = [](LoadingApp& a, int) { SDL_Delay(30); if (!a.loadingScreenUp()) a.Quit(); };
+	CHECK(app.Run() == 0);
+	SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "HE_SPLASH_DUMP");
+
+	std::vector<float> bar;   // how much of it was white, picture by picture
+	for (int i = 0;; ++i)
+	{
+		SDL_Surface* const shot = SDL_LoadBMP((stage.dir / ("p" + std::to_string(i) + ".bmp")).string().c_str());
+		if (!shot) break;
+		const HE::SplashLayout l = HE::splashLayout(shot->w, shot->h, 1.0f, 0, 0);
+		int white = 0, all = 0;
+		for (int x = static_cast<int>(l.bar.x) + 1; x < static_cast<int>(l.bar.x + l.bar.w) - 1; ++x, ++all)
+		{
+			Uint8 r = 0, g = 0, b = 0, a = 0;
+			SDL_ReadSurfacePixel(shot, x, static_cast<int>(l.bar.y + l.bar.h * 0.5f), &r, &g, &b, &a);
+			white += g > 200;
+		}
+		bar.push_back(static_cast<float>(white) / static_cast<float>(all));
+		SDL_DestroySurface(shot);
+	}
+	REQUIRE(bar.size() > 5);
+	CHECK(std::is_sorted(bar.begin(), bar.end()));            // never back
+	CHECK(bar.back() == doctest::Approx(1.0f));
+	CHECK(bar[bar.size() - 2] < 1.0f);                        // it is not full for long
+	CHECK(bar[bar.size() - 2] > bar[bar.size() - 4]);         // ... and it ran there, it did not jump
+	CHECK(bar[1] < 0.3f);
 }
 
 TEST_CASE("Loading picture: covers the window exactly, and goes where the player puts it")
@@ -349,13 +390,15 @@ TEST_CASE("Loading picture: an application that draws on events only does not st
 	REQUIRE(stage.ok);
 	LoadingApp app(stage.exe());
 	app.eventDriven = true;
-	app.onFrame = [](LoadingApp& a, int frame)
+	int goneAt = 0;
+	app.onFrame = [&](LoadingApp& a, int frame)
 	{
-		if (frame == 1) SDL_Delay(1100);   // past the second in which such an app always draws
-		if (frame == 5) a.Quit();
+		SDL_Delay(frame == 1 ? 1100 : 10);   // past the second in which such an app always draws
+		if (goneAt == 0 && !a.loadingScreenUp()) { goneAt = frame; a.Quit(); }
 	};
 	CHECK(app.Run() == 0);
-	CHECK(app.up == std::vector<bool>{ true, true, true, false, false });
+	CHECK(goneAt >= 4);
+	CHECK(goneAt < 60);
 }
 
 TEST_CASE("Splash panel: gone after the first presented frame, not before it")

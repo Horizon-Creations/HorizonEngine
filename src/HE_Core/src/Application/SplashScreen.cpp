@@ -169,9 +169,9 @@ SplashLayout splashLayout(int width, int height, float density, int pictureW, in
 	l.bar.h = std::max(std::round(3.0f * S), std::round(H / 360.0f));
 	l.bar.x = margin;
 	l.bar.y = std::round(H - margin - l.bar.h);
-	l.textPx       = std::round(std::max(14.0f * S, H / 50.0f));
+	l.textPx       = std::round(std::max(18.0f * S, H / 26.0f));   // H / 50 had letters 12 px high on a 1440p screen
 	l.textX        = margin;
-	l.textBaseline = std::round(l.bar.y - l.textPx * 0.75f);
+	l.textBaseline = std::round(l.bar.y - l.textPx * 0.55f);
 	return l;
 }
 

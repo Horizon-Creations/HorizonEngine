@@ -277,10 +277,27 @@ namespace HE
 		const double now = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
 		if (presented)
 		{
-			m_splashLife.framePresented(now, frameSeconds, m_contentManager.asyncInFlightCount() > 0);
-			m_splash.setStatus("Loading", -1.0f, 0.97f);
+			// DLSS that starts beside the first frames comes in with a swapchain made again (0.2 s)
+			// and another picture: that belongs behind this one, not into the player's first second.
+			const bool coming = m_contentManager.asyncInFlightCount() > 0
+			                 || (m_renderer && m_renderer->GetCapabilities().dlssStarting);
+			m_splashLife.framePresented(now, frameSeconds, coming);
+			if (m_splashRunOutAt < 0.0) m_splash.setStatus("Loading", -1.0f, 0.97f);
+			m_splash.pulse();   // these frames build little that would move the bar
 		}
 		if (!m_splashLife.done(now)) { m_splash.repaintIfDue(); return; }
+		if (m_splash.style() == SplashStyle::Fullscreen)
+		{
+			// The bar runs to its end, and is seen there for one frame, before the picture goes.
+			constexpr double kRunOut = 0.15;   // seconds
+			if (m_splashRunOutAt < 0.0) { m_splashRunOutAt = now; m_splashRunOutFrom = m_splash.progress(); }
+			if (m_splash.progress() < 1.0f)
+			{
+				const float part = static_cast<float>(std::min(1.0, (now - m_splashRunOutAt) / kRunOut));
+				m_splash.setStatus("Ready", part < 1.0f ? m_splashRunOutFrom + (1.0f - m_splashRunOutFrom) * part : 1.0f);
+				return;
+			}
+		}
 		m_splash.setStatus("Ready", 1.0f);
 		closeSplash(m_splashLife.reason());
 	}

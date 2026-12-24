@@ -117,13 +117,15 @@ TEST_CASE("Splash layout: bar and text sit at the lower edge, readable at every 
 			CHECK(l.bar.x + l.bar.w == doctest::Approx(s.w - l.bar.x));
 			CHECK(l.bar.h >= std::floor(3.0f * density));   // slim, but not a hairline
 			CHECK(l.bar.h <= s.h * 0.01f);
-			CHECK(l.textPx >= 14.0f * density);
+			CHECK(l.textPx >= 18.0f * density);
+			CHECK(l.textPx >= s.h / 27.0f);                 // readable from the sofa as well ...
+			CHECK(l.textPx <= std::max(s.h / 25.0f, 19.0f * density));   // ... and still one line in the corner
 			CHECK(l.textX == doctest::Approx(l.bar.x));
 			CHECK(l.textBaseline < l.bar.y - l.textPx * 0.3f);      // descenders clear the bar
 			CHECK(l.textBaseline - l.textPx > s.h * 0.8f);
 		}
 	// The same screen at a higher density: larger text, thicker bar.
-	const HE::SplashLayout one = HE::splashLayout(1024, 768, 1.0f, 0, 0), more = HE::splashLayout(1024, 768, 1.5f, 0, 0);
+	const HE::SplashLayout one = HE::splashLayout(640, 360, 1.0f, 0, 0), more = HE::splashLayout(640, 360, 1.5f, 0, 0);
 	CHECK(more.textPx > one.textPx);
 	CHECK(more.bar.h > one.bar.h);
 	// Nonsense in, something drawable out.
