@@ -215,6 +215,7 @@ VulkanRenderer::VulkanRenderer()  = default;
 void VulkanRenderer::Initialize(HE::Window* window)
 {
     HE_LOG_INFO(RHI, "%s", "VulkanRenderer: initializing");
+    HE::MaterialShaderLibrary::rememberSpirv();
     const auto initT0 = std::chrono::steady_clock::now();
     m_sdlWindow = window->GetNativeWindow();
     HE::StreamlineDlss::StopOnFailure stopDlssOnThrow;
@@ -12533,6 +12534,32 @@ void VulkanRenderer::drainMaterialWarmup(bool hdr)
     if (!m_matReady || !m_contentManager) { m_pendingMatWarmup.clear(); return; }
     std::vector<HE::UUID> ids;
     ids.swap(m_pendingMatWarmup);
+    const bool deferred = hdr && m_deferredReady && m_renderPath == HE::RenderPath::Deferred;
+
+    // The compiles first, on all threads: 20 to 40 ms each where they are not remembered from
+    // an earlier start, and a level brings dozens. The loop below then finds them. Only the
+    // G-buffer tails, which no package carries (precompiledFor), and what has no baked shader.
+    {
+        std::vector<HE::MaterialShaderLibrary::Ahead> ahead;
+        for (const HE::UUID& id : ids)
+        {
+            HE::MaterialShaderLibrary::Ahead a;
+            std::string vertBody;
+            if (deferred && m_matShaderLib.resolveGBufferShaders(*m_contentManager, id, a.sourceHash, a.glsl, vertBody))
+                foldDisplacement(id, a.sourceHash);
+            else if (!HE::MaterialShaderLibrary::precompiledFor(m_contentManager->getMaterial(id), HE::RendererBackend::Vulkan)
+                     && m_matShaderLib.resolveShaders(*m_contentManager, id, a.sourceHash, a.glsl, vertBody))
+            {
+                foldDisplacement(id, a.sourceHash);
+                a.clustered = m_forwardClustered && m_clusterReady;
+            }
+            else continue;
+            if (a.glsl.find("heBackdrop") != std::string::npos) continue;   // an interface material: no mesh pipeline
+            ahead.push_back(std::move(a));
+        }
+        m_matShaderLib.compileAhead(ahead, HE::MaterialShaderLibrary::Backend::SpirV);
+    }
+
     int built = 0;
     for (const HE::UUID& id : ids)
     {
@@ -12542,19 +12569,25 @@ void VulkanRenderer::drainMaterialWarmup(bool hdr)
         // Deferred (Thema 150): the G-buffer variant too, so the first deferred
         // frame does not hitch on its cross-compile (GL's WarmupMaterials rule).
         // Only for the HDR viewport frame, the one that renders deferred.
-        if (hdr && m_deferredReady && m_renderPath == HE::RenderPath::Deferred)
+        bool inGbuffer = false;
+        if (deferred)
         {
             uint64_t gbHash = 0; std::string gbFrag, gbVert;
             if (m_matShaderLib.resolveGBufferShaders(*m_contentManager, id, gbHash, gbFrag, gbVert))
             {
                 foldDisplacement(id, gbHash);
-                if (GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVert, nullptr, true, false, /*gbuffer=*/true))
-                    ++built;
+                inGbuffer = GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVert, nullptr, true, false, /*gbuffer=*/true) != VK_NULL_HANDLE;
+                if (inGbuffer) ++built;
             }
         }
         const MaterialAsset* ma = m_contentManager->getMaterial(id);
         const bool transparent = ma && (ma->blendMode == 2
                                         || ma->opacity < RenderSorter::kOpaqueOpacityThreshold);
+        // An opaque material that is drawn into the G-buffer is not drawn forward as well: that
+        // pipeline costs the driver as much again where its cache is empty. The rare draw that
+        // wants it after all (an entity's own tint made it transparent, the player changed the
+        // render path) builds it then.
+        if (inGbuffer && !transparent) continue;
         const uint64_t key = hash ^ (hdr ? 0x9E3779B97F4A7C15ULL : 0ULL)
                                   ^ (transparent ? 0xD1B54A32D192ED03ULL : 0ULL);
         if (m_materialPipelines.count(key)) continue; // already warm (or a cached miss)

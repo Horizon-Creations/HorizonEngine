@@ -262,6 +262,11 @@ public:
     // are never gated by this: it only ever narrows the Vulkan path.
     static void SetRvtColdVulkanFits(bool fits) { s_rvtColdVulkanFits = fits; }
 
+    // Every GLSL → SPIR-V result of this process is kept in the user's folder from here on, and read from there at the next
+    // start (he::shaderc::setSpirvCacheDir). A backend calls it first thing in Initialize, before anything compiles; the
+    // second call does nothing. HE_SPIRV_CACHE=0 leaves it off, HE_SPIRV_CACHE_DIR=<dir> moves it.
+    static void rememberSpirv();
+
     struct Compiled
     {
         bool                  ok = false;
@@ -690,6 +695,16 @@ public:
     // instance, so one backend's switch never affects the other's HLSL compiles.
     void setHlslFogVolume(bool on) { m_hlslFogVolume = on; }
     bool hlslFogVolume() const { return m_hlslFogVolume; }
+
+    // Compiles these on several threads and returns when all are done: fragment() / fragmentClustered() with the same hash
+    // then find them. A failed one is remembered like theirs. The library itself still belongs to one thread, the caller's.
+    struct Ahead
+    {
+        uint64_t    sourceHash = 0;
+        std::string glsl;
+        bool        clustered = false;
+    };
+    void compileAhead(const std::vector<Ahead>& fragments, Backend backend);
 
     void clear() { m_vertCache.clear(); m_fragCache.clear(); m_cvertCache.clear();
                    m_uiVertCache.clear(); m_resolveCache.clear(); m_resolveTileCache.clear();

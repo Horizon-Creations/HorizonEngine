@@ -6,8 +6,11 @@
 #include "ShaderCompiler.h" // he::shaderc
 #include "FogVolumeShaderSource.h"
 #include <HorizonRendering/LandscapeShaderSource.h>
+#include <JobSystem/JobSystem.h>
 #include <MaterialGraph/MaterialGraph.h> // matSplitDisplacement
 #include <MaterialGraph/AutoLandscapeMaterial.h> // the snow parameters the far image's weather snow reads
+#include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -3742,14 +3745,62 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentClustered(
     return fragmentVariant(sourceHash, glsl, backend, /*clustered=*/true);
 }
 
+void MaterialShaderLibrary::rememberSpirv()
+{
+    static const bool once = []
+    {
+        if (const char* off = std::getenv("HE_SPIRV_CACHE"); off && *off == '0') return false;
+        std::string dir;
+        if (const char* over = std::getenv("HE_SPIRV_CACHE_DIR"); over && *over)
+            dir = over;
+        else if (char* pref = SDL_GetPrefPath("HorizonCreations", "HorizonEngine"))
+        {
+            dir = std::string(pref) + "spirvcache";
+            SDL_free(pref);
+        }
+        he::shaderc::setSpirvCacheDir(dir);   // no such folder: "", which is off
+        return true;
+    }();
+    (void)once;
+}
+
+namespace
+{
+// Mix the source hash with the backend so each backend gets its own cache slot
+// without the two ever colliding; the clustered variant gets its own salt on
+// top (backend + 1 + 8 — never a plain variant's multiplier), the landscape one 16.
+uint64_t fragmentKey(uint64_t sourceHash, MaterialShaderLibrary::Backend backend, bool clustered, bool landscape)
+{
+    const uint64_t salt = static_cast<uint64_t>(backend) + 1 + (clustered ? 8 : 0) + (landscape ? 16 : 0);
+    return sourceHash ^ (0x9E3779B97F4A7C15ULL * salt);
+}
+} // namespace
+
+void MaterialShaderLibrary::compileAhead(const std::vector<Ahead>& fragments, Backend backend)
+{
+    std::unordered_map<uint64_t, const Ahead*> open;
+    for (const Ahead& a : fragments)
+        if (const uint64_t key = fragmentKey(a.sourceHash, backend, a.clustered, false); !m_fragCache.count(key))
+            open.emplace(key, &a);
+    std::vector<const Ahead*> work;
+    for (const auto& [key, a] : open) work.push_back(a);
+
+    std::mutex lock;   // m_fragCache; nobody else touches it while the caller waits here
+    parallel_for(work.size(), [&](size_t i)
+    {
+        MaterialShaderLibrary own;   // the caches belong to one thread
+        own.m_spirvFogVolume = m_spirvFogVolume;
+        own.m_hlslFogVolume  = m_hlslFogVolume;
+        own.fragmentVariant(work[i]->sourceHash, work[i]->glsl, backend, work[i]->clustered);
+        const std::lock_guard<std::mutex> hold(lock);
+        m_fragCache.merge(own.m_fragCache);
+    }, "Shaders ahead", 1);
+}
+
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
     uint64_t sourceHash, const std::string& glslIn, Backend backend, bool clustered, bool landscape)
 {
-    // Mix the source hash with the backend so each backend gets its own cache slot
-    // without the two ever colliding; the clustered variant gets its own salt on
-    // top (backend + 1 + 8 — never a plain variant's multiplier), the landscape one 16.
-    const uint64_t salt = static_cast<uint64_t>(backend) + 1 + (clustered ? 8 : 0) + (landscape ? 16 : 0);
-    const uint64_t key = sourceHash ^ (0x9E3779B97F4A7C15ULL * salt);
+    const uint64_t key = fragmentKey(sourceHash, backend, clustered, landscape);
     if (auto it = m_fragCache.find(key); it != m_fragCache.end()) return it->second;
 
     using namespace he::shaderc;

@@ -42,6 +42,8 @@ Result failed()
 }
 } // namespace
 
+void setSpirvCacheDir(const std::string&) {}   // nothing is compiled, so there is nothing to remember
+
 Result compile(const std::string&, Stage, Target) { return failed(); }
 
 Result compileMslPinned(const std::string&, Stage, const std::vector<MslPin>&, const MslOptions&)

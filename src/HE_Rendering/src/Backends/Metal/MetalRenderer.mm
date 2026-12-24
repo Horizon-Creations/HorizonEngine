@@ -7341,6 +7341,7 @@ MetalRenderer::~MetalRenderer() = default;
 void MetalRenderer::Initialize(HE::Window* window)
 {
 	HE_LOG_INFO(RHI, "%s", "MetalRenderer: initializing");
+	HE::MaterialShaderLibrary::rememberSpirv();
 	m_primarySdlWindow = window->GetNativeWindow();
 
 	id<MTLDevice> device = MTLCreateSystemDefaultDevice();

@@ -13819,6 +13819,7 @@ static HE::d3dtiming::StartupClock s_startupClock;
 void D3D12Renderer::Initialize(HE::Window* window)
 {
     HE_LOG_INFO(RHI, "%s", "D3D12Renderer: initializing");
+    HE::MaterialShaderLibrary::rememberSpirv();
     s_startupClock.begin();
     const HE::d3dtiming::Clock::time_point initStart = HE::d3dtiming::Clock::now();
     HE::d3dtiming::Laps laps("D3D12");

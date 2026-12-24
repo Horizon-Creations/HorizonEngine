@@ -1,4 +1,5 @@
 #include "ShaderCompiler.h"
+#include "SpirvCache.h"
 #include <cstdint>
 
 #include <glslang/Public/ShaderLang.h>
@@ -9,15 +10,14 @@
 #include <spirv_hlsl.hpp>
 #include <spirv_glsl.hpp>
 
-#include <mutex>
 #include <Diagnostics/Log.h>
+#include <Diagnostics/StartupTimes.h>
 
 namespace he::shaderc
 {
 namespace
 {
-// glslang's process init/teardown is global, not re-entrant — serialise it.
-std::mutex g_glslangMutex;
+std::filesystem::path g_spirvCacheDir;   // empty = off, see setSpirvCacheDir
 
 // glslang initialised ONCE per process, torn down at exit (TLS-201). Every compile
 // used to pair InitializeProcess with FinalizeProcess, and the finalize throws away
@@ -25,8 +25,10 @@ std::mutex g_glslangMutex;
 // was most of a small compile (~165 ms of it on an M-series Mac, Release). glslang
 // counts its clients (ShInitialize/ShFinalize), so code that brackets its own use
 // with Initialize/Finalize (two tests do) only moves the count and never tears the
-// tables down under us. Caller holds g_glslangMutex, which still serialises the
-// TShader/TProgram use itself.
+// tables down under us. Any number of threads may compile after it: a TShader/TProgram
+// pair has its own memory pool, and glslang locks its shared tables itself (its own
+// command line tool compiles on several threads). A lock around every compile was here
+// before, and made one queue of a start's hundred shaders.
 void ensureGlslangProcess()
 {
     struct Process
@@ -70,10 +72,13 @@ constexpr const char* kNoHlslTess =
     "he::shaderc: SPIRV-Cross emits no HLSL for tessellation stages; D3D hull/domain "
     "shaders are hand-written shells around a compileHlslKernel kernel\n";
 
-// GLSL → SPIR-V. Caller holds g_glslangMutex.
-bool glslToSpirv(const std::string& glsl, Stage stage,
-                 std::vector<uint32_t>& spirvOut, std::string& log)
+// GLSL → SPIR-V in glslang. What goes in here besides the text and the stage is part of the
+// cache's key only through spirvcache::kMagic: change an option, raise that.
+bool runGlslang(const std::string& glsl, Stage stage,
+                std::vector<uint32_t>& spirvOut, std::string& log)
 {
+    const HE::StartupPart part("shaders: GLSL to SPIR-V");
+    ensureGlslangProcess();
     const EShLanguage esh = toEsh(stage);
     glslang::TShader shader(esh);
     const char* src = glsl.c_str();
@@ -109,6 +114,25 @@ bool glslToSpirv(const std::string& glsl, Stage stage,
     const std::string m = spvLog.getAllMessages();
     if (!m.empty()) log += m;
     return !spirvOut.empty();
+}
+
+bool glslToSpirv(const std::string& glsl, Stage stage,
+                 std::vector<uint32_t>& spirvOut, std::string& log)
+{
+    if (g_spirvCacheDir.empty()) return runGlslang(glsl, stage, spirvOut, log);
+
+    static const uint64_t compiler = [] {
+        const glslang::Version v = glslang::GetVersion();
+        return (static_cast<uint64_t>(v.major) << 40) | (static_cast<uint64_t>(v.minor) << 20) | static_cast<uint64_t>(v.patch);
+    }();
+    const spirvcache::Header request = spirvcache::headerFor(glsl, stage, compiler);
+    {
+        const HE::StartupPart part("shaders: SPIR-V from the last start");
+        if (spirvcache::load(g_spirvCacheDir, request, spirvOut)) return true;
+    }
+    if (!runGlslang(glsl, stage, spirvOut, log)) return false;
+    spirvcache::store(g_spirvCacheDir, request, spirvOut);
+    return true;
 }
 
 // Desktop GLSL 4.30 (Target::Glsl430 / compileGlslPinned). From 4.20 on
@@ -231,6 +255,12 @@ void reportShaderResult(const char* what, bool ok, const std::string& log, size_
 }
 } // namespace
 
+void setSpirvCacheDir(const std::string& utf8Dir)
+{
+    g_spirvCacheDir = std::filesystem::path(reinterpret_cast<const char8_t*>(utf8Dir.c_str()));
+    if (!g_spirvCacheDir.empty()) spirvcache::prune(g_spirvCacheDir);
+}
+
 Result compile(const std::string& glsl, Stage stage, Target target)
 {
     Result r;
@@ -240,8 +270,6 @@ Result compile(const std::string& glsl, Stage stage, Target target)
         reportShaderResult("Shader compile", false, r.log, glsl.size());
         return r;
     }
-    std::lock_guard<std::mutex> lock(g_glslangMutex);
-    ensureGlslangProcess();
     if (glslToSpirv(glsl, stage, r.spirv, r.log))
         r.ok = spirvToSource(r.spirv, target, r.source, r.log);
     reportShaderResult("Shader compile", r.ok, r.log, glsl.size());
@@ -253,8 +281,6 @@ Result compileMslPinned(const std::string& glsl, Stage stage,
                         const MslOptions& opts)
 {
     Result r;
-    std::lock_guard<std::mutex> lock(g_glslangMutex);
-    ensureGlslangProcess();
     if (glslToSpirv(glsl, stage, r.spirv, r.log))
     {
         try
@@ -320,8 +346,6 @@ Result compileHlslImpl(const std::string& glsl, Stage stage, const std::vector<H
         reportShaderResult("Pinned-HLSL shader compile", false, r.log, glsl.size());
         return r;
     }
-    std::lock_guard<std::mutex> lock(g_glslangMutex);
-    ensureGlslangProcess();
     if (glslToSpirv(glsl, stage, r.spirv, r.log))
     {
         try
@@ -381,8 +405,6 @@ Result compileGlslPinned(const std::string& glsl, Stage stage,
                          const std::vector<GlslPin>& pins)
 {
     Result r;
-    std::lock_guard<std::mutex> lock(g_glslangMutex);
-    ensureGlslangProcess();
     if (glslToSpirv(glsl, stage, r.spirv, r.log))
     {
         try
@@ -405,8 +427,6 @@ MultiResult compileMany(const std::string& glsl, Stage stage,
                         const std::vector<Target>& targets)
 {
     MultiResult mr;
-    std::lock_guard<std::mutex> lock(g_glslangMutex);
-    ensureGlslangProcess();
     if (glslToSpirv(glsl, stage, mr.spirv, mr.log))
     {
         mr.ok = true;

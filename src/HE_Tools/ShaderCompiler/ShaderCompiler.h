@@ -49,8 +49,12 @@ struct Result
     std::string           log;     // diagnostics; non-empty on failure
 };
 
+// Remember every GLSL → SPIR-V result in this folder and look there first (SpirvCache.h).
+// Off until it is called; "" turns it off again. Not while another thread compiles.
+void setSpirvCacheDir(const std::string& utf8Dir);
+
 // Compile canonical GLSL (Vulkan semantics, #version 450+) to the requested target.
-// Thread-safe: serialises glslang process init/teardown internally.
+// Any thread, several at once: every compile has its own glslang objects.
 Result compile(const std::string& glsl, Stage stage, Target target);
 
 // Pin a GLSL resource (descriptor set + binding) to an explicit MSL buffer slot, so a

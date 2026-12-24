@@ -3664,6 +3664,7 @@ OpenGLRenderer::~OpenGLRenderer() = default;
 void OpenGLRenderer::Initialize(HE::Window* window)
 {
 	HE_LOG_INFO(RHI, "%s", "OpenGLRenderer: initializing");
+	HE::MaterialShaderLibrary::rememberSpirv();
 	m_primarySdlWindow = window->GetNativeWindow();
 	m_glContext        = window->GetGLContext();
 	if (!m_glContext)

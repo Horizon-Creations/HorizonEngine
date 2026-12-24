@@ -8288,6 +8288,7 @@ D3D11Renderer::~D3D11Renderer() { delete m_impl; }
 void D3D11Renderer::Initialize(HE::Window* window)
 {
     HE_LOG_INFO(RHI, "%s", "D3D11Renderer: initializing");
+    HE::MaterialShaderLibrary::rememberSpirv();
     using HE::d3dtiming::Phase;
     s_startupClock.begin();
     Phase initPhase("D3D11", "Initialize");
