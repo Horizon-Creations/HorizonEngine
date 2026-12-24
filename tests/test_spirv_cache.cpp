@@ -121,12 +121,27 @@ TEST_CASE("Shader compiles: many at once give the words of one after the other")
 	for (int i = 0; i < 48; ++i) texts.push_back(fragment(i));
 	std::vector<std::vector<uint32_t>> alone(texts.size()), together(texts.size());
 	for (size_t i = 0; i < texts.size(); ++i) alone[i] = compile(texts[i], Stage::Fragment, Target::SpirvBinary).spirv;
-	parallel_for(texts.size(), [&](size_t i) { together[i] = compile(texts[i], Stage::Fragment, Target::SpirvBinary).spirv; }, "test", 1);
-	for (size_t i = 0; i < texts.size(); ++i)
+	const auto allAtOnce = [&]
 	{
-		CHECK_FALSE(alone[i].empty());
-		CHECK(alone[i] == together[i]);
-	}
+		for (auto& t : together) t.clear();
+		// Every text twice, half a round apart: two threads write and read the same file, too.
+		std::vector<std::vector<uint32_t>> twin(texts.size());
+		parallel_for(texts.size() * 2, [&](size_t i) {
+			auto& out = i < texts.size() ? together[i] : twin[(i + texts.size() / 2) % texts.size()];
+			out = compile(texts[i < texts.size() ? i : (i + texts.size() / 2) % texts.size()], Stage::Fragment, Target::SpirvBinary).spirv;
+		}, "test", 1);
+		for (size_t i = 0; i < texts.size(); ++i)
+		{
+			CHECK_FALSE(alone[i].empty());
+			CHECK(alone[i] == together[i]);
+			CHECK(alone[i] == twin[i]);
+		}
+	};
+	allAtOnce();
+	Cache cache;
+	allAtOnce();   // written together ...
+	CHECK(files(cache.dir).size() == texts.size());
+	allAtOnce();   // ... and read together
 }
 
 TEST_CASE("Material shaders: compiled ahead they are what the draw would have compiled")
