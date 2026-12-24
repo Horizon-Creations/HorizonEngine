@@ -1,4 +1,5 @@
 #include "AnimatorStateMachine/AnimatorStateMachineGraph.h"
+#include <algorithm>
 #include <cstdint>
 
 #include <GraphCommon/GraphJson.h>
@@ -103,6 +104,20 @@ bool animatorStateMachineFromJson(const std::string& json, AnimatorStateMachineG
 
     out = std::move(g);
     return true;
+}
+
+void animatorStateMachineAssetRefs(const AnimatorStateMachineGraph& g, std::vector<HE::UUID>& out)
+{
+    auto add = [&out](const HE::UUID& id)
+    {
+        if (id == HE::UUID{}) return;
+        if (std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
+    };
+    for (const AnimationState& s : g.states)
+    {
+        add(s.clipId);
+        add(s.blendSpaceId);
+    }
 }
 
 // ── Item-level JSON, public (collaboration addresses single items) ──────────

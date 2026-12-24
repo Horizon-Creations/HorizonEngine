@@ -28,6 +28,9 @@ struct AnimatorStateMachineComponent
     std::shared_ptr<const HE::AnimatorStateMachineGraph> resolvedGraph;
     HE::UUID                     resolvedFromAssetId;
     bool                         configDirty = true;
+    // The asset was not loaded at the last resolve; it is resolved again once it is.
+    // An exported game streams its scene's assets while it already runs.
+    bool                         configMissing = false;
 
     const HE::AnimatorStateMachineGraph& graph() const
     {

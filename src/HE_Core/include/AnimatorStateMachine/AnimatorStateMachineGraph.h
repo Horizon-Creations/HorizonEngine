@@ -95,6 +95,10 @@ HE_API std::string animatorStateMachineToJson(const AnimatorStateMachineGraph& g
 // reports whatever it finds, id 0 included).
 HE_API bool animatorStateMachineFromJson(const std::string& json, AnimatorStateMachineGraph& out);
 
+// The clips and blend spaces the states play, appended to `out` (no null ids, no duplicates).
+// A scene names only the machine, so whoever loads one loads these behind it.
+HE_API void animatorStateMachineAssetRefs(const AnimatorStateMachineGraph& g, std::vector<HE::UUID>& out);
+
 // ── Item-level JSON ─────────────────────────────────────────────────────────
 // One state / one transition, in EXACTLY the form animatorStateMachineToJson()
 // puts into the document's arrays — the document serializers are implemented on

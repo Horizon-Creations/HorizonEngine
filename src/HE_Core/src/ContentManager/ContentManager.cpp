@@ -11,6 +11,8 @@
 #include "ContentManager/GpuArrayCook.h"     // editor: texture arrays cooked for the GPU on load
 #include "ContentManager/AssetRefRetarget.h" // move/rename: carry path references over
 #include "Sequence/SequenceJson.h"        // CHUNK_SEQU <-> SequenceAsset
+#include "AnimatorStateMachine/AnimatorStateMachineGraph.h" // expandFrontier: what a machine's states play
+#include "BlendSpace/BlendSpace.h"                          // … and a blend space's samples
 #include "LandscapeFoliage/LandscapeFoliageLayerJson.h" // CHUNK_LFOL <-> LandscapeFoliageLayerAsset
 #include "Hpak/HpakReader.h"
 
@@ -2218,6 +2220,25 @@ void ContentManager::expandFrontier(HE::UUID id, const LoadRequester& requester)
 		{
 			std::vector<HE::UUID> refs;
 			HE::sequenceAssetRefs(*a, refs);
+			for (HE::UUID r : refs) enqueue(r);
+		}
+		break;
+	case HE::AssetType::AnimatorStateMachine:
+		// Like a sequence: the scene names only the machine, never what its states play.
+		if (const auto* a = getAnimatorStateMachine(id))
+		{
+			HE::AnimatorStateMachineGraph g;
+			std::vector<HE::UUID> refs;
+			if (HE::animatorStateMachineFromJson(a->graphJson, g)) HE::animatorStateMachineAssetRefs(g, refs);
+			for (HE::UUID r : refs) enqueue(r);
+		}
+		break;
+	case HE::AssetType::BlendSpace:
+		if (const auto* a = getBlendSpace(id))
+		{
+			HE::BlendSpace s;
+			std::vector<HE::UUID> refs;
+			if (HE::blendSpaceFromJson(a->json, s)) HE::blendSpaceAssetRefs(s, refs);
 			for (HE::UUID r : refs) enqueue(r);
 		}
 		break;

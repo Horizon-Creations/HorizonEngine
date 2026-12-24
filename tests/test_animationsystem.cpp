@@ -15,6 +15,7 @@
 #include <HorizonScene/AnimationPreview.h>
 #include <HorizonScene/SceneSystems.h>
 #include <HorizonScene/EngineApi.h>
+#include <Diagnostics/Log.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -1683,4 +1684,78 @@ TEST_CASE("AnimationStateMachineSystem: entities on one blend space share one pa
     CHECK(a2.front().space == b2.front().space);
     CHECK(a2.front().space->samples[1].x == doctest::Approx(2.0f));
     CHECK(old->samples[1].x == doctest::Approx(1.0f));
+}
+
+namespace
+{
+// Counts the log lines that contain `needle`, from here to the end of the scope.
+struct LogLines
+{
+    const char* needle;
+    int         count = 0;
+    int         handle;
+    explicit LogLines(const char* n) : needle(n)
+    {
+        handle = HE::Log::addSink([](const HE::Log::Record& r, void* self)
+        {
+            auto& l = *static_cast<LogLines*>(self);
+            if (r.message && std::strstr(r.message, l.needle)) ++l.count;
+        }, this);
+    }
+    ~LogLines() { HE::Log::removeSink(handle); }
+};
+} // namespace
+
+TEST_CASE("AnimationStateMachineSystem: a machine and a blend space that arrive late are picked up, and missed only once in the log")
+{
+    ContentManager cm;
+    HorizonWorld   world;
+    auto& reg = world.registry();
+    const HE::UUID meshId = HE::UUID::generate(), machineId = HE::UUID::generate(), spaceId = HE::UUID::generate();
+    cm.registerSkeletalMesh(makeOneBoneSkeletalMesh(meshId));
+    const HE::UUID clip = cm.registerAnimationClip(makeConstantClip({3.0f, 0.0f, 0.0f}));
+    AnimatorStateMachineAsset broken;
+    broken.graphJson = "{ not json";
+    const HE::UUID brokenId = cm.registerAnimatorStateMachine(std::move(broken));
+
+    auto character = [&](HE::UUID machine) {
+        const auto e = world.createEntity();
+        world.addComponent(e, TransformComponent{ .position = {}, .rotation = {}, .scale = glm::vec3(1.0f) });
+        SkeletalMeshComponent smc; smc.meshAssetId = meshId;
+        world.addComponent(e, smc);
+        AnimatorStateMachineComponent sm; sm.stateMachineAssetId = machine;
+        world.addComponent(e, sm);
+        return e;
+    };
+    const auto e = character(machineId);
+    character(brokenId);
+    auto frames = [&] { for (int i = 0; i < 5; ++i) AnimationStateMachineSystem::update(world, cm, 0.1f); };
+
+    LogLines noMachine("State machine asset"), noSpace("Blend space ");
+    frames();
+    CHECK(noMachine.count == 2);   // the missing one and the unreadable one, once each
+
+    HE::AnimatorStateMachineGraph g;
+    g.states.push_back({ 1, "Move", HE::UUID{}, spaceId, true, 0.0f, 0.0f });
+    g.defaultParams["speed"] = 0.5f;
+    AnimatorStateMachineAsset asset;
+    asset.id        = machineId;
+    asset.graphJson = HE::animatorStateMachineToJson(g);
+    cm.registerAnimatorStateMachine(std::move(asset));
+    frames();
+    CHECK(noMachine.count == 2);
+    CHECK(noSpace.count == 1);
+    CHECK(reg.get<AnimatorStateMachineComponent>(e).currentStateName == "Move");
+    CHECK(reg.get<AnimatorStateMachineComponent>(e).params["speed"] == doctest::Approx(0.5f));
+
+    HE::BlendSpace space;
+    { HE::BlendSpaceSample s; s.clipId = clip; space.samples.push_back(s); }
+    BlendSpaceAsset bsa;
+    bsa.id   = spaceId;
+    bsa.json = HE::blendSpaceToJson(space);
+    cm.registerBlendSpace(std::move(bsa));
+    frames();
+    CHECK(noSpace.count == 1);
+    CHECK(reg.get<AnimatorStateMachineComponent>(e).blendSpaces.size() == 1);
+    CHECK(reg.get<SkeletalMeshComponent>(e).boneMatrices[0][3][0] == doctest::Approx(3.0f));
 }
