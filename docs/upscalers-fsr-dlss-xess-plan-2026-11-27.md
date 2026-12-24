@@ -203,6 +203,8 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
      scale (1 DLAA, 0.67 Quality, 0.58 Balanced, 0.5 Performance, 0.33 Ultra Performance); auto exposure; the DLSS
      functions come from `slGetFeatureFunction` only AFTER the device is set (before that: errors and a crash).
      The interposer is never unloaded (proxies are released after `slShutdown`).
+     **Since 24.12.2026 the start runs beside the first frames** from the second start on: `docs/dlss-start-2026-12-24.md`;
+     the order below holds for the first start on a machine, picture runs and D3D11.
      D3D12: Streamline on an NVIDIA adapter after the device; command queue and swapchain made through its proxies
      (device proxy, factory proxy — kept alive until after `slShutdown`), the renderer and FSR's FG use the NATIVE queue
      (`slGetNativeInterface`); FSR's FG swapchain is made from a native factory of its own. Vulkan: `slInit` before the

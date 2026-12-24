@@ -2196,13 +2196,19 @@ struct D3D12RendererImpl
     void joinStreamline()
     {
         HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
-        if (!sl.starting() || !sl.takeOver() || !sl.available()) return;
+        if (!sl.starting()) return;
+        // The device is lost: no further step of the start on it (NVIDIA's device call crashes there), nothing to join, and
+        // the loss is not remembered as a late start that failed.
+        if (FAILED(device->GetDeviceRemovedReason())) { sl.cancelStart(); return; }
+        if (!sl.takeOver() || !sl.available()) return;
         const auto t0 = std::chrono::steady_clock::now();
         makeSlFactory();
         // Another vendor's frame generation owns the swapchain already: it stays, as it does when Streamline came first.
-        if (!fsr.swapchainReplaced() && !HE::XessFg::instance().swapchainReplaced()) remakeSwapchainForDlssG(false);
+        const bool remake = !fsr.swapchainReplaced() && !HE::XessFg::instance().swapchainReplaced();
+        if (remake) remakeSwapchainForDlssG(false);
         fsrReset = true;
-        HE_LOG_INFO(RHI, "[startup] D3D12Renderer: DLSS joins, swapchain made again in %.1f ms", HE::d3dtiming::msSince(t0));
+        HE_LOG_INFO(RHI, "[startup] D3D12Renderer: DLSS joins, swapchain %s in %.1f ms", remake ? "made again" : "stays its owner's",
+                    HE::d3dtiming::msSince(t0));
     }
     void makeSlFactory()
     {
@@ -13931,7 +13937,10 @@ void D3D12Renderer::Initialize(HE::Window* window)
         {
             HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
             auto setDevice = [dev = m_impl->device, luid = m_impl->device->GetAdapterLuid()](HE::StreamlineDlss& s) {
-                return s.setD3DDevice(dev.Get(), &luid, sizeof(luid));
+                const bool ok = s.setD3DDevice(dev.Get(), &luid, sizeof(luid));
+                // The device went meanwhile: that is no driver that cannot start late (joinStreamline may see it too late).
+                if (!ok && FAILED(dev->GetDeviceRemovedReason())) HE::StreamlineDlss::instance().cancelStart();
+                return ok;
             };
             const HE::dlssstart::Plan plan = sl.plan(HE::StreamlineDlss::Api::D3D12, ad.VendorId, ad.DeviceId, m_adapterInfo.driver);
             if (plan == HE::dlssstart::Plan::Late)
@@ -14438,8 +14447,10 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     // The UI canvas (Entity-UI + WidgetManager widgets) rides in the same
     // RenderWorld — extract() just cleared it. Mirrors GL/Metal; without this
     // call every UI pass below sees an empty list and draws nothing.
-    p.m_extractor.extractUI(*m_world, static_cast<float>(width), static_cast<float>(height),
-                            p.m_renderWorld);
+    // Laid out for the output (as on GL and Metal): the UI pass draws after an upscaler brought the scene up.
+    const bool upscaled = p.sceneScaled() && width == static_cast<int>(p.sceneW) && height == static_cast<int>(p.sceneH);
+    p.m_extractor.extractUI(*m_world, static_cast<float>(upscaled ? p.viewportW : width),
+                            static_cast<float>(upscaled ? p.viewportH : height), p.m_renderWorld);
     // A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
     // after the walk. Section lists would override it; terrain has none.
     if (m_editorCamera.rvtMaterial != HE::UUID{})

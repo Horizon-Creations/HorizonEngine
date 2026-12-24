@@ -26,7 +26,7 @@ Memo rtx()
     m.supported = m.reflex = m.frameGenDynamic = true;
     m.frameGenMax = 4;
     m.unfinished = 1;
-    m.frameGenUsed = true;
+    m.frameGenApps = { 11, 0xFFFFFFFFFFFFFFFFull };
     return m;
 }
 
@@ -87,7 +87,7 @@ TEST_CASE("DLSS start: a damaged, cut or foreign cache file is a miss, never a w
 
     // Another form of the file with a hash that fits: an older engine's, a field missing.
     nlohmann::json older = m;
-    older.erase("frameGenUsed");
+    older.erase("frameGenApps");
     const std::string body = older.dump();
     const nlohmann::json file{ { "hash", Hpak::hash64(reinterpret_cast<const uint8_t*>(body.data()), body.size()) }, { "memo", older } };
     CHECK_FALSE(fromText(file.dump(), m.key, out));
@@ -118,29 +118,88 @@ TEST_CASE("DLSS start: the cache file is made with its folder, replaced when dam
 
 TEST_CASE("DLSS start: late only with a remembered answer, and not where a run or the machine needs NVIDIA's order")
 {
+    constexpr uint64_t kGame = 7, kOther = 8;
     Memo m = rtx();
     m.unfinished = 0;
-    m.frameGenUsed = false;
     const char* why = nullptr;
-    CHECK(choose(nullptr, false, nullptr, why) == Plan::Ask);
+    CHECK(choose(nullptr, kGame, false, nullptr, why) == Plan::Ask);
     CHECK(why != nullptr);
-    CHECK(choose(&m, false, nullptr, why) == Plan::Late);
+    CHECK(choose(&m, kGame, false, nullptr, why) == Plan::Late);
     CHECK(why == nullptr);
-    CHECK(choose(&m, true, nullptr, why) == Plan::Ask);        // a picture waits for DLSS
-    CHECK(choose(&m, true, "late", why) == Plan::Late);        // unless the late path itself is to be photographed
-    CHECK(choose(&m, false, "wait", why) == Plan::Ask);
-    CHECK(choose(nullptr, false, "late", why) == Plan::Ask);   // nothing to make the device from
+    CHECK(choose(&m, kGame, true, nullptr, why) == Plan::Ask);        // a picture waits for DLSS
+    CHECK(choose(&m, kGame, true, "late", why) == Plan::Late);        // unless the late path itself is to be photographed
+    CHECK(choose(&m, kGame, false, "wait", why) == Plan::Ask);
+    CHECK(choose(nullptr, kGame, false, "late", why) == Plan::Ask);   // nothing to make the device from
     m.supported = false;
-    CHECK(choose(&m, false, nullptr, why) == Plan::Late);      // a remembered no is asked again, it costs nobody a wait
-    m.frameGenUsed = true;
-    CHECK(choose(&m, false, nullptr, why) == Plan::Ask);
-    CHECK(choose(&m, false, "late", why) == Plan::Late);
-    m.frameGenUsed = false;
+    CHECK(choose(&m, kGame, false, nullptr, why) == Plan::Late);      // a remembered no is asked again, it costs nobody a wait
+
+    // Frame generation: the program that had it on waits, another one on this machine does not, and one that ends without it
+    // clears its own entry only.
+    setFrameGenApp(m, kGame, true);
+    setFrameGenApp(m, kGame, true);
+    CHECK(choose(&m, kGame, false, nullptr, why) == Plan::Ask);
+    CHECK(choose(&m, kGame, false, "late", why) == Plan::Late);
+    CHECK(choose(&m, kOther, false, nullptr, why) == Plan::Late);
+    setFrameGenApp(m, kOther, false);
+    CHECK(choose(&m, kGame, false, nullptr, why) == Plan::Ask);
+    setFrameGenApp(m, kGame, false);
+    CHECK(m.frameGenApps == rtx().frameGenApps);
+
     m.unfinished = kGiveUp - 1;
-    CHECK(choose(&m, false, nullptr, why) == Plan::Late);      // one start that was killed is no proof
+    CHECK(choose(&m, kGame, false, nullptr, why) == Plan::Late);      // one start that was killed is no proof
     m.unfinished = kGiveUp;
-    CHECK(choose(&m, false, nullptr, why) == Plan::Ask);
-    CHECK(choose(&m, false, "late", why) == Plan::Ask);        // a machine that cannot is not talked into it
+    CHECK(choose(&m, kGame, false, nullptr, why) == Plan::Ask);
+    CHECK(choose(&m, kGame, false, "late", why) == Plan::Ask);        // a machine that cannot is not talked into it
+}
+
+TEST_CASE("DLSS start: a late start counts as unfinished until frames went out through what it left")
+{
+    TempDir dir;
+    Memo m = rtx();
+    m.unfinished = 0;
+    const std::filesystem::path file = fileFor(dir.path, m.key);
+    REQUIRE(save(file, m));
+    auto count = [&] { Memo now; REQUIRE(load(file, m.key, now)); return now.unfinished; };
+
+    // The process goes with it: at the device, in NVIDIA's code, or at the first frames after the thread was through.
+    { Trial t; REQUIRE(t.begin(file, m.key)); CHECK(count() == 1); }
+    CHECK(count() == 1);
+    { Trial t; REQUIRE(t.begin(file, m.key)); for (int i = 0; i < kProofFrames; ++i) t.frame(); }
+    CHECK(count() == 2);
+    const char* why = nullptr;
+    REQUIRE(load(file, m.key, m));
+    CHECK(choose(&m, 7, false, nullptr, why) == Plan::Ask);
+
+    // It works: everything counted before is over, and nothing after it counts any more.
+    m.unfinished = 1;
+    REQUIRE(save(file, m));
+    Trial t;
+    REQUIRE(t.begin(file, m.key));
+    CHECK(count() == 2);
+    for (int i = 0; i <= kProofFrames; ++i) t.frame();
+    CHECK(count() == 0);
+    t.failed(); t.withdraw(); t.frame();
+    CHECK(count() == 0);
+
+    // Quit in good order before that: neither better nor worse than it was. A second game proved it meanwhile: that holds.
+    REQUIRE(t.begin(file, m.key)); t.withdraw(); CHECK(count() == 0);
+    REQUIRE(save(file, m));   // 1
+    REQUIRE(t.begin(file, m.key)); t.withdraw(); CHECK(count() == 1);
+    REQUIRE(t.begin(file, m.key));
+    { Trial other; REQUIRE(other.begin(file, m.key)); other.works(); }
+    t.withdraw(); CHECK(count() == 0);
+
+    // It said no itself, or it ended badly.
+    REQUIRE(t.begin(file, m.key)); t.failed(); CHECK(count() == kGiveUp);
+    REQUIRE(save(file, m));
+    REQUIRE(t.begin(file, m.key)); t.leave(); t.withdraw(); CHECK(count() == 2);
+
+    // Only the count was touched, and where nothing can be written down no late start begins.
+    Memo now;
+    REQUIRE(load(file, m.key, now));
+    now.unfinished = m.unfinished;
+    CHECK(now == m);
+    CHECK_FALSE(Trial{}.begin(dir.path / "none.json", m.key));
 }
 
 TEST_CASE("DLSS start: runs that take pictures or measure frames are recognised")
@@ -150,7 +209,7 @@ TEST_CASE("DLSS start: runs that take pictures or measure frames are recognised"
     CHECK_FALSE(pictureRun(env));
     vars["HE_EXIT_AFTER_FRAMES"] = "3";   // boots and leaves: takes no picture
     CHECK_FALSE(pictureRun(env));
-    for (const char* n : { "HE_CAPTURE_FRAME", "HE_PROFILE_CAPTURE", "HE_DUMP_PATH" })
+    for (const char* n : { "HE_CAPTURE_FRAME", "HE_PROFILE_CAPTURE", "HE_DUMP_PATH", "HE_DUMP_LIVE", "HE_DUMP_UI" })
     {
         const std::string name(n);
         vars[n] = "";
@@ -188,8 +247,8 @@ TEST_CASE("DLSS start: the thread's work is taken over once, when it is through"
 
 TEST_CASE("DLSS start: quitting while the thread works ends the step under way and no other")
 {
-    std::atomic<bool> inFirst{ false }, leaveFirst{ false };
-    bool secondRan = false, ended = false;
+    std::atomic<bool> inFirst{ false }, leaveFirst{ false }, ended{ false };
+    bool secondRan = false;
     auto work = [&](const std::atomic<bool>& cancelled) {
         inFirst = true;
         while (!leaveFirst) std::this_thread::yield();   // slInit: nothing stops it
@@ -204,7 +263,7 @@ TEST_CASE("DLSS start: quitting while the thread works ends the step under way a
         CHECK(job.running());
         leaveFirst = true;
         CHECK(job.stop());         // ... and waits before the device goes
-        CHECK(ended);
+        CHECK(ended.load());
         CHECK_FALSE(secondRan);
         CHECK_FALSE(job.take());   // nothing left to take over
     }
@@ -220,5 +279,5 @@ TEST_CASE("DLSS start: quitting while the thread works ends the step under way a
     // A renderer that is gone without a word: the destructor waits too.
     ended = false;
     { Job job; job.run([&](const std::atomic<bool>& cancelled) { while (!cancelled) std::this_thread::yield(); ended = true; }); }
-    CHECK(ended);
+    CHECK(ended.load());
 }

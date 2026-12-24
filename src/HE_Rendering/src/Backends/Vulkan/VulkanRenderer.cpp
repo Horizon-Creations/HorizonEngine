@@ -11614,10 +11614,13 @@ void VulkanRenderer::joinStreamline()
     // One swapchain made again: its presents are Streamline's from the first one on, and Reflex and Frame Generation know it.
     const uint64_t t0 = uploadClockNs();
     m_slAttach = true;
-    recreateSwapchain();
+    // FSR's frame generation owns the swapchain already and presents on a thread of its own: it stays, as on D3D12, and the
+    // next remake (a resize) hands it over.
+    const bool remake = !m_fsr.swapchainReplaced();
+    if (remake) recreateSwapchain();
     m_fsrReset = true;
-    HE_LOG_INFO(RHI, "[startup] VulkanRenderer: DLSS joins at frame %llu, swapchain made again in %.1f ms", static_cast<unsigned long long>(m_frameStamp),
-                double(uploadClockNs() - t0) * 1e-6);
+    HE_LOG_INFO(RHI, "[startup] VulkanRenderer: DLSS joins at frame %llu, swapchain %s in %.1f ms", static_cast<unsigned long long>(m_frameStamp),
+                remake ? "made again" : "stays FSR's", double(uploadClockNs() - t0) * 1e-6);
 }
 
 void VulkanRenderer::bindStreamlineSwapchainHooks()
@@ -12837,8 +12840,10 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     // The UI canvas (Entity-UI + WidgetManager widgets) rides in the same
     // RenderWorld — extract() just cleared it. Mirrors GL/Metal; without this
     // call every UI pass below sees an empty list and draws nothing.
-    m_extractor.extractUI(*m_world, static_cast<float>(width), static_cast<float>(height),
-                          m_renderWorld);
+    // Laid out for the output (as on GL and Metal): the UI pass draws after an upscaler brought the scene up.
+    const bool upscaled = hdr && width == m_sceneW && height == m_sceneH;
+    m_extractor.extractUI(*m_world, static_cast<float>(upscaled ? m_viewportW : width),
+                          static_cast<float>(upscaled ? m_viewportH : height), m_renderWorld);
     // A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
     // after the walk. Section lists would override it; terrain has none.
     if (m_editorCamera.rvtMaterial != HE::UUID{})

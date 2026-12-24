@@ -16,8 +16,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -58,19 +60,20 @@ struct Memo
     bool  supported = false;
     int   frameGenMax = 1;
     bool  frameGenDynamic = false, reflex = false;
-    // Late starts that never came back (counted up before one, 0 again after it). At kGiveUp this machine is asked in
-    // NVIDIA's order from then on: the late start is outside what NVIDIA documents for Vulkan, so a driver may not take it.
+    // Late starts that never proved themselves (Trial). At kGiveUp this machine is asked in NVIDIA's order from then on: the
+    // late start is outside what NVIDIA documents for Vulkan, so a driver may not take it.
     int   unfinished = 0;
-    // DLSS Frame Generation ran in the last session: the next one keeps NVIDIA's order. Whether it generates frames after a
-    // late start is not proven (it only does so for the window in front), and its players wait as long as they always did.
-    bool  frameGenUsed = false;
+    // The programs (appId) whose last session had DLSS Frame Generation on: their next one keeps NVIDIA's order. Whether it
+    // generates frames after a late start is not proven (it only does so for the window in front), and its players wait as
+    // long as they always did. By program: the file is every game's on this machine, and the editor's.
+    std::vector<uint64_t> frameGenApps;
     bool operator==(const Memo&) const = default;
 };
 inline constexpr int kGiveUp = 2;
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Key, api, vendor, device, driver, streamline, frameGen)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Needs, instance, device, features12, features13, graphicsQueues, computeQueues)
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Memo, key, dlss, all, supported, frameGenMax, frameGenDynamic, reflex, unfinished, frameGenUsed)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Memo, key, dlss, all, supported, frameGenMax, frameGenDynamic, reflex, unfinished, frameGenApps)
 
 inline std::string toText(const Memo& m)
 {
@@ -129,6 +132,58 @@ inline bool save(const std::filesystem::path& file, const Memo& m)
     return true;
 }
 
+// The answer on disk with one thing changed: read again first, another game may have written since this one started. False
+// when there is none for this key or it could not be written.
+// shortcut: two games writing in the same millisecond lose one of the changes, a lock file when that ever matters.
+template <class Change>
+bool update(const std::filesystem::path& file, const Key& key, Change change)
+{
+    Memo m;
+    if (!load(file, key, m)) return false;
+    const Memo was = m;
+    change(m);
+    return m == was || save(file, m);
+}
+
+inline void setFrameGenApp(Memo& m, uint64_t app, bool used)
+{
+    std::erase(m.frameGenApps, app);
+    if (used) m.frameGenApps.push_back(app);
+}
+
+// One late start's entry in Memo::unfinished: made before the device is, gone when kProofFrames frames went out through what
+// the start left (the swapchain made again, DLSS's first image, the presents) or when the session ended in good order before
+// that. A start that takes the process with it, at whatever step, leaves it for the next one to find.
+inline constexpr int kProofFrames = 60;
+class Trial
+{
+public:
+    // False: it could not be written, and nobody would ever learn of a crash.
+    bool begin(std::filesystem::path file, const Key& key)
+    {
+        m_file = std::move(file);
+        m_key = key;
+        m_frames = 0;
+        return m_open = update(m_file, m_key, [](Memo& m) { ++m.unfinished; });
+    }
+    void frame() { if (m_open && ++m_frames > kProofFrames) works(); }   // a frame begins on what the start left
+    void works()    { close([](Memo& m) { m.unfinished = 0; }); }
+    void failed()   { close([](Memo& m) { m.unfinished = kGiveUp; }); }   // it said so itself: no second try
+    void withdraw() { close([](Memo& m) { m.unfinished = std::max(0, m.unfinished - 1); }); }   // says nothing either way
+    void leave()    { m_open = false; }   // ended badly: the entry stays
+
+private:
+    template <class Change> void close(Change change)
+    {
+        if (m_open) update(m_file, m_key, change);
+        m_open = false;
+    }
+    std::filesystem::path m_file;
+    Key  m_key;
+    int  m_frames = 0;
+    bool m_open = false;
+};
+
 // A run that takes pictures or measures frames by script: it waits for DLSS before the first frame, so every frame is what
 // it was when Streamline always came first.
 inline bool pictureRun(const std::function<const char*(const char*)>& env)
@@ -139,7 +194,7 @@ inline bool pictureRun(const std::function<const char*(const char*)>& env)
     if (set("HE_CAPTURE_FRAME") || set("HE_PROFILE_CAPTURE")) return true;
 #endif
 #if HE_FEATURE_TEST_HOOKS
-    if (set("HE_DUMP_PATH")) return true;
+    if (set("HE_DUMP_PATH") || set("HE_DUMP_LIVE") || set("HE_DUMP_UI")) return true;
 #endif
     return false;
 }
@@ -152,7 +207,7 @@ enum class Plan
 };
 // HE_DLSS_START: "wait" always asks; "late" goes late in a picture run and with frame generation too (the only way to
 // photograph and to test the late path there). `why`: for the log.
-inline Plan choose(const Memo* memo, bool picture, const char* start, const char*& why)
+inline Plan choose(const Memo* memo, uint64_t app, bool picture, const char* start, const char*& why)
 {
     const bool wait = start && std::strcmp(start, "wait") == 0, late = start && std::strcmp(start, "late") == 0;
     why = !memo ? "nothing remembered for this driver, GPU and Streamline"
@@ -160,7 +215,8 @@ inline Plan choose(const Memo* memo, bool picture, const char* start, const char
         : wait ? "HE_DLSS_START=wait"
         : late ? nullptr
         : picture ? "a run that takes pictures or measures"
-        : memo->frameGenUsed ? "frame generation was on the last time" : nullptr;
+        : std::find(memo->frameGenApps.begin(), memo->frameGenApps.end(), app) != memo->frameGenApps.end()
+            ? "frame generation was on the last time" : nullptr;
     return why ? Plan::Ask : Plan::Late;
 }
 
