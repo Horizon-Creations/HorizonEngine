@@ -1693,8 +1693,12 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 		}
 		m_loadInterest.erase(r.relativePath);
 
-		HE::UUID id;
-		if (!r.failed && (r.asset || !r.fileBytes.empty()))
+		// Loaded meanwhile by somebody who could not wait (the physics world its triangles, a
+		// script its material): that one stays. Registering the late copy would undo what was set
+		// on it since and keep both in memory. What it refers to is still asked for below.
+		HE::UUID id = r.pakId != HE::UUID{} ? r.pakId : idForPath(r.relativePath);
+		if (!isLoaded(id)) id = HE::UUID{};
+		if (id == HE::UUID{} && !r.failed && (r.asset || !r.fileBytes.empty()))
 		{
 			// Normally split on the worker already (splitChunks); a blob that did
 			// not split there gets the same check here and fails it the same way.
@@ -2194,8 +2198,9 @@ void ContentManager::expandFrontier(HE::UUID id, const LoadRequester& requester)
 {
 	auto enqueue = [&](HE::UUID dep) {
 		// loadUuidAsync itself skips already-resident + non-mounted UUIDs and
-		// coalesces duplicates, so this is safe to call unconditionally.
-		if (dep != HE::UUID{} && !isLoaded(dep)) loadUuidAsync(dep, {}, requester);
+		// coalesces duplicates, so this is safe to call unconditionally. A resident
+		// material may have been loaded alone: it goes through there for its textures.
+		if (dep != HE::UUID{}) loadUuidAsync(dep, {}, requester);
 	};
 	// A mesh pulls its own material AND every section's — a two-material glTF
 	// streams both, not just the one MRFU names (which is section 0's anyway).

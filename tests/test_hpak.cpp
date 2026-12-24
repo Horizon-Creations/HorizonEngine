@@ -1793,14 +1793,14 @@ TEST_CASE("Reference-graph streaming: seeding a mesh streams its closure only")
     auto pak = std::filesystem::temp_directory_path() / "he_closure.hpak";
     REQUIRE(packer.write(pak.string()));
 
-    for (const bool meshAlready : { false, true })
+    for (const HE::UUID already : { HE::UUID{}, mesh.id, mat.id })
     {
-    CAPTURE(meshAlready);
+    CAPTURE(already.lo);
     ContentManager cm;
     REQUIRE(cm.mountPak(pak.string()));
-    // Somebody needed the mesh alone (a script by its path, physics its triangles): a request
-    // for it afterwards still brings what it is drawn with.
-    if (meshAlready) { REQUIRE(cm.ensureResident(mesh.id)); REQUIRE_FALSE(cm.isLoaded(mat.id)); }
+    // Somebody needed the mesh or its material alone (a script by its path, physics the
+    // triangles): a request for the mesh afterwards still brings all it is drawn with.
+    if (already != HE::UUID{}) { REQUIRE(cm.ensureResident(already)); REQUIRE_FALSE(cm.isLoaded(tex.id)); }
     cm.loadAssetAsync(mesh.id);   // seed ONLY the mesh
 
     bool done = false;
@@ -1818,6 +1818,52 @@ TEST_CASE("Reference-graph streaming: seeding a mesh streams its closure only")
     CHECK(cm.asyncInFlightCount() == 0);
     }
 
+    removeQuiet(pak);
+    he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("Async streaming: what somebody loaded himself meanwhile is not replaced when it arrives")
+{
+    // A game's start: the workers read the level, and a script that cannot wait loads one of
+    // its materials and sets it up. The late copy must not undo that.
+    auto dir = std::filesystem::temp_directory_path() / "he_overtaken";
+    he_test::removeAllQuiet(dir);
+    std::filesystem::create_directories(dir);
+    ContentManager cmSrc(dir.string());
+    TextureAsset tex; tex.type = HE::AssetType::Texture; tex.name = "tex"; tex.path = "tex.hasset";
+    tex.width = 2; tex.height = 2; tex.channels = 4; tex.data = std::vector<uint8_t>(16, 0x33);
+    REQUIRE(cmSrc.saveAsset(tex));
+    MaterialAsset mat; mat.type = HE::AssetType::Material; mat.name = "mat"; mat.path = "mat.hasset";
+    mat.texturePaths = {"tex.hasset"}; mat.roughness = 0.75f;
+    REQUIRE(cmSrc.saveAsset(mat));
+    HpakWriter packer;
+    REQUIRE(packer.addDirectory(dir, {Hpak::Codec::Zstd}) == 2);
+    const auto pak = std::filesystem::temp_directory_path() / "he_overtaken.hpak";
+    REQUIRE(packer.write(pak.string()));
+
+    for (const bool fromPak : { true, false })
+    {
+        CAPTURE(fromPak);
+        ContentManager cm(fromPak ? std::string() : dir.string());
+        if (fromPak) REQUIRE(cm.mountPak(pak.string()));
+        HE::UUID told{};
+        const auto callback = [&](HE::UUID id) { told = id; };
+        if (fromPak) cm.loadAssetAsync(mat.id, callback); else cm.loadAssetAsync("mat.hasset", callback);
+        if (fromPak) REQUIRE(cm.ensureResident(mat.id));  else REQUIRE(cm.loadAsset("mat.hasset") == mat.id);
+        cm.getMaterialMutable(mat.id)->roughness = 0.125f;
+
+        std::vector<HE::UUID> arrived;
+        for (int i = 0; i < 500 && cm.asyncInFlightCount() > 0; ++i)
+        {
+            for (const HE::UUID id : cm.pollAsyncResults()) arrived.push_back(id);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        REQUIRE(cm.asyncInFlightCount() == 0);
+        CHECK(cm.getMaterial(mat.id)->roughness == doctest::Approx(0.125f));
+        CHECK(told == mat.id);                                                        // who asked is told all the same,
+        CHECK(std::find(arrived.begin(), arrived.end(), mat.id) != arrived.end());    // the renderer can warm it up,
+        if (fromPak) CHECK(cm.isLoaded(tex.id));                                      // and what it is drawn with comes
+    }
     removeQuiet(pak);
     he_test::removeAllQuiet(dir);
 }
