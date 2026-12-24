@@ -34,6 +34,7 @@ Schalter hängt: `src/HE_Core/include/Platform/BuildProfile.h`; Nachweis am Bina
 | `HE_SPLASH_LOG_ONLY=1` | Game + Editor | Nur im Hidden-Modus: der Splash läuft mit, aber auf einer Fläche im Speicher statt in einem Fenster. Seine Zeiten stehen im Log (`[startup] splash …`), Halten und Loslassen durch Skripte wirken. | nein, setzt es voraus |
 | `HE_SPLASH_DUMP=bild.bmp` | Game + Editor | Jedes Bild, das der Splash malt, als `bild0.bmp`, `bild1.bmp`, … schreiben; mit `HE_SPLASH_LOG_ONLY` ohne jedes Fenster. | nein |
 | `HE_BACKGROUND_FPS=N` | Game + Editor | Rate für ein verstecktes, verdecktes oder minimiertes Fenster (Standard 15). `0` = nicht drosseln. Bild-Läufe (`HE_EXIT_AFTER_FRAMES`≠0, `HE_DUMP_PATH`, `HE_CAPTURE_FRAME`≠0) und eine laufende Profiler-Aufnahme sind ohnehin ausgenommen. | nein |
+| `HE_SAVE_DIR=ordner` | Game | Eigener Ordner für Spielstand, Einstellungen und Grafikkartenwahl (`<ordner>/Saved/Prefs.json`). Ohne ihn schreiben Testläufe in den echten Spielstand: `APPDATA` umzulenken reicht dafür nicht, und jedes Spiel schreibt die Datei ganz. | nein |
 
 `HE_HEADLESS_DUMP` und `HE_HEADLESS_DUMP_FRAMES` **gibt es nicht**. Der Editor
 ignoriert sie stillschweigend und startet normal mit Fenster (Audit, F4).

@@ -537,15 +537,21 @@ void GameApplication::applyShippedConfig()
 		// shipped config.json is read-only, and the choice has to be known before the renderer exists.
 		{
 			const std::string app = peek.projectName.empty() ? std::string("HorizonGame") : peek.projectName;
-			if (char* pref = SDL_GetPrefPath("HorizonCreations", app.c_str()))
+			std::string userDir;
+			if (char* pref = SDL_GetPrefPath("HorizonCreations", app.c_str())) { userDir = pref; SDL_free(pref); }
+#if HE_FEATURE_ENV_OVERRIDES
+			// HE_SAVE_DIR (automated runs): every game of this name shares one prefs file and writes it whole, so a test
+			// run beside the player's own game could put an old save back. APPDATA does not help, the shell names the real folder.
+			if (const char* own = std::getenv("HE_SAVE_DIR"); own && *own) userDir = own;
+#endif
+			if (!userDir.empty())
 			{
-				HE::setGpuChoiceDirectory(pref);
+				HE::setGpuChoiceDirectory(userDir);
 				// fs/save sandbox: the same per-user dir (never the install dir, which may be
-				// read-only). All script/graph file I/O is jailed under <pref>/Saved. Long before
+				// read-only). All script/graph file I/O is jailed under <userDir>/Saved. Long before
 				// fireInit and the player host's BeginPlay — "load the save on startup" is the most
 				// common save pattern, and with an empty root every fs/save call silently no-ops.
-				HE::impl::fs::setSandboxRoot((std::filesystem::path(pref) / "Saved").string());
-				SDL_free(pref);
+				HE::impl::fs::setSandboxRoot((std::filesystem::path(userDir) / "Saved").string());
 			}
 			// The player's settings live in the prefs file under that root. Read here because the
 			// window opens in the mode the player chose; the rest is APPLIED later
