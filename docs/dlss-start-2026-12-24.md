@@ -9,11 +9,14 @@ runs on a thread while the game already draws. Branch `claude/dlss-start`, on to
 | Plan | When | What happens |
 |---|---|---|
 | Off | GPU not NVIDIA's, `HE_DLSS=0`, no DLLs | nothing of Streamline is loaded |
-| Ask | nothing remembered for this driver, GPU and Streamline; a run that takes pictures or measures; Frame Generation was on the last time; a late start failed here before; D3D11 always | as before: Streamline first, everything waits; then the answer is remembered |
+| Ask | nothing remembered for this driver, GPU and Streamline; a run that takes pictures or measures; Frame Generation was on in this program's last session; a late start failed here before; D3D11 always | as before: Streamline first, everything waits; then the answer is remembered |
 | Late | otherwise | the device is made from the remembered lists, `slInit` and the device call run on a thread. Frames asking for DLSS are drawn with TAA. At the start of a frame the renderer takes the result over, makes the swapchain again once and resets the history; the next frame is DLSS |
 
 * The memory is one JSON file per API and GPU in the user folder, `dlssstart/`, beside the pipeline caches. Cut,
   damaged or foreign files are a miss: asked again, written again.
+* The late start is outside NVIDIA's rule for Vulkan (device after `slInit`), so each one is on trial (`dlssstart::Trial`):
+  noted in that file before the device is made, struck out after 60 frames on what the start left, or when the session
+  ends in good order before that. Two that never got there: this driver is asked first from then on.
 * Meanwhile the capabilities (menus, scripts) give the remembered answer; `Capabilities::dlssStarting` says so.
 * Switches: `HE_DLSS_START=wait|late`, `HE_DLSS_START_DIR=<folder>` (tests), as before `HE_DLSS=0`, `HE_DLSS_FG=0`,
   `HE_DLSS_DEBUG=1`.
@@ -51,6 +54,26 @@ rendering main thread.
   independent of DLSS: the anti-cheat's integrity probe was waited for in a static destructor, after Windows had ended
   its thread. `~GameApplication` waits for it now, after the renderer has told the DLSS start to stop. 36 of 36 early quits hung before, 0 of 36 now.
 
+## What the review found (same day; hidden runs, scripts in `F:/hwdlss/p`)
+
+* **The trial ended too early.** The count of starts that never came back was cleared by the start's own thread, before the
+  renderer had used anything of it. Killed right after `late start through`: 0 noted, 6 of 6, both APIs. A driver that
+  crashes at the join or at the first DLSS image would have crashed on every start. Now 1, 2, then NVIDIA's order.
+* **Frame Generation's flag was the whole machine's.** Any other game or the editor, ending without it, cleared it and the
+  next session with it started late. Now by program, and noted when it is switched on.
+* **Vulkan, FSR's frame generation running when DLSS joins:** the swapchain was made again under FSR's present thread
+  (validation: `THREADING ERROR`, `VkQueue`, at the join's frame). It stays now, as on D3D12.
+* **Under render scale the game's UI sat small in the top-left corner** (Vulkan, D3D12, D3D11 with FSR 1; any upscaler).
+  Older than this work, Metal had it too (64b7ad23c). Fixed.
+* **D3D12, resized in the last moments before quitting:** the process can end with 0xC0000005 in `sl.common.dll+0x6d8fc`,
+  90 ms into `slShutdown`: a thread of NVIDIA's walks the module list while the shutdown unloads some. Not fixed: with a resize
+  every 0.12 s to the end the old engine did it 3 of 16 times, the late start 13 of 28; 0 of 6 when the last resize was 3 s
+  before, 0 of 32 when quitting 1 to 40 frames after the join. The engine's own shutdown ran to its end in the logs looked
+  at. `slFreeResources` (1 of 5) or waiting 0.3 s (3 of 5) before `slShutdown` is no cure.
+* Looked for and not found: validation errors with resizes all through the start (Vulkan threading checks, D3D12 debug
+  layer), black, jumping or ghosting frames at the switch (frames join-1 to join+30, scale 1 and 0.5), DLSS-G's status
+  late against waiting (0x0 both), a wrong answer remembered after a lost device, a refused start or changed lists.
+
 ## The wishes, one by one
 
 | Wish | State | Proof |
@@ -58,7 +81,7 @@ rendering main thread.
 | Streamline untouched without an NVIDIA GPU or with `HE_DLSS=0` | done | module list of the running process, Vulkan, D3D12, D3D11: no `sl.*` (`modul.txt`) |
 | Try first whether it can start after the device | done | `F:/hwdlss/probe`: Vulkan picture byte for byte the same as in NVIDIA's order, no validation errors; D3D12 available |
 | Remember the lists; first start as before | done | a missing and six damaged or foreign files: asked again and repaired (`d_*.log`); `tests/test_dlss_start.cpp` |
-| Until then the engine's own method, one clean switch | done | native size, late against waiting: mean 0.05 to 0.12 of 255, two runs of the same kind 0.00 to 0.07, DLSS off 0.17 to 0.71. Render scale 0.5 (Vulkan editor): 0.25 against 0.07, off 0.56 and more; 0.06 % of the pixels differ by more than 8, why was not looked for |
+| Until then the engine's own method, one clean switch | done | native size, late against waiting: mean 0.05 to 0.12 of 255, two runs of the same kind 0.00 to 0.07, DLSS off 0.17 to 0.71. Render scale 0.5 (Vulkan editor): 0.25 against 0.07, off 0.56 and more; 0.06 % of the pixels differ by more than 8. Looked at in the review (0.12 against 0.04 to 0.06): soft one-step patches of the drifting cloud light and edges, a late start reaches the same frame at another time |
 | The switch behind the loading picture | not here | the loading picture is on another branch. In Sturmwerft the switch is at frame 1 to 3; in a small game 2 to 4 s after the first picture |
 | Frame Generation | half | the session after one with it waits as before. Forced late it loads and presents on both APIs; whether it *generates* is only visible for the window in front |
 | What starts `nvngx_update.exe` | answered, cannot be avoided | below |
@@ -84,18 +107,23 @@ now they run beside the frames.
 
 - **Topic / step:** loading screen, section D (`F:/hwcppx/stadt_scratch/laden_zusatz.txt`)
 - **Branch / commit:** `claude/dlss-start`, on top of `claude/game-net` (pushed: no). `claude/game-next` has merged the first
-  two commits only; the later ones touch `StreamlineDlss.cpp`, `joinStreamline` in `D3D12Renderer.cpp`, `~GameApplication`.
-- **Files:** `Backends/Streamline/DlssStart.h` (memory, plan, thread), `StreamlineDlss.cpp` (`plan`, `startLate`, `takeOver`,
+  two commits only; the later ones touch `StreamlineDlss.cpp`, `DlssStart.h`, `joinStreamline` in both renderers, `~GameApplication`
+  and one line of `DrawScene` in D3D11, D3D12 and Vulkan (the UI's size).
+- **Files:** `Backends/Streamline/DlssStart.h` (memory, plan, trial, thread), `StreamlineDlss.cpp` (`plan`, `startLate`, `takeOver`,
   `evaluate`), `D3D12Renderer.cpp:2195` and `VulkanRenderer.cpp:11590` (`joinStreamline`), `GameApplication.cpp:479` (`~GameApplication`).
 - **Verified:** `beweis.py` on the final `HorizonEngine.dll`, Sturmwerft, by `HorizonEngine.log`: D3D12 20 of 20 starts draw with DLSS (10 with
   an empty shader cache: join at frame 1, drawn at 2; 10 warm: 2 and 3), Vulkan 10 of 10 (5 and 5). In 11 of the 30 video
   memory was short (one warning each, DLSS stays); before the fix all 11 such runs reported a failure, with up to 57 warnings.
   Tests: `test_dlss_start`, `test_upscaler_fallback`, `test_integrity` 23 of 23; the whole `he_tests` once: 7039 passed, 0 failed, 22 skipped (before the last commit, which only touches the game's exe).
-- **Not verified:** generated frames after a late start; fullscreen and a visible window; a real Vulkan device loss; other
-  NVIDIA GPUs and drivers (a late start that fails twice there goes back to the old order by itself).
+- **Verified by the review, on its last build** (`F:/hwdlss/p/p16.py`, `p17.py`): 6 of 6 late starts draw with DLSS, 16 of 16 early quits
+  clean, Sturmwerft and the editor on both APIs, AMD chip and `HE_DLSS=0` without Streamline, D3D11. The whole `he_tests` once: 7037 passed, 3 failed,
+  22 skipped; the 3 are in `test_input_gamepad` (a controller was connected), 47 of 47 there with SDL's physical pad drivers off.
+- **Not verified:** generated frames after a late start (the first session that switches it on is a late one); fullscreen and a
+  visible window; a real Vulkan device loss; other NVIDIA GPUs and drivers.
 - **Decisions taken:** picture and measuring runs wait, so old and new pictures stay comparable. D3D11 stays as it was.
 - **Pending:** the switch behind the loading picture (`claude/game-next`: hold it until `dlssStarting` is false, or accept the switch).
-- **Traps:** never judge by redirected stdout. `GameApplication` is in the game's exe, not in `HorizonEngine.dll`: refresh both in a
+- **Traps:** a game killed twice in its first seconds (task manager, a debugger) counts as two failed late starts: slow start until
+  the driver changes, or delete `dlssstart/`. Never judge by redirected stdout. `GameApplication` is in the game's exe, not in `HorizonEngine.dll`: refresh both in a
   game copy. Sturmwerft on D3D12 logs `A4 material PSO creation failed` twice per start, before this work too.
 - **Tools:** `F:/hwdlss`: `beweis.py` (does DLSS draw), `rest.py` (quit, early pictures, AMD), `mitlauf.py` (short memory),
   `stapel.py` (stacks of a hanging game), `temp_geraet_weg.diff` (removes the device on purpose; never commit).
