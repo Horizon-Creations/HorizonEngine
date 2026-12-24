@@ -1771,6 +1771,10 @@ TEST_CASE("Reference-graph streaming: seeding a mesh streams its closure only")
     REQUIRE(cmSrc.saveAsset(tex));
     MaterialAsset mat; mat.type = HE::AssetType::Material; mat.name = "mat"; mat.path = "mat.hasset";
     mat.texturePaths = {"tex.hasset"};
+    // What its node graph samples: left out, the first draw read it from the package itself.
+    TextureAsset node = tex; node.id = {}; node.name = "node"; node.path = "node.hasset";
+    REQUIRE(cmSrc.saveAsset(node));
+    mat.graphTexturePaths = {"node.hasset"};
     REQUIRE(cmSrc.saveAsset(mat));
     // A material the mesh reaches ONLY through its second section — the frontier
     // has to walk the section table, not just the MRFU material.
@@ -1785,12 +1789,18 @@ TEST_CASE("Reference-graph streaming: seeding a mesh streams its closure only")
     REQUIRE(cmSrc.saveAsset(orphan));
 
     HpakWriter packer;
-    CHECK(packer.addDirectory(dir, {Hpak::Codec::Zstd}) == 5);
+    CHECK(packer.addDirectory(dir, {Hpak::Codec::Zstd}) == 6);
     auto pak = std::filesystem::temp_directory_path() / "he_closure.hpak";
     REQUIRE(packer.write(pak.string()));
 
+    for (const bool meshAlready : { false, true })
+    {
+    CAPTURE(meshAlready);
     ContentManager cm;
     REQUIRE(cm.mountPak(pak.string()));
+    // Somebody needed the mesh alone (a script by its path, physics its triangles): a request
+    // for it afterwards still brings what it is drawn with.
+    if (meshAlready) { REQUIRE(cm.ensureResident(mesh.id)); REQUIRE_FALSE(cm.isLoaded(mat.id)); }
     cm.loadAssetAsync(mesh.id);   // seed ONLY the mesh
 
     bool done = false;
@@ -1798,13 +1808,15 @@ TEST_CASE("Reference-graph streaming: seeding a mesh streams its closure only")
     {
         cm.pollAsyncResults();    // frontier expands as each asset registers
         done = cm.isLoaded(mesh.id) && cm.isLoaded(mat.id) && cm.isLoaded(tex.id)
-            && cm.isLoaded(sec.id);
+            && cm.isLoaded(sec.id) && cm.isLoaded(node.id);
         if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     REQUIRE(done);                        // mesh -> materials (both sections) -> texture all streamed in
     // Drain a few more times to be sure nothing else sneaks in.
     for (int i = 0; i < 5; ++i) { cm.pollAsyncResults(); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
     CHECK(!cm.isLoaded(orphan.id));       // unreferenced asset never loaded
+    CHECK(cm.asyncInFlightCount() == 0);
+    }
 
     removeQuiet(pak);
     he_test::removeAllQuiet(dir);

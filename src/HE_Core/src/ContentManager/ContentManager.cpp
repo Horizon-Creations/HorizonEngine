@@ -1808,6 +1808,11 @@ void ContentManager::loadUuidAsync(HE::UUID id, std::function<void(HE::UUID)> ca
 {
 	if (isLoaded(id))
 	{
+		// Loaded by somebody who needed it alone (a script by its path, the physics world its
+		// triangles): what it is drawn with may never have been asked for.
+		if (const HE::AssetType type = assetType(id);
+		    type == HE::AssetType::StaticMesh || type == HE::AssetType::SkeletalMesh || type == HE::AssetType::Material)
+			expandFrontier(id, requester);
 		if (callback) callback(id);
 		return;
 	}
@@ -2212,6 +2217,7 @@ void ContentManager::expandFrontier(HE::UUID id, const LoadRequester& requester)
 		{
 			enqueue(a->shaderId);
 			for (HE::UUID t : a->textureIds) enqueue(t);
+			for (HE::UUID t : a->graphTextureIds) enqueue(t);   // its Texture Sample nodes: else the first draw reads them itself
 		}
 		break;
 	case HE::AssetType::Sequence:

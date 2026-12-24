@@ -149,6 +149,9 @@ private:
     // a zone streams what IT brought in, not the whole merged world again.
     size_t streamSceneAssets(HorizonWorld& world, const HE::CancelToken& token,
                              const std::vector<uint32_t>* onlyEntities = nullptr);
+    // Takes over what the workers have read until nothing is left, at most this many seconds.
+    // Behind the splash only: nothing else happens meanwhile.
+    void awaitStreaming(double patience);
 
     ProjectConfig                 m_config;
     // Where m_config came from: compiled in (HEGameBuildConfig.h) or project.hcfg.

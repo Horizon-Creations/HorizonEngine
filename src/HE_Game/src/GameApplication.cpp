@@ -1550,7 +1550,18 @@ void GameApplication::OnInit()
 			HE_LOG_WARN(Core, "%s", ("GameApplication: failed to load scene " + scenePath.string()).c_str());
 	}
 	setWorld(m_world.get());
-	splashStatus("Preparing the world", 0.42f);
+
+	// What the scene names is read on the workers from here on, beside the physics world and
+	// the scripts below. Nothing to stream without a scene: an app's assets are reached
+	// through its widgets, which load on demand.
+	if (!m_appMode)
+	{
+		m_sceneStreamToken = HE::CancelToken::create();
+		HE_LOG_INFO(Core, "%s",
+			("GameApplication: streaming " + std::to_string(streamSceneAssets(*m_world, m_sceneStreamToken)) +
+			 " scene-referenced asset roots").c_str());
+	}
+	splashStatus("Preparing the world", 0.31f);
 
 	// Player controller classes + input events: discover the project's input
 	// assets, spawn the controllers on the shared runtime (Construct + BeginPlay)
@@ -1635,16 +1646,6 @@ void GameApplication::OnInit()
 		if (IRenderer* const rr = renderer())
 			rr->SetRenderPath(configuredRenderPath(*rr));
 
-	// Nothing to stream without a scene: an app's assets are reached through its
-	// widgets, which load on demand.
-	if (!m_appMode)
-	{
-		m_sceneStreamToken = HE::CancelToken::create();
-		HE_LOG_INFO(Core, "%s",
-			("GameApplication: streaming " + std::to_string(streamSceneAssets(*m_world, m_sceneStreamToken)) +
-			 " scene-referenced asset roots").c_str());
-	}
-
 	// Engine.UI.Cursor.setVisible: scripts release/re-grab the mouse.
 	ScriptApi::setCursorHook([this](bool show){ setMouseCaptured(!show); });
 
@@ -1661,6 +1662,38 @@ void GameApplication::OnInit()
 	// walk registers the scene's replicated entities — which needs the scene to
 	// exist and its classes to be running. Everything above is that scene.
 	applyNetLaunchArguments();
+
+	if (!m_appMode)
+	{
+		// Once more, for what the hosts spawned and the scripts just put on (a player
+		// character's meshes, a material); everything already asked for is skipped.
+		streamSceneAssets(*m_world, m_sceneStreamToken);
+		splashStatus("Loading the level", 0.37f, 0.55f);
+		// The same patience the splash has with a level that never stops streaming
+		// (SplashLife::kPatienceSeconds; a library loaded on demand exports no data to read).
+		if (loadingScreenUp()) awaitStreaming(10.0);
+	}
+}
+
+// The first frame draws what is there and reads the rest of what it needs from the package
+// itself, one asset after the other, although the workers are reading the same ones: that was
+// a third of the first frame. So behind a splash, wait here for the workers; each step moves
+// the bar. Without a splash the level fills in over the first frames, as ever.
+void GameApplication::awaitStreaming(double patience)
+{
+	using Clock = std::chrono::steady_clock;
+	const auto until = Clock::now() + std::chrono::duration<double>(patience);
+	size_t most = 1;
+	while (isRunning() && Clock::now() < until)
+	{
+		const std::vector<HE::UUID> arrived = contentManager().pollAsyncResults(16);
+		if (!arrived.empty() && renderer()) renderer()->WarmupMaterials(arrived);
+		const size_t left = contentManager().asyncInFlightCount();
+		if (left == 0) break;
+		most = std::max(most, left);
+		HE::startupPulse(1.0f - static_cast<float>(left) / static_cast<float>(most));
+		if (arrived.empty()) SDL_Delay(1);
+	}
 }
 
 // ── Shared scene bring-up steps ──────────────────────────────────────────────
@@ -3533,8 +3566,9 @@ void GameApplication::OnRender(float deltaTime)
 	// however cheap each one was (Thema 153).
 	{
 		using Clock = std::chrono::steady_clock;
+		// Behind the splash nobody sees a frame, so there is nothing to spread.
 		constexpr size_t kStreamBatch    = 16;
-		constexpr double kStreamBudgetMs = 4.0;
+		const double     kStreamBudgetMs = loadingScreenUp() ? 100.0 : 4.0;
 		const Clock::time_point streamStart = Clock::now();
 		double spentMs = 0.0;
 		while (spentMs < kStreamBudgetMs)
@@ -3555,6 +3589,14 @@ void GameApplication::OnRender(float deltaTime)
 	// Per-frame ECS script update (Lua/Python onUpdate), before the systems tick so
 	// script-driven transforms/params are reflected the same frame.
 	updateScripts(gameDt);
+
+	// A script often sets its level up in its first update. Behind the splash there is time to
+	// have the workers read what it put on, instead of this frame's draw one by one.
+	if (loadingScreenUp() && m_world && !m_appMode)
+	{
+		streamSceneAssets(*m_world, m_sceneStreamToken);
+		awaitStreaming(0.25);
+	}
 
 	// Physics at a FIXED rate, the same one the editor previews at — the
 	// project's (ProjectPhysicsSettings::fixedDt, default PhysicsWorld::kFixedDt).
