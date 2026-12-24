@@ -9256,7 +9256,7 @@ void D3D11Renderer::DrawScene(int width, int height)
                         if (!count) continue;
                         const D3D11RendererImpl::ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr
                             : &p.shadowMaterial(shadowMats, part.maskedMaterialId, m_contentManager, D3D11RendererImpl::MaskedPass::Shadow);
-                        if (mat && mat->sh && p.drawMaskedDepth(ctx, *mat, caster->paramOverride, clip, glm::mat4(1.0f), glm::vec2(0.0f), run, count, start))
+                        if (mat && mat->sh && p.drawMaskedDepth(ctx, *mat, caster->paramsOf(part), clip, glm::mat4(1.0f), glm::vec2(0.0f), run, count, start))
                             maskedDrawn = true;
                         else
                             drawSolid(count, start);

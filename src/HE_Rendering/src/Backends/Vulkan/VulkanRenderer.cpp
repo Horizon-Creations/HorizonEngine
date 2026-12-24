@@ -11008,7 +11008,7 @@ void VulkanRenderer::drawBatchParts(VkCommandBuffer cmd, const RenderSorter::Dep
         const uint32_t count = part.indexCount ? std::min(part.indexCount, indexCount - start) : indexCount;
         if (!count) continue;
         const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &shadowMaterial(part.maskedMaterialId, pass);
-        if (mat && mat->pipe[static_cast<size_t>(pass)] && drawMaskedDepth(cmd, *mat, pass, caster->paramOverride, clip, view, run, count, start))
+        if (mat && mat->pipe[static_cast<size_t>(pass)] && drawMaskedDepth(cmd, *mat, pass, caster->paramsOf(part), clip, view, run, count, start))
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solidPipe);
         else
             drawSolid(count, start);

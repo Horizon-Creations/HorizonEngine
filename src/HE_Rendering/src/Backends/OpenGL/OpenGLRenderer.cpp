@@ -13991,7 +13991,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 						const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &ShadowMaterial(shadowMats, part.maskedMaterialId, MaskedPass::Shadow);
 						if (mat && mat->prog)
 						{
-							DrawMaskedDepth(*mat, caster->paramOverride, vp, glm::mat4(1.0f), glm::vec2(0.0f), spans, nSpan, b.count, count, at);
+							DrawMaskedDepth(*mat, caster->paramsOf(part), vp, glm::mat4(1.0f), glm::vec2(0.0f), spans, nSpan, b.count, count, at);
 							boundProgram = mat->prog;
 						}
 						else

@@ -40,7 +40,14 @@ struct ShadowCaster {
     };
     HE::UUID           meshAssetId;
     std::vector<Part>  parts;        // empty = the whole mesh, solid
-    std::vector<float> paramOverride; // RenderObject::paramOverride of the masked material, empty = the material's own
+    std::vector<float> paramOverride; // RenderObject::paramOverride, empty = the materials' own
+    HE::UUID           paramMaterialId; // whose block that is: the entity's whole-mesh material
+    // What a part is drawn with: a slot with another material does not take the entity's block (as in GeometryPass).
+    const std::vector<float>& paramsOf(const Part& part) const
+    {
+        static const std::vector<float> none;
+        return part.maskedMaterialId == paramMaterialId ? paramOverride : none;
+    }
     bool operator==(const ShadowCaster&) const = default;
 };
 

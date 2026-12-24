@@ -8126,7 +8126,7 @@ void MetalRenderer::EncodeBatchParts(void* encPtr, ShadowMats& mats, MaskedPass 
 		const NSUInteger at    = static_cast<NSUInteger>(start) * sizeof(uint32_t);
 		if (!count) continue;
 		const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &ShadowMaterial(mats, part.maskedMaterialId, pass);
-		if (mat && mat->pso && EncodeMaskedDepth(encPtr, *mat, light, caster->paramOverride, clip, view, list, b, indexBuf, count, at))
+		if (mat && mat->pso && EncodeMaskedDepth(encPtr, *mat, light, caster->paramsOf(part), clip, view, list, b, indexBuf, count, at))
 			bound = mat->pso;
 		else
 			drawSolid(count, at);

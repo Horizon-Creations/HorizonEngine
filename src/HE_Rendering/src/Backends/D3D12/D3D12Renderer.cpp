@@ -15194,7 +15194,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                         const D3D12RendererImpl::ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr
                             : &p.shadowMaterial(cl, part.maskedMaterialId, m_contentManager, HE::MaterialShaderLibrary::MaskedPass::Shadow);
                         if (mat && mat->pso[static_cast<size_t>(HE::MaterialShaderLibrary::MaskedPass::Shadow)])
-                            p.m_maskedDraws.push_back({ mesh, mat, &caster->paramOverride, run, count, start });
+                            p.m_maskedDraws.push_back({ mesh, mat, &caster->paramsOf(part), run, count, start });
                         else
                             drawSolid(count, start);
                     }

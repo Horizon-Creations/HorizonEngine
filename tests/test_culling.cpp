@@ -563,6 +563,8 @@ TEST_CASE("RenderExtractor: the camera's pre-passes cut the holes of the DRAWN m
 	const HE::UUID bark = cm.registerMaterial(ma);
 	ma.name = "leaves"; ma.blendMode = 1; ma.graphParamNames = { "Cut" }; ma.shaderParamData = std::vector<float>(64, 0.5f);
 	const HE::UUID leaves = cm.registerMaterial(ma);
+	ma.name = "petals";
+	const HE::UUID petals = cm.registerMaterial(ma);
 	auto mesh = [&](const char* name, bool tree) {
 		StaticMeshAsset m; m.type = HE::AssetType::StaticMesh; m.name = name;
 		m.indices = { 0, 1, 2, 3, 4, 5 };
@@ -597,6 +599,9 @@ TEST_CASE("RenderExtractor: the camera's pre-passes cut the holes of the DRAWN m
 	const uint32_t bare = add(tree);   // the leaves' slot overridden with bark: nothing left to cut
 	MaterialComponent slots; slots.slotOverrides = { HE::UUID{}, bark };
 	reg.emplace<MaterialComponent>(static_cast<entt::entity>(bare), slots);
+	const uint32_t two = add(tree);   // the same override and parameter, the first slot overridden with another Masked material
+	mat.slotOverrides = { petals };
+	reg.emplace<MaterialComponent>(static_cast<entt::entity>(two), mat);
 	LODSystem::update(world, glm::vec3(0.f));
 
 	for (const bool capable : { false, true })
@@ -608,7 +613,7 @@ TEST_CASE("RenderExtractor: the camera's pre-passes cut the holes of the DRAWN m
 			ex.setMaskedPrepassCapable(capable); ex.setMaskedShadowsCapable(shadows);
 			RenderWorld rw;
 			ex.extract(world, rw, 1.0f);
-			REQUIRE(rw.objects.size() == 6);
+			REQUIRE(rw.objects.size() == 7);
 			auto objOf = [&](uint32_t e) -> const RenderObject& {
 				for (const RenderObject& o : rw.objects) if (o.entityId == e) return o;
 				FAIL("no such object"); return rw.objects[0];
@@ -636,6 +641,14 @@ TEST_CASE("RenderExtractor: the camera's pre-passes cut the holes of the DRAWN m
 			CHECK(w.parts[0] == ShadowCaster::Part{ 0, 0, leaves });
 			REQUIRE(w.paramOverride.size() == HE::kMatParamFloats);
 			CHECK(w.paramOverride[0] == 2.0f);
+			CHECK(w.paramsOf(w.parts[0]) == w.paramOverride);
+			// The parameter is the leaves': the petals' slot draws plain, as GeometryPass hands it to the scene.
+			const ShadowCaster& t = rw.shadowCasters[static_cast<size_t>(objOf(two).prepassCaster)];
+			REQUIRE(t.parts.size() == 2);
+			CHECK(t.parts[0] == ShadowCaster::Part{ 0, 3, petals });
+			CHECK(t.paramsOf(t.parts[0]).empty());
+			REQUIRE(t.paramsOf(t.parts[1]).size() == HE::kMatParamFloats);
+			CHECK(t.paramsOf(t.parts[1])[0] == 2.0f);
 
 			// A pre-pass's runs: cut where the holes change, the caster of the run is the drawn mesh's.
 			std::vector<uint32_t> order;

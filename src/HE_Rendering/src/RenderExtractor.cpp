@@ -892,7 +892,11 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 						c.parts.back().indexCount += s.indexCount;
 					else if (s.indexCount) c.parts.push_back({ s.indexOffset, s.indexCount, mat });
 				}
-				if (masked(obj.materialAssetId)) c.paramOverride = obj.paramOverride;   // as the draws take it: the whole-mesh material's
+				if (!obj.paramOverride.empty() && masked(obj.materialAssetId))
+				{
+					c.paramOverride   = obj.paramOverride;
+					c.paramMaterialId = obj.materialAssetId;
+				}
 			}
 			std::vector<int32_t>& known = byMesh[c.meshAssetId];
 			for (const int32_t k : known)
