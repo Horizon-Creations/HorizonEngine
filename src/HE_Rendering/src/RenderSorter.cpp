@@ -170,8 +170,8 @@ void RenderSorter::batchDepthRuns(const RenderWorld&           world,
                                   DepthBatchList&              out)
 {
 	out.clear();
-	const bool shadow   = filter == DepthFilter::ShadowCasters;   // AO and GI draw the visible mesh itself
-	auto       casterOf = [&](const RenderObject& o) { return shadow ? o.shadowCaster : -1; };
+	const bool shadow   = filter == DepthFilter::ShadowCasters;   // AO and GI draw the visible mesh itself, with its own holes
+	auto       casterOf = [&](const RenderObject& o) { return shadow ? o.shadowCaster : o.prepassCaster; };
 	auto       meshOf   = [&](const RenderObject& o) -> const HE::UUID& { return shadow ? world.shadowMeshOf(o) : o.meshAssetId; };
 	if (out.useSpans)
 	{

@@ -230,7 +230,8 @@ private:
 	                                           const std::string& vertBody,
 	                                           const MaterialShaderVariant* precompiled,
 	                                           bool hdr, bool transparent, bool gbuffer = false,
-	                                           bool instanced = false, bool skinned = false, bool shadow = false);
+	                                           bool instanced = false, bool skinned = false,
+	                                           HE::MaterialShaderLibrary::MaskedPass masked = HE::MaterialShaderLibrary::MaskedPass::None);
 	void           DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr = false);
 	VkShaderModule loadShaderModule(const char* spvFileName);
 	uint32_t       findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
@@ -580,20 +581,30 @@ private:
 	// (shared across draws; cleared with the pool). The ring slot is a dynamic offset, not part of the key.
 	std::unordered_map<uint64_t, VkDescriptorSet> m_matSetCache[2];
 	void        resetMatFrame();             // empties this frame's pool, ring and set cache (its fence has been waited for)
-	// ── Masked materials in the shadow pass (D3D12's shadowMaterial / drawMaskedDepth) ──
-	// The holes of a Masked material are holes in its shadow. One entry per material and pass; pipe null = casts solid.
+	// ── Masked materials in the shadow pass and the camera's pre-passes (D3D12's shadowMaterial / drawMaskedDepth) ──
+	// The holes of a Masked material are holes in its shadow, and in what the GI, SSAO and reflection pre-passes see. One
+	// entry per material and frame, a pipeline per pass; pipe null = drawn solid.
+	using MaskedPass = HE::MaterialShaderLibrary::MaskedPass;
 	struct ShadowMat
 	{
-		VkPipeline      pipe     = VK_NULL_HANDLE;
+		VkPipeline      pipe[HE::MaterialShaderLibrary::kMaskedPassCount]  = {};
+		bool            asked[HE::MaterialShaderLibrary::kMaskedPassCount] = {};
 		VkDescriptorSet set      = VK_NULL_HANDLE;
 		bool            textured = false;
 		float           params[HE::kMatParamFloats] = {};
 	};
 	std::unordered_map<HE::UUID, ShadowMat> m_shadowMats;
-	bool             m_matFrameOpen = false;   // the shadow pass drew from this frame's rings: DrawScene goes on in them
-	const ShadowMat& shadowMaterial(const HE::UUID& id);
-	bool             drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, const std::vector<float>& paramOverride,
-	                                 const glm::mat4& clip, const InstanceRun& run, uint32_t indexCount, uint32_t startIndex);
+	bool             m_matFrameOpen = false;   // a pass before the scene's drew from this frame's rings: DrawScene goes on in them
+	const ShadowMat& shadowMaterial(const HE::UUID& id, MaskedPass pass);
+	bool             drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, MaskedPass pass, const std::vector<float>& paramOverride,
+	                                 const glm::mat4& clip, const glm::mat4& view, const InstanceRun& run, uint32_t indexCount, uint32_t startIndex);
+	// One batch of such a pass, part by part (its ShadowCaster): the Masked ones with the material's own mask, everything
+	// else through drawSolid(indexCount, startIndex), which finds `solidPipe` bound. Defined in the .cpp, like drawDepthInstanced.
+	template <class Solid>
+	void             drawBatchParts(VkCommandBuffer cmd, const RenderSorter::DepthBatch& b, bool ownMesh, uint32_t indexCount,
+	                                const InstanceRun& run, MaskedPass pass, const glm::mat4& clip, const glm::mat4& view,
+	                                VkPipeline solidPipe, Solid&& drawSolid);
+	std::vector<uint32_t> m_cutIndices;   // runSSAO's reflection pre-pass: the objects with holes, drawn behind the others
 	bool        m_matReady          = false; // true once createMaterialResources() succeeded
 	// heLandscapeWeights (binding 14) is in m_matSetLayout — false only on a device whose
 	// per-stage sampler limit is the spec minimum (VulkanMaterialLayout.h, Thema 143).

@@ -850,8 +850,8 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 
 	// ── What each object casts its shadow with ──────────────────────────────
 	// RenderObject::shadowCaster, for the objects whose shadow is not simply their own mesh, solid
-	// (ShadowCaster). Runs after everything that adds objects.
-	void resolveShadowCasters(entt::registry& reg, RenderWorld& out, ContentManager* cm, bool maskedCapable,
+	// (ShadowCaster), and with `prepass` RenderObject::prepassCaster. Runs after everything that adds objects.
+	void resolveShadowCasters(entt::registry& reg, RenderWorld& out, ContentManager* cm, bool maskedCapable, bool prepass,
 	                          std::unordered_set<std::string>& missing)
 	{
 		if (!cm) return;
@@ -869,8 +869,42 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		};
 		std::unordered_map<HE::UUID, std::vector<int32_t>> byMesh;   // the casters of a mesh, to share them
 		std::unordered_map<HE::UUID, int32_t> plainOf;   // shadow mesh -> its caster, for the entities without a MaterialComponent
+		auto hasHoles = [&](const std::vector<RenderSection>& sections, const HE::UUID& whole)
+		{
+			bool holes = sections.empty() && masked(whole);
+			for (const RenderSection& s : sections) holes = holes || masked(s.materialAssetId);
+			return holes;
+		};
+		// The caster `mesh` with these holes (or none), found or made.
+		auto casterFor = [&](const RenderObject& obj, const HE::UUID& mesh, bool holes,
+		                     const std::vector<RenderSection>& sections, const HE::UUID& whole) -> int32_t
+		{
+			ShadowCaster c;
+			c.meshAssetId = mesh;
+			if (holes)
+			{
+				if (sections.empty()) c.parts.push_back({ 0, 0, whole });
+				for (const RenderSection& s : sections)
+				{
+					const HE::UUID mat = masked(s.materialAssetId) ? s.materialAssetId : HE::UUID{};
+					if (!c.parts.empty() && c.parts.back().maskedMaterialId == mat
+					    && c.parts.back().indexOffset + c.parts.back().indexCount == s.indexOffset)
+						c.parts.back().indexCount += s.indexCount;
+					else if (s.indexCount) c.parts.push_back({ s.indexOffset, s.indexCount, mat });
+				}
+				if (masked(obj.materialAssetId)) c.paramOverride = obj.paramOverride;   // as the draws take it: the whole-mesh material's
+			}
+			std::vector<int32_t>& known = byMesh[c.meshAssetId];
+			for (const int32_t k : known)
+				if (out.shadowCasters[static_cast<size_t>(k)] == c) return k;
+			known.push_back(static_cast<int32_t>(out.shadowCasters.size()));
+			out.shadowCasters.push_back(std::move(c));
+			return known.back();
+		};
 		for (RenderObject& obj : out.objects)
 		{
+			if (prepass && obj.contributesAO && hasHoles(obj.sections, obj.materialAssetId))
+				obj.prepassCaster = casterFor(obj, obj.meshAssetId, true, obj.sections, obj.materialAssetId);
 			if (!obj.castsShadow) continue;
 			const entt::entity e = static_cast<entt::entity>(obj.entityId);
 			HE::UUID shadowMesh{};
@@ -896,8 +930,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 					whole = resolveSectionMaterial(table[0], *cm, missing);
 				sections = &own;
 			}
-			bool holes = sections->empty() && masked(whole);
-			for (const RenderSection& s : *sections) holes = holes || masked(s.materialAssetId);
+			const bool holes = !m && prepass && obj.contributesAO ? obj.prepassCaster >= 0 : hasHoles(*sections, whole);
 			if (holes && !maskedCapable)   // no holes there: a card would cast its whole rectangle, so the drawn mesh casts, solid
 			{
 				if (m && !mc) plainOf.emplace(shadowMesh, -1);
@@ -905,30 +938,8 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			}
 			if (!m && !holes) continue;
 
-			ShadowCaster c;
-			c.meshAssetId = m ? shadowMesh : obj.meshAssetId;
-			if (holes)
-			{
-				if (sections->empty()) c.parts.push_back({ 0, 0, whole });
-				for (const RenderSection& s : *sections)
-				{
-					const HE::UUID mat = masked(s.materialAssetId) ? s.materialAssetId : HE::UUID{};
-					if (!c.parts.empty() && c.parts.back().maskedMaterialId == mat
-					    && c.parts.back().indexOffset + c.parts.back().indexCount == s.indexOffset)
-						c.parts.back().indexCount += s.indexCount;
-					else if (s.indexCount) c.parts.push_back({ s.indexOffset, s.indexCount, mat });
-				}
-				if (masked(obj.materialAssetId)) c.paramOverride = obj.paramOverride;   // as the draws take it: the whole-mesh material's
-			}
-			std::vector<int32_t>& known = byMesh[c.meshAssetId];
-			for (const int32_t k : known)
-				if (out.shadowCasters[static_cast<size_t>(k)] == c) { obj.shadowCaster = k; break; }
-			if (obj.shadowCaster < 0)
-			{
-				obj.shadowCaster = static_cast<int32_t>(out.shadowCasters.size());
-				known.push_back(obj.shadowCaster);
-				out.shadowCasters.push_back(std::move(c));
-			}
+			obj.shadowCaster = !m && obj.prepassCaster >= 0 ? obj.prepassCaster
+			                                                : casterFor(obj, m ? shadowMesh : obj.meshAssetId, holes, *sections, whole);
 			if (m && !mc) plainOf.emplace(shadowMesh, obj.shadowCaster);
 		}
 	}
@@ -2563,7 +2574,7 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	// Editor-only billboards for the entities that draw nothing themselves;
 	// they need the resolved camera and go into out.objects for the picker.
 	extractEditorIcons(reg, out, editorCam);
-	{ HE_PROFILE_SCOPE_N("Extract::shadowCasters"); resolveShadowCasters(reg, out, m_contentManager, m_maskedShadowsCapable, m_sectionMaterialMissing); }
+	{ HE_PROFILE_SCOPE_N("Extract::shadowCasters"); resolveShadowCasters(reg, out, m_contentManager, m_maskedShadowsCapable, m_maskedPrepassCapable, m_sectionMaterialMissing); }
 	// Lights, then the day-night pass that overrides the sun/moon among them.
 	{ HE_PROFILE_SCOPE_N("Extract::lights"); extractLights(reg, out); applyDayNight(out); orderLightWindow(out); }
 	// Shadows last: both phases read the finished object + light sets.

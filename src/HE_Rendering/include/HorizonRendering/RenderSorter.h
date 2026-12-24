@@ -117,7 +117,7 @@ public:
         uint32_t count = 0;
         uint32_t spanFirst = 0;
         uint32_t spanCount = 0;
-        int32_t  shadowCaster = -1;   // ShadowCasters only: RenderObject::shadowCaster of the whole run
+        int32_t  shadowCaster = -1;   // of the whole run: RenderObject::shadowCaster with ShadowCasters, else ::prepassCaster
     };
     struct DepthBatchList {
         std::vector<DepthBatch>   batches;
@@ -150,7 +150,7 @@ public:
     // light's own mesh; kNoOwnerEntity skips nothing) — and form runs of
     // consecutive equal meshAssetId. Filtering happens BEFORE run-forming, so a
     // skipped object in the middle of a run does not split it. With ShadowCasters the
-    // mesh is the one that casts the shadow, and a run has one shadowCaster. Only adjacency
+    // mesh is the one that casts the shadow. A run has one caster (DepthBatch::shadowCaster). Only adjacency
     // counts: A,B,A stays three runs; merging non-adjacent objects is the
     // sorter's job, not this one's.
     static void batchDepthRuns(const RenderWorld&           world,

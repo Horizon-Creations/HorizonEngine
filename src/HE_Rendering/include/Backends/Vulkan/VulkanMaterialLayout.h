@@ -108,7 +108,7 @@ constexpr uint32_t kSamplerShadowBinding    = 49; // heSampShadow: nearest, clam
 
 inline constexpr Binding kBindings[] = {
 	{  0, DescKind::UniformBuffer,        kStageFragment | kStageTess }, // HeLighting
-	{  1, DescKind::UniformBuffer,        kStageVertex   | kStageTess, true }, // U (per object, dynamic offset)
+	{  1, DescKind::UniformBuffer,        kStageVertex   | kStageFragment | kStageTess, true }, // U (per object, dynamic offset; FS: maskedDepthFragment)
 	{  2, DescKind::CombinedImageSampler, kStageFragment | kStageTess }, // heTex0
 	{  3, DescKind::UniformBuffer,        kStageFragment | kStageTess, true }, // HeParams (dynamic offset)
 	{  4, DescKind::CombinedImageSampler, kStageFragment | kStageTess }, // heTexP0

@@ -252,6 +252,7 @@ void VulkanRenderer::Initialize(HE::Window* window)
     createFogPipelines();
     m_extractor.setVolumetricFogCapable(m_fogReady);
     m_extractor.setMaskedShadowsCapable(HE::MaterialShaderLibrary::maskedShadowsOn());
+    m_extractor.setMaskedPrepassCapable(HE::MaterialShaderLibrary::maskedPrepassOn());
     // Deferred-path debug/headless knobs, GL's, Metal's and D3D's:
     // HE_RENDER_PATH=1/deferred forces the path without touching config,
     // HE_DUMP_GBUFFER=1..4 seeds a raw G-buffer view (the editor pushes its own
@@ -4698,10 +4699,10 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                                                       const std::string& vertBody,
                                                       const MaterialShaderVariant* precompiled,
                                                       bool hdr, bool transparent, bool gbuffer,
-                                                      bool instanced, bool skinned, bool shadow)
+                                                      bool instanced, bool skinned, MaskedPass masked)
 {
-    // `shadow` (with gbuffer): `frag` is that tail cut off behind its mask (resolveMaskedDepthShaders, its own hash),
-    // drawn into a shadow map: no colour target, m_shadowPipeline's dynamic bias.
+    // `masked` (with gbuffer): `frag` is that tail cut off behind its mask (resolveMaskedDepthShaders, a hash per pass),
+    // drawn into a shadow map (no colour target, m_shadowPipeline's dynamic bias) or one of the camera's pre-passes.
     // `gbuffer` (Thema 150): `frag` is the material's G-BUFFER tail
     // (resolveGBufferShaders), drawn into m_gbufferRP's four targets. Its own
     // key space (D3D11's/D3D12's salt, plan §10.7 #4) — a G-buffer pipeline
@@ -4720,7 +4721,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
         disp = nullptr;
     if (gbuffer)
     {
-        if (!shadow && m_gbufferRP == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+        if (masked == MaskedPass::None && m_gbufferRP == VK_NULL_HANDLE) return VK_NULL_HANDLE;
         precompiled = nullptr; transparent = false; hdr = true;
         hash ^= 0x6742756666657231ULL;
     }
@@ -4776,7 +4777,17 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                               ^ (transparent ? 0xD1B54A32D192ED03ULL : 0ULL);
     if (auto it = m_materialPipelines.find(key); it != m_materialPipelines.end()) return it->second;
 
-    VkRenderPass rp = shadow ? m_shadowPass : gbuffer ? m_gbufferRP : hdr ? m_postFxSceneRP : m_renderPass;
+    VkRenderPass rp = gbuffer ? m_gbufferRP : hdr ? m_postFxSceneRP : m_renderPass;
+    uint32_t gbTargets = k_gbTargets;
+    switch (masked)
+    {
+        case MaskedPass::None: break;
+        case MaskedPass::Shadow:      rp = m_shadowPass;        gbTargets = 0; break;
+        case MaskedPass::ViewPos:     rp = m_ssaoPosRenderPass; gbTargets = 1; break;
+        case MaskedPass::ReflPrepass: rp = m_reflPrepassRP;     gbTargets = 3; break;
+        default:                      rp = m_giGBufRP;          gbTargets = 2; break;
+    }
+    const bool shadow = masked == MaskedPass::Shadow;
     if (rp == VK_NULL_HANDLE)
         return VK_NULL_HANDLE; // target pass not ready yet — retry next frame (not cached)
 
@@ -4999,7 +5010,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     if (gbuffer)
     {
         for (VkPipelineColorBlendAttachmentState& g : gbBlend) g = cba;
-        cb.attachmentCount = shadow ? 0u : k_gbTargets;
+        cb.attachmentCount = gbTargets;
         cb.pAttachments    = gbBlend;
     }
     VkDynamicState dynStates[3] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS };
@@ -5052,6 +5063,8 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
         HE_LOG_INFO(RHI, "%s", "VulkanRenderer: built a tessellated material pipeline (Displacement pin)");
     else if (skinned)
         HE_LOG_INFO(RHI, "%s", "VulkanRenderer: built a SKINNED material twin");
+    else if (masked != MaskedPass::None)
+        HE_LOG_INFO(RHI, "VulkanRenderer: built a masked material pipeline (pass %d)", static_cast<int>(masked));
     else if (instanced)
         HE_LOG_INFO(RHI, "%s", gbuffer
             ? "VulkanRenderer: built an INSTANCED G-buffer material twin (one draw per batch)"
@@ -5776,44 +5789,60 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
     // this camera depth must be exact (decals reconstruct positions from it).
     vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
 
+    // Several instances in one draw through the shadow pipeline's instanced twin (same
+    // pass, same dynamic zero bias), else one push-constant draw each.
+    auto drawRun = [&](const InstanceRun& run, uint32_t indexCount, uint32_t startIndex)
+    {
+        if (drawDepthInstanced(cmd, m_shadowInstancedPipeline, m_shadowPipeline, indexCount, run,
+                [&](const glm::mat4& model, glm::mat4* pair) {
+                    pair[0] = camClip * model;
+                    pair[1] = model;
+                }, startIndex))
+            return;
+        run.forEach([&](const glm::mat4& model)
+        {
+            PushConstants ipc{ camClip * model, model };
+            vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ipc), &ipc);
+            vkCmdDrawIndexed(cmd, indexCount, 1, startIndex, 0, 0);
+        });
+    };
+    m_cutIndices.clear();
     for (uint32_t idx : m_sortedIndices)
     {
         const RenderObject& obj = m_renderWorld.objects[idx];
         // Opaque only. Transparent geometry does not write depth in the scene
         // pass either, so including it would project decals onto glass.
         if (obj.opacity < 1.0f) continue;
+        if (obj.prepassCaster >= 0) { m_cutIndices.push_back(idx); continue; }   // has holes: in runs, below
         const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
         const GpuMesh& m    = mesh ? *mesh : m_cube;
         if (!m.indexCount) continue;
-        // A foliage cluster stands for a bucket of plants (Thema 182, 2f): all of them
-        // leave depth, in one draw through the shadow pipeline's instanced twin (same
-        // pass, same dynamic zero bias), else one push-constant draw per plant.
-        if (obj.isCluster())
-        {
-            VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
-            const InstanceRun run = m_renderWorld.instanceRun(obj);
-            if (drawDepthInstanced(cmd, m_shadowInstancedPipeline, m_shadowPipeline, m.indexCount, run,
-                    [&](const glm::mat4& model, glm::mat4* pair) {
-                        pair[0] = camClip * model;
-                        pair[1] = model;
-                    }))
-                continue;
-            run.forEach([&](const glm::mat4& model)
-            {
-                PushConstants ipc{ camClip * model, model };
-                vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ipc), &ipc);
-                vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
-            });
-            continue;
-        }
-        PushConstants pc{ camClip * obj.transform, obj.transform };
-        vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
         VkDeviceSize offset = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
         vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+        // A foliage cluster stands for a bucket of plants (Thema 182, 2f): all of them leave depth.
+        if (obj.isCluster()) { drawRun(m_renderWorld.instanceRun(obj), m.indexCount, 0); continue; }
+        PushConstants pc{ camClip * obj.transform, obj.transform };
+        vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
         vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
+    }
+    // Through the holes of a Masked material a decal lands on what is behind them. The shadow map's own masked pipelines.
+    if (!m_cutIndices.empty())
+    {
+        m_preBatches.useSpans = RenderSorter::instanceSpansEnabled();
+        RenderSorter::batchDepthRuns(m_renderWorld, m_cutIndices, RenderSorter::DepthFilter::AoContributors, kNoOwnerEntity, m_preBatches);
+        for (const RenderSorter::DepthBatch& b : m_preBatches.batches)
+        {
+            const GpuMesh* mesh = resolveMesh(b.meshAssetId);
+            const GpuMesh& m    = mesh ? *mesh : m_cube;
+            if (!m.indexCount) continue;
+            VkDeviceSize offset = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
+            vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            const InstanceRun run = m_preBatches.run(b);
+            drawBatchParts(cmd, b, mesh != nullptr, m.indexCount, run, MaskedPass::Shadow, camClip, glm::mat4(1.0f), m_shadowPipeline,
+                           [&](uint32_t indexCount, uint32_t startIndex) { drawRun(run, indexCount, startIndex); });
+        }
     }
     vkCmdEndRenderPass(cmd); // final layout SHADER_READ_ONLY (m_shadowPass's own dependency)
 }
@@ -10869,16 +10898,18 @@ void VulkanRenderer::resetMatFrame()
     m_matResetSerial[m_currentFrame] = m_submitSerial + 1;   // this frame's: runUIPass does not reset again
 }
 
-const VulkanRenderer::ShadowMat& VulkanRenderer::shadowMaterial(const HE::UUID& id)
+const VulkanRenderer::ShadowMat& VulkanRenderer::shadowMaterial(const HE::UUID& id, MaskedPass pass)
 {
-    const auto [it, fresh] = m_shadowMats.try_emplace(id);
-    ShadowMat& s = it->second;
-    if (!fresh || !m_matReady || !m_contentManager) return s;
+    ShadowMat& s = m_shadowMats[id];
+    bool& asked = s.asked[static_cast<size_t>(pass)];
+    if (asked || !m_matReady || !m_contentManager) return s;
+    asked = true;
     uint64_t hash = 0; std::string frag, vert;
-    if (!m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, hash, frag, vert)) return s;
+    if (!m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, hash, frag, vert, pass)) return s;
     const VkPipeline pipe = GetOrBuildMaterialPipeline(hash, frag, vert, nullptr, true, false,
-                                                       /*gbuffer=*/true, /*instanced=*/true, /*skinned=*/false, /*shadow=*/true);
+                                                       /*gbuffer=*/true, /*instanced=*/true, /*skinned=*/false, pass);
     if (pipe == VK_NULL_HANDLE) return s;
+    if (s.set != VK_NULL_HANDLE) { s.pipe[static_cast<size_t>(pass)] = pipe; return s; }   // the set serves every pass
     if (!m_matFrameOpen) { resetMatFrame(); m_matFrameOpen = true; }
 
     VkImageView texP[HE::kMatMaxGraphTextures];
@@ -10925,22 +10956,28 @@ const VulkanRenderer::ShadowMat& VulkanRenderer::shadowMaterial(const HE::UUID& 
     wr(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &light, nullptr);   // the graph's own vertex stage
     wr(9, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &par,   nullptr);
     vkUpdateDescriptorSets(m_device, n, w, 0, nullptr);
-    s.pipe = pipe;
+    s.pipe[static_cast<size_t>(pass)] = pipe;
     return s;
 }
 
-// One masked part of a caster run, drawn at `clip` (vertex buffer 0 and the index buffer are bound). Leaves the material's
+// One masked part of a run, drawn at `clip` (vertex buffer 0 and the index buffer are bound). Leaves the material's
 // pipeline and set bound. False = not drawn: the rings are full.
-bool VulkanRenderer::drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, const std::vector<float>& paramOverride,
-                                     const glm::mat4& clip, const InstanceRun& run, uint32_t indexCount, uint32_t startIndex)
+bool VulkanRenderer::drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, MaskedPass pass, const std::vector<float>& paramOverride,
+                                     const glm::mat4& clip, const glm::mat4& view, const InstanceRun& run, uint32_t indexCount, uint32_t startIndex)
 {
-    // The shadow pass may take half of the graph-material rings; the scene's own draws come after it and need the rest.
+    // The passes before the scene's may take half of the graph-material rings; its own draws come after them and need the rest.
     uint32_t& cursor = m_matDrawCursor[m_currentFrame];
     VkBuffer ibuf = VK_NULL_HANDLE; VkDeviceSize off = 0; uint8_t* dst = nullptr;
-    if (cursor >= k_matMaxDraws / 2 || !allocInstances(run.size(), ibuf, off, dst)) return false;
+    if (cursor >= k_matMaxDraws / 2)
+    {
+        HE_LOG_ONCE(RHI, Warning, "VulkanRenderer: more than %u masked draws before the scene pass, the rest are drawn solid", k_matMaxDraws / 2);
+        return false;
+    }
+    if (!allocInstances(run.size(), ibuf, off, dst)) return false;
     const uint32_t at = static_cast<uint32_t>(cursor++ * k_matSlotStride);
-    const struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{   // the scene draws' U block
-        clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+    // The scene draws' U block, `model` = the view matrix (maskedDepthFragment); pbr.xy = 0: gi_gbuf.frag's alphas.
+    const struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{
+        clip, view, glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.0f, 1.0f, 0.0f) };
     static_assert(sizeof(u) == 176, "U block must be std140 176 B");
     std::memcpy(static_cast<uint8_t*>(m_matObjBuf[m_currentFrame].mapped) + at, &u, sizeof(u));
     uint8_t* const par = static_cast<uint8_t*>(m_matParBuf[m_currentFrame].mapped) + at;
@@ -10948,13 +10985,34 @@ bool VulkanRenderer::drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, co
     if (!paramOverride.empty())
         std::memcpy(par, paramOverride.data(), std::min(paramOverride.size() * sizeof(float), sizeof(s.params)));
     RenderSorter::copyInstanceModels(dst + sizeof(glm::mat4), k_instStride, run);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipe);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipe[static_cast<size_t>(pass)]);
     const uint32_t dynOffsets[HE::vkmat::kDynamicOffsetCount] = { at, at, at };   // bindings 1, 3 and 9
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_matPipelineLayout, 0, 1, &s.set,
                             HE::vkmat::kDynamicOffsetCount, dynOffsets);
     vkCmdBindVertexBuffers(cmd, 1, 1, &ibuf, &off);
     vkCmdDrawIndexed(cmd, indexCount, run.size(), startIndex, 0, 0);
     return true;
+}
+
+template <class Solid>
+void VulkanRenderer::drawBatchParts(VkCommandBuffer cmd, const RenderSorter::DepthBatch& b, bool ownMesh, uint32_t indexCount,
+                                    const InstanceRun& run, MaskedPass pass, const glm::mat4& clip, const glm::mat4& view,
+                                    VkPipeline solidPipe, Solid&& drawSolid)
+{
+    const ShadowCaster* caster = ownMesh && b.shadowCaster >= 0
+        ? &m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
+    if (!caster || caster->parts.empty()) { drawSolid(indexCount, 0u); return; }
+    for (const ShadowCaster::Part& part : caster->parts)
+    {
+        const uint32_t start = std::min(part.indexOffset, indexCount);
+        const uint32_t count = part.indexCount ? std::min(part.indexCount, indexCount - start) : indexCount;
+        if (!count) continue;
+        const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &shadowMaterial(part.maskedMaterialId, pass);
+        if (mat && mat->pipe[static_cast<size_t>(pass)] && drawMaskedDepth(cmd, *mat, pass, caster->paramOverride, clip, view, run, count, start))
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solidPipe);
+        else
+            drawSolid(count, start);
+    }
 }
 
 void VulkanRenderer::extractFrame(float aspect)
@@ -11168,20 +11226,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                     vkCmdDrawIndexed(cmd, indexCount, 1, startIndex, 0, 0);
                 });
             };
-            const ShadowCaster* caster = mesh && b.shadowCaster >= 0
-                ? &m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
-            if (!caster || caster->parts.empty()) { drawSolid(m.indexCount, 0); continue; }
-            for (const ShadowCaster::Part& part : caster->parts)
-            {
-                const uint32_t start = std::min(part.indexOffset, m.indexCount);
-                const uint32_t count = part.indexCount ? std::min(part.indexCount, m.indexCount - start) : m.indexCount;
-                if (!count) continue;
-                const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &shadowMaterial(part.maskedMaterialId);
-                if (mat && mat->pipe && drawMaskedDepth(cmd, *mat, caster->paramOverride, clip, run, count, start))
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);
-                else
-                    drawSolid(count, start);
-            }
+            drawBatchParts(cmd, b, mesh != nullptr, m.indexCount, run, MaskedPass::Shadow, clip, glm::mat4(1.0f), m_shadowPipeline, drawSolid);
         }
         // The tile landscape's ground into the same layer, with the same bias (still set: it is dynamic state).
         const size_t vi = static_cast<size_t>(&view - m_shadowViews.data());
@@ -17985,26 +18030,31 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
         vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
         vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
         const InstanceRun run = m_preBatches.run(b);
-        if (drawDepthInstanced(cmd, m_giGBufInstancedPipe, m_giGBufPipe, gm.indexCount, run,
-                [&](const glm::mat4& model, glm::mat4* pair) {
-                    pair[0] = vp * model;
-                    pair[1] = model;
-                }))
+        // A Masked part writes only what its mask leaves: through the holes the ground behind gets its own shadow ray.
+        drawBatchParts(cmd, b, mesh != nullptr, gm.indexCount, run, MaskedPass::GiGBuffer, vp, glm::mat4(1.0f), m_giGBufPipe,
+                       [&](uint32_t indexCount, uint32_t startIndex)
         {
-            static bool loggedOnce = false;
-            if (!loggedOnce)
+            if (drawDepthInstanced(cmd, m_giGBufInstancedPipe, m_giGBufPipe, indexCount, run,
+                    [&](const glm::mat4& model, glm::mat4* pair) {
+                        pair[0] = vp * model;
+                        pair[1] = model;
+                    }, startIndex))
             {
-                loggedOnce = true;
-                HE_LOG_INFO(RHI, "VulkanRenderer: GI pre-pass instanced (first batch: %u instances)", b.count);
+                static bool loggedOnce = false;
+                if (!loggedOnce)
+                {
+                    loggedOnce = true;
+                    HE_LOG_INFO(RHI, "VulkanRenderer: GI pre-pass instanced (first batch: %u instances)", b.count);
+                }
+                return;
             }
-            continue;
-        }
-        run.forEach([&](const glm::mat4& model)
-        {
-            // gi_gbuf.vert: uMVP (clip-fixed) + uModel — same 128-byte shape.
-            PushConstants pc{ vp * model, model };
-            vkCmdPushConstants(cmd, m_giGBufPL, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
-            vkCmdDrawIndexed(cmd, gm.indexCount, 1, 0, 0, 0);
+            run.forEach([&](const glm::mat4& model)
+            {
+                // gi_gbuf.vert: uMVP (clip-fixed) + uModel — same 128-byte shape.
+                PushConstants pc{ vp * model, model };
+                vkCmdPushConstants(cmd, m_giGBufPL, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+                vkCmdDrawIndexed(cmd, indexCount, 1, startIndex, 0, 0);
+            });
         });
     }
     if (giGround)
@@ -19805,37 +19855,92 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
             vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
             vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
             const InstanceRun run = m_preBatches.run(b);
-            if (drawDepthInstanced(cmd, m_ssaoPosInstancedPipeline, m_ssaoPosGfxPipeline, gm.indexCount, run,
-                    [&](const glm::mat4& model, glm::mat4* pair) {
-                        pair[0] = vp   * model;
-                        pair[1] = view * model;
-                    }))
+            drawBatchParts(cmd, b, mesh != nullptr, gm.indexCount, run, MaskedPass::ViewPos, vp, view, m_ssaoPosGfxPipeline,
+                           [&](uint32_t indexCount, uint32_t startIndex)
             {
-                static bool loggedOnce = false; // the runtime witness on Windows
-                if (!loggedOnce)
+                if (drawDepthInstanced(cmd, m_ssaoPosInstancedPipeline, m_ssaoPosGfxPipeline, indexCount, run,
+                        [&](const glm::mat4& model, glm::mat4* pair) {
+                            pair[0] = vp   * model;
+                            pair[1] = view * model;
+                        }, startIndex))
                 {
-                    loggedOnce = true;
-                    HE_LOG_INFO(RHI, "VulkanRenderer: SSAO pre-pass instanced (first batch: %u instances)", b.count);
+                    static bool loggedOnce = false; // the runtime witness on Windows
+                    if (!loggedOnce)
+                    {
+                        loggedOnce = true;
+                        HE_LOG_INFO(RHI, "VulkanRenderer: SSAO pre-pass instanced (first batch: %u instances)", b.count);
+                    }
+                    return;
                 }
-                continue;
-            }
-            run.forEach([&](const glm::mat4& model)
-            {
-                // Push constants: mvp (clip-space) + modelView (view-space) —
-                // ssao_pos.vert's push_constant block has the PushConstants layout.
-                PushConstants pc{ vp * model, view * model };
-                vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
-                                   0, sizeof(pc), &pc);
-                vkCmdDrawIndexed(cmd, gm.indexCount, 1, 0, 0, 0);
+                run.forEach([&](const glm::mat4& model)
+                {
+                    // Push constants: mvp (clip-space) + modelView (view-space) —
+                    // ssao_pos.vert's push_constant block has the PushConstants layout.
+                    PushConstants pc{ vp * model, view * model };
+                    vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
+                                       0, sizeof(pc), &pc);
+                    vkCmdDrawIndexed(cmd, indexCount, 1, startIndex, 0, 0);
+                });
             });
         }
     }
     else
     {
+        // One slot of the pre-pass ring, the descriptor set re-aimed at it through
+        // a DYNAMIC offset — the shader sees a plain uniform block either way.
+        auto bindSlot = [&](const void* block, size_t bytes) {
+            const uint32_t off = prepassSlot * k_ssrPrepassStride;
+            std::memcpy(static_cast<uint8_t*>(m_reflPrepassUBO[prepassFrame].mapped) + off, block, bytes);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                m_reflPrepassPipeLayout, 0, 1, &m_reflPrepassSet[prepassFrame], 1, &off);
+            ++prepassSlot;
+        };
+        auto drawOne = [&](const glm::mat4& model, uint32_t indexCount, uint32_t startIndex) {
+            const glm::mat4 modelView = view * model;
+            HE::MaterialShaderLibrary::ReflPrepassUniforms ru;
+            const glm::mat4 mvp = vp * model;
+            std::memcpy(ru.mvp,       &mvp[0][0],       16 * sizeof(float));
+            std::memcpy(ru.modelView, &modelView[0][0], 16 * sizeof(float));
+            std::memcpy(ru.model,     &model[0][0],     16 * sizeof(float));
+            bindSlot(&ru, sizeof(ru));
+            vkCmdDrawIndexed(cmd, indexCount, 1, startIndex, 0, 0);
+        };
+        // Several instances of a mesh (a foliage cluster's bucket of plants, Thema 182, 2f; the solid part of a run with
+        // holes): ONE draw through the instanced twin, the models in the frame's instance arena and {viewProj, view} in
+        // the slot; without the twin, one by one (one slot each, up to the ring's end).
+        auto drawRun = [&](const InstanceRun& run, uint32_t indexCount, uint32_t startIndex) {
+            const uint32_t n = run.size();
+            VkBuffer ibuf = VK_NULL_HANDLE; VkDeviceSize ioff = 0; uint8_t* dst = nullptr;
+            if (m_reflPrepassInstPipeline && n > 1 && prepassSlot < k_ssrMaxPrepassDraws && allocInstances(n, ibuf, ioff, dst))
+            {
+                RenderSorter::copyInstanceModels(dst + sizeof(glm::mat4), k_instStride, run);
+                HE::MaterialShaderLibrary::ReflPrepassInstUniforms iu;
+                std::memcpy(iu.viewProj, &vp[0][0],   16 * sizeof(float));
+                std::memcpy(iu.view,     &view[0][0], 16 * sizeof(float));
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_reflPrepassInstPipeline);
+                bindSlot(&iu, sizeof(iu));
+                vkCmdBindVertexBuffers(cmd, 1, 1, &ibuf, &ioff);
+                vkCmdDrawIndexed(cmd, indexCount, n, startIndex, 0, 0);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_reflPrepassPipeline);
+                static bool loggedOnce = false; // the runtime witness
+                if (!loggedOnce)
+                {
+                    loggedOnce = true;
+                    HE_LOG_INFO(RHI, "VulkanRenderer: reflection pre-pass instanced (first run: %u instances)", n);
+                }
+                return;
+            }
+            run.forEach([&](const glm::mat4& model)
+            {
+                if (prepassSlot < k_ssrMaxPrepassDraws) drawOne(model, indexCount, startIndex);   // else said once below, at the next object
+            });
+        };
+        m_cutIndices.clear();
         for (uint32_t idx : m_sortedIndices)
         {
             const RenderObject& obj = m_renderWorld.objects[idx];
             if (!obj.contributesAO) continue;   // skip particles/precipitation
+            if (obj.prepassCaster >= 0) { m_cutIndices.push_back(idx); continue; }   // has holes: in runs, below
             const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
             const GpuMesh& gm   = mesh ? *mesh : m_cube;
             if (!gm.indexCount) continue;
@@ -19850,64 +19955,26 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
             VkDeviceSize offset = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
             vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
-
-            // One slot of the pre-pass ring, the descriptor set re-aimed at it through
-            // a DYNAMIC offset — the shader sees a plain uniform block either way.
-            auto bindSlot = [&](const void* block, size_t bytes) {
-                const uint32_t off = prepassSlot * k_ssrPrepassStride;
-                std::memcpy(static_cast<uint8_t*>(m_reflPrepassUBO[prepassFrame].mapped) + off, block, bytes);
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    m_reflPrepassPipeLayout, 0, 1, &m_reflPrepassSet[prepassFrame], 1, &off);
-                ++prepassSlot;
-            };
-            auto drawOne = [&](const glm::mat4& model) {
-                const glm::mat4 modelView = view * model;
-                HE::MaterialShaderLibrary::ReflPrepassUniforms ru;
-                const glm::mat4 mvp = vp * model;
-                std::memcpy(ru.mvp,       &mvp[0][0],       16 * sizeof(float));
-                std::memcpy(ru.modelView, &modelView[0][0], 16 * sizeof(float));
-                std::memcpy(ru.model,     &model[0][0],     16 * sizeof(float));
-                bindSlot(&ru, sizeof(ru));
-                vkCmdDrawIndexed(cmd, gm.indexCount, 1, 0, 0, 0);
-            };
-
-            // A foliage cluster stands for a bucket of plants (Thema 182, 2f): ONE draw
-            // through the instanced twin, the models in the frame's instance arena and
-            // {viewProj, view} in the slot; without the twin, plant by plant (one slot
-            // each, up to the ring's end).
-            if (obj.isCluster())
+            if (obj.isCluster()) drawRun(m_renderWorld.instanceRun(obj), gm.indexCount, 0);
+            else                 drawOne(obj.transform, gm.indexCount, 0);
+        }
+        // The objects with holes (Masked parts), a draw per run and part. Behind the solid ones: what those hide is not masked at all.
+        if (!m_cutIndices.empty())
+        {
+            m_preBatches.useSpans = RenderSorter::instanceSpansEnabled();
+            RenderSorter::batchDepthRuns(m_renderWorld, m_cutIndices, RenderSorter::DepthFilter::AoContributors, kNoOwnerEntity, m_preBatches);
+            for (const RenderSorter::DepthBatch& b : m_preBatches.batches)
             {
-                const InstanceRun run = m_renderWorld.instanceRun(obj);
-                const uint32_t n = run.size();
-                VkBuffer ibuf = VK_NULL_HANDLE; VkDeviceSize ioff = 0; uint8_t* dst = nullptr;
-                if (m_reflPrepassInstPipeline && n > 1 && allocInstances(n, ibuf, ioff, dst))
-                {
-                    RenderSorter::copyInstanceModels(dst + sizeof(glm::mat4), k_instStride, run);
-                    HE::MaterialShaderLibrary::ReflPrepassInstUniforms iu;
-                    std::memcpy(iu.viewProj, &vp[0][0],   16 * sizeof(float));
-                    std::memcpy(iu.view,     &view[0][0], 16 * sizeof(float));
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_reflPrepassInstPipeline);
-                    bindSlot(&iu, sizeof(iu));
-                    vkCmdBindVertexBuffers(cmd, 1, 1, &ibuf, &ioff);
-                    vkCmdDrawIndexed(cmd, gm.indexCount, n, 0, 0, 0);
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_reflPrepassPipeline);
-                    static bool loggedOnce = false; // the runtime witness
-                    if (!loggedOnce)
-                    {
-                        loggedOnce = true;
-                        HE_LOG_INFO(RHI, "VulkanRenderer: reflection pre-pass instanced (first cluster: %u plants)", n);
-                    }
-                    continue;
-                }
-                bool slotsLeft = true;
-                run.forEach([&](const glm::mat4& model)
-                {
-                    if (!slotsLeft || prepassSlot >= k_ssrMaxPrepassDraws) { slotsLeft = false; return; } // said once above, at the next object
-                    drawOne(model);
-                });
-                continue;
+                const GpuMesh* mesh = resolveMesh(b.meshAssetId);
+                const GpuMesh& gm   = mesh ? *mesh : m_cube;
+                if (!gm.indexCount) continue;
+                VkDeviceSize offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
+                vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
+                const InstanceRun run = m_preBatches.run(b);
+                drawBatchParts(cmd, b, mesh != nullptr, gm.indexCount, run, MaskedPass::ReflPrepass, vp, view, m_reflPrepassPipeline,
+                               [&](uint32_t indexCount, uint32_t startIndex) { drawRun(run, indexCount, startIndex); });
             }
-            drawOne(obj.transform);
         }
     }
     // The tile landscape's ground: its view-space position into the same target, so occlusion sees it (and what stands on it

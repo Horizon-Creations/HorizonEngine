@@ -1687,14 +1687,56 @@ bool MaterialShaderLibrary::resolveGBufferShaders(const ContentManager& cm, cons
     return true;
 }
 
-std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbufferGlsl)
+namespace
+{
+// What a camera pre-pass writes behind the mask: `decl` in front of main(), `body` at its end. The same values as the
+// pass's plain fragment (gi_gbuf.frag, ssao_pos.frag, kReflPrepassFS). The view position is put together from the two
+// parts of the world position, so it keeps its millimetres far from the origin as the plain pass's view * model does.
+struct MaskedTail { const char* decl; const char* body; };
+MaskedTail maskedTail(MaterialShaderLibrary::MaskedPass pass)
+{
+#define HE_MASKED_U "layout(std140, set = 0, binding = 1) uniform U {\n" \
+                    "    mat4 mvp; mat4 model; vec4 color; vec4 flags; vec4 pbr;\n} u;\n"
+#define HE_MASKED_GI_BODY "    oPos  = vec4(vWorldPos, 1.0 + clamp(u.pbr.x, 0.0, 1.0));\n" \
+                          "    oNorm = vec4(normalize(vNormal), clamp(u.pbr.y, 0.0, 1.0));\n"
+#define HE_MASKED_VIEWPOS "    oViewPos = vec4(mat3(u.model) * vWorldLo + (u.model * vec4(vWorldHi, 1.0)).xyz, 1.0);\n"
+    using P = MaterialShaderLibrary::MaskedPass;
+    switch (pass)
+    {
+        case P::GiGBuffer:
+            return { HE_MASKED_U "layout(location = 0) out vec4 oPos;\nlayout(location = 1) out vec4 oNorm;\n",
+                     HE_MASKED_GI_BODY };
+        case P::GiGBufferMat:
+            return { HE_MASKED_U "layout(location = 0) out vec4 oPos;\nlayout(location = 1) out vec4 oNorm;\n"
+                                 "layout(location = 2) out vec4 oMat;\n",
+                     HE_MASKED_GI_BODY "    oMat  = vec4(clamp(u.pbr.yx, 0.0, 1.0), 0.0, 1.0);\n" };
+        case P::ViewPos:
+            return { HE_MASKED_U "layout(location = 0) out vec4 oViewPos;\n", HE_MASKED_VIEWPOS };
+        case P::ReflPrepass:
+            return { HE_MASKED_U "layout(location = 0) out vec4 oViewPos;\nlayout(location = 1) out vec4 oAttr;\n"
+                                 "layout(location = 2) out float oNdc;\n",
+                     HE_MASKED_VIEWPOS
+                     "    vec3 heWn = dot(vNormal, vNormal) > 1e-12 ? normalize(vNormal) : vec3(0.0, 0.0, 1.0);\n"
+                     "    oAttr = vec4(heOctEncode(heWn) * 0.5 + 0.5, 0.0, 0.0);\n"
+                     "    oNdc  = gl_FragCoord.z;\n" };
+        default: return { "", "" };
+    }
+#undef HE_MASKED_U
+#undef HE_MASKED_GI_BODY
+#undef HE_MASKED_VIEWPOS
+}
+} // namespace
+
+std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbufferGlsl, MaskedPass pass)
 {
     static const std::string kDiscard = ") discard;\n";
     const size_t body = gbufferGlsl.find("void main() {");
     const size_t at   = body == std::string::npos ? body : gbufferGlsl.find(kDiscard, body);
     if (at == std::string::npos) return {};
-    std::string depth = gbufferGlsl.substr(0, at + kDiscard.size()) + "}\n";
-    // Nothing writes the G-buffer's outputs any more, and a shadow map has no targets for them.
+    const MaskedTail tail = maskedTail(pass);
+    std::string depth = gbufferGlsl.substr(0, body) + tail.decl
+                      + gbufferGlsl.substr(body, at + kDiscard.size() - body) + tail.body + "}\n";
+    // Nothing writes the G-buffer's outputs any more, and none of these passes has targets for them.
     for (size_t line = 0; (line = depth.find("layout(location = ", line)) != std::string::npos;)
     {
         const size_t end = depth.find('\n', line) + 1;
@@ -1706,17 +1748,25 @@ std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbuffe
 
 bool MaterialShaderLibrary::resolveMaskedDepthShaders(const ContentManager& cm, const UUID& materialId,
                                                       uint64_t& hashOut, std::string& fragOut,
-                                                      std::string& vertBodyOut) const
+                                                      std::string& vertBodyOut, MaskedPass pass) const
 {
+    const MaterialAsset* mat = materialId == UUID{} ? nullptr : cm.getMaterial(materialId);
+    if (!mat || mat->blendMode != static_cast<uint8_t>(MatBlendMode::Masked)) return false;
     if (!resolveGBufferShaders(cm, materialId, hashOut, fragOut, vertBodyOut)) return false;
-    fragOut  = maskedDepthFragment(fragOut);
-    hashOut ^= 0x5348414457504153ULL;
+    fragOut  = maskedDepthFragment(fragOut, pass);
+    hashOut ^= 0x5348414457504153ULL * static_cast<uint64_t>(pass);
     return !fragOut.empty();
 }
 
 bool MaterialShaderLibrary::maskedShadowsOn()
 {
     static const bool on = [] { const char* v = std::getenv("HE_MASKED_SHADOWS"); return !(v && v[0] == '0'); }();
+    return on;
+}
+
+bool MaterialShaderLibrary::maskedPrepassOn()
+{
+    static const bool on = [] { const char* v = std::getenv("HE_MASKED_PREPASS"); return !(v && v[0] == '0'); }();
     return on;
 }
 
