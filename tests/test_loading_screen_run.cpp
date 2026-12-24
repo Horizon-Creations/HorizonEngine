@@ -174,6 +174,35 @@ TEST_CASE("Loading picture: the game holds it and lets it go")
 	CHECK_FALSE(app.up[21]);
 }
 
+TEST_CASE("Loading picture: covers the window exactly, and goes where the player puts it")
+{
+	Stage stage;
+	REQUIRE(stage.ok);
+	if (HE::hiddenWindowRequested()) return;   // it has no window then
+	LoadingApp app(stage.exe());
+	const auto covers = [](LoadingApp& a)
+	{
+		SDL_Rect g{}, s{};
+		SDL_Window* const game = a.window()->GetNativeWindow();
+		SDL_Window* const splash = a.splashWindow();
+		return splash && SDL_GetWindowPosition(game, &g.x, &g.y) && SDL_GetWindowSize(game, &g.w, &g.h)
+		    && SDL_GetWindowPosition(splash, &s.x, &s.y) && SDL_GetWindowSize(splash, &s.w, &s.h)
+		    && g.x == s.x && g.y == s.y && g.w == s.w && g.h == s.h;
+	};
+	std::vector<bool> covered;
+	app.onInit  = [&](LoadingApp& a) { a.holdLoadingScreen(true); covered.push_back(covers(a)); };
+	app.onFrame = [&](LoadingApp& a, int frame)
+	{
+		if (frame == 2) SDL_SetWindowPosition(a.window()->GetNativeWindow(), 210, 130);
+		if (frame == 3) covered.push_back(covers(a));
+		if (frame == 4) SDL_SetWindowSize(a.window()->GetNativeWindow(), 800, 450);
+		if (frame == 5) covered.push_back(covers(a));
+		if (frame == 6) a.Quit();
+	};
+	CHECK(app.Run() == 0);
+	CHECK(covered == std::vector<bool>{ true, true, true });
+}
+
 TEST_CASE("Loading picture: quitting while it is held ends the application, picture and all")
 {
 	Stage stage;

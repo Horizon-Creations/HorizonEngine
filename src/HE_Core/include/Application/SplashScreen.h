@@ -138,7 +138,8 @@ namespace HE
 		SDL_Window* window() const { return m_window; }
 
 		// Fullscreen form: cover the primary window as it is now (it went
-		// fullscreen, its display changed its mode).
+		// fullscreen, its display changed its mode) and wherever it goes from here.
+		// The splash has to be closed before that window is.
 		void placeOver(SDL_Window* primary);
 
 		// Name the step that is about to run and repaint. `progress` is 0..1 for
@@ -194,6 +195,7 @@ namespace HE
 		void  loadLogo();       // panel: cropped to its artwork, as a texture
 		void  loadPicture();    // fullscreen: kept as a surface, scaled per size
 		void  buildBackground();
+		void  follow();         // see placeOver
 		void  registerForPulses();
 
 		struct Decoded { unsigned char* rgba = nullptr; int w = 0, h = 0, channels = 0; };
@@ -209,6 +211,7 @@ namespace HE
 		float textWidth(const Face& face, const std::string& s) const;
 
 		SDL_Window*   m_window     = nullptr;
+		SDL_Window*   m_over       = nullptr; // placeOver's window, not ours
 		SDL_Surface*  m_offscreen  = nullptr; // openOffscreen: what m_renderer draws into
 		SDL_Renderer* m_renderer   = nullptr;
 		SDL_Texture*  m_logo       = nullptr;
