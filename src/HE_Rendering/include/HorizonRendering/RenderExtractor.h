@@ -382,6 +382,9 @@ public:
     void setParticleSpritesCapable(bool capable) { m_particleSpritesCapable = capable; }
     // The backend's shadow pass cuts the holes of Masked materials (ShadowCaster::Part); without it they cast solid.
     void setMaskedShadowsCapable(bool capable) { m_maskedShadowsCapable = capable; }
+    // The backend's camera pre-passes walk the objects (Vulkan, Metal) and cut those holes too: fill
+    // RenderObject::prepassCaster. The others walk draw calls, which name the material themselves.
+    void setMaskedPrepassCapable(bool capable) { m_maskedPrepassCapable = capable; }
 
 private:
     bool m_cookStatic = false;
@@ -416,6 +419,7 @@ private:
     bool      m_fogCapable     = false; // setVolumetricFogCapable
     bool      m_particleSpritesCapable = false; // setParticleSpritesCapable
     bool      m_maskedShadowsCapable   = false; // setMaskedShadowsCapable
+    bool      m_maskedPrepassCapable   = false; // setMaskedPrepassCapable
     int       m_cascadeCount   = 3;
     float     m_splitLambda    = 0.5f;
     int       m_shadowMapRes   = HE::kShadowMapResolution;

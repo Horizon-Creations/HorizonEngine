@@ -7514,6 +7514,72 @@ void OpenGLRenderer::DestroyGIProbeAtlas()
 	m_giProbeCursor = 0;
 }
 
+const OpenGLRenderer::ShadowMat& OpenGLRenderer::ShadowMaterial(ShadowMats& mats, const HE::UUID& id, MaskedPass pass)
+{
+	const auto [it, fresh] = mats.try_emplace(id);
+	ShadowMat& s = it->second;
+	uint64_t key = 0; std::string frag, vert;
+	if (!fresh || !m_contentManager || !m_instanceVBO
+	    || !m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, key, frag, vert, pass)) return s;
+	s.prog = GetOrBuildMaterialProgram(key, frag, vert, nullptr, /*gbuffer=*/true, /*instanced=*/true);
+	if (!s.prog) return s;
+	ResolveMaterialTexture(id, s.tex0);
+	// Copied out before a texture is resolved: a load moves the asset.
+	std::vector<HE::UUID> ids; std::vector<std::string> paths; uint32_t arrMask = 0;
+	if (const MaterialAsset* ma = m_contentManager->getMaterial(id))
+	{
+		if (!ma->shaderParamData.empty())
+			std::memcpy(s.params, ma->shaderParamData.data(),
+			            std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+		ids = ma->graphTextureIds; paths = ma->graphTexturePaths;
+		arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+	}
+	s.texCount = static_cast<int>(std::min<size_t>(HE::kMatMaxGraphTextures, std::max(ids.size(), paths.size())));
+	for (size_t i = 0; i < static_cast<size_t>(s.texCount); ++i)
+		s.texP[i] = ResolveGraphTexture(i < ids.size() ? ids[i] : HE::UUID{}, i < paths.size() ? paths[i] : std::string{}, (arrMask >> i) & 1u);
+	return s;
+}
+
+void OpenGLRenderer::DrawMaskedDepth(const ShadowMat& s, const std::vector<float>& paramOverride, const glm::mat4& clip,
+                                     const glm::mat4& view, const glm::vec2& metalRough, const InstanceSpan* spans, size_t spanCount,
+                                     uint32_t instances, int indexCount, const void* indexOffset)
+{
+	const struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } obj{   // the scene draws' U block
+		clip, view, glm::vec4(1.0f), glm::vec4(s.tex0 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(metalRough, 1.0f, 0.0f) };
+	float params[HE::kMatParamFloats];
+	std::memcpy(params, s.params, sizeof(params));
+	std::memcpy(params, paramOverride.data(), std::min(paramOverride.size() * sizeof(float), sizeof(params)));
+	glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
+	glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(obj), &obj);
+	glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
+	glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(params), params);
+	glBindBuffer(GL_UNIFORM_BUFFER, 0);
+	m_haveMatParams = false;   // the scene pass's dedup cache no longer matches
+	glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO);   // Time, as the last frame left it
+	glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_matObjUBO);
+	glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_matParamUBO);
+	for (int i = 0; i < s.texCount; ++i) { glActiveTexture(GL_TEXTURE1 + static_cast<GLenum>(i)); BindGraphTexture(s.texP[i]); }
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, s.tex0);
+	glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
+	BufferInstanceSpans(spans, spanCount, instances);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glUseProgram(s.prog);
+	glDrawElementsInstanced(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, indexOffset, static_cast<GLsizei>(instances));
+}
+
+unsigned int OpenGLRenderer::DrawMaskedPrepass(ShadowMats& mats, const DrawCall& dc, MaskedPass pass, const glm::mat4& clip,
+                                               const glm::mat4& view, const glm::vec2& metalRough, int indexCount, const void* indexOffset)
+{
+	if (!HE::MaterialShaderLibrary::maskedPrepassOn()) return 0;
+	const ShadowMat& s = ShadowMaterial(mats, dc.materialAssetId, pass);
+	if (!s.prog) return 0;
+	const InstanceRun run = dc.instanceTotal() ? dc.instanceRun() : InstanceRun(nullptr, 0, &dc.transform, 1);
+	DrawMaskedDepth(s, dc.paramOverride, clip, view, metalRough, run.begin(), static_cast<size_t>(run.end() - run.begin()),
+	                run.size(), indexCount, indexOffset);
+	return s.prog;
+}
+
 // Half-res world-space G-buffer (position + normal + roughness/metallic MRT).
 // Shared by the shadow-ray kernel and the reflection kernel, which is why it is
 // its own function: GI reflections can run with the DIFFUSE GI switched off, and
@@ -7544,6 +7610,7 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 		? glGetUniformLocation(m_giGBufInstancedProgram, "uRoughMetal") : -1;
 	const bool  canInstance = m_giGBufInstancedProgram && m_instanceVBO;
 	{
+		ShadowMats maskedMats;
 		unsigned int boundProgram = m_giGBufProgram;
 		HE::UUID lastId{}; const GpuMesh* cMesh = nullptr; bool valid = false;
 		for (const DrawCall& dc : cmds.drawCalls())
@@ -7564,6 +7631,10 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 					HE::resolveMetallicRoughness(*ma, dc.paramOverride, dcMetal, dcRough);
 			glBindVertexArray(mesh->vao);
 			const GlIndexRange range = DrawIndexRange(dc, mesh->indexCount); // section or whole
+			// A Masked material writes only what its mask leaves: through the holes the ground behind gets its own shadow ray.
+			if (const unsigned int prog = !cMesh ? 0u : DrawMaskedPrepass(maskedMats, dc, MaskedPass::GiGBufferMat, viewProj, glm::mat4(1.0f),
+			                                                              glm::vec2(dcMetal, dcRough), range.count, range.offset))
+			{ boundProgram = prog; continue; }
 
 			// A GeometryPass batch (instanceTransforms non-empty ⇔ run > 1) is one
 			// instanced draw: the transforms go through the scene pass's scratch
@@ -8415,6 +8486,7 @@ unsigned int OpenGLRenderer::RenderSSAO(const CommandBuffer& cmds, int pw, int p
 	const unsigned int instProgram  = m_instanceVBO
 		? (reflMrt ? m_reflPrepassInstProgram : m_ssaoPosInstancedProgram) : 0u;
 	unsigned int boundProgram = plainProgram;
+	ShadowMats maskedMats;
 	HE::UUID lastId{}; const GpuMesh* cMesh = nullptr; bool valid = false;
 	for (const DrawCall& dc : cmds.drawCalls())
 	{
@@ -8428,6 +8500,9 @@ unsigned int OpenGLRenderer::RenderSSAO(const CommandBuffer& cmds, int pw, int p
 		if (!mesh) continue;
 		glBindVertexArray(mesh->vao);
 		const GlIndexRange range = DrawIndexRange(dc, mesh->indexCount); // section or whole
+		if (const unsigned int prog = !cMesh ? 0u : DrawMaskedPrepass(maskedMats, dc, reflMrt ? MaskedPass::ReflPrepass : MaskedPass::ViewPos,
+		                                                              viewProj, view, glm::vec2(0.0f), range.count, range.offset))
+		{ boundProgram = prog; continue; }
 
 		// A GeometryPass batch (instanceTransforms non-empty ⇔ run > 1) is one
 		// instanced draw over the scene pass's scratch VBO — every mesh VAO
@@ -13845,35 +13920,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				sv.skip     = csm ? kNoOwnerEntity : m_renderWorld.shadow.localOwnerEntity[l];
 			}
 			m_frameCull.prepareShadowViews(m_culler, m_renderWorld, walk, m_shadowViews.data(), nViews, "GLShadowViews");
-			// The holes of a Masked material are holes in its shadow (D3D12's shadowMaterial / drawMaskedDepth). One entry
-			// per material and pass; prog 0 = casts solid.
-			struct ShadowMat { unsigned int prog = 0, tex0 = 0, texP[HE::kMatMaxGraphTextures] = {}; int texCount = 0; float params[HE::kMatParamFloats] = {}; };
-			std::unordered_map<HE::UUID, ShadowMat> shadowMats;
-			auto shadowMaterial = [&](const HE::UUID& id) -> const ShadowMat&
-			{
-				const auto [it, fresh] = shadowMats.try_emplace(id);
-				ShadowMat& s = it->second;
-				uint64_t key = 0; std::string frag, vert;
-				if (!fresh || !m_contentManager || !m_instanceVBO
-				    || !m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, key, frag, vert)) return s;
-				s.prog = GetOrBuildMaterialProgram(key, frag, vert, nullptr, /*gbuffer=*/true, /*instanced=*/true);
-				if (!s.prog) return s;
-				ResolveMaterialTexture(id, s.tex0);
-				// Copied out before a texture is resolved: a load moves the asset.
-				std::vector<HE::UUID> ids; std::vector<std::string> paths; uint32_t arrMask = 0;
-				if (const MaterialAsset* ma = m_contentManager->getMaterial(id))
-				{
-					if (!ma->shaderParamData.empty())
-						std::memcpy(s.params, ma->shaderParamData.data(),
-						            std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
-					ids = ma->graphTextureIds; paths = ma->graphTexturePaths;
-					arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
-				}
-				s.texCount = static_cast<int>(std::min<size_t>(HE::kMatMaxGraphTextures, std::max(ids.size(), paths.size())));
-				for (size_t i = 0; i < static_cast<size_t>(s.texCount); ++i)
-					s.texP[i] = ResolveGraphTexture(i < ids.size() ? ids[i] : HE::UUID{}, i < paths.size() ? paths[i] : std::string{}, (arrMask >> i) & 1u);
-				return s;
-			};
+			ShadowMats shadowMats;   // of this pass, shared by its layers
 			auto renderDepthLayer = [&](unsigned int target, int layer, const ShadowViewCpu& sv)
 			{
 				const glm::mat4& vp = sv.viewProj;
@@ -13895,32 +13942,6 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 					const InstanceSpan* spans = batches.useSpans ? batches.spans.data() + b.spanFirst : &whole;
 					const size_t        nSpan = batches.useSpans ? b.spanCount : 1;
 					glBindVertexArray(mesh->vao);
-					auto drawMasked = [&](const ShadowMat& s, GLsizei indexCount, const void* indexOffset)
-					{
-						const struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } obj{   // the scene draws' U block
-							vp, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.tex0 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
-						float params[HE::kMatParamFloats];
-						std::memcpy(params, s.params, sizeof(params));
-						std::memcpy(params, caster->paramOverride.data(), std::min(caster->paramOverride.size() * sizeof(float), sizeof(params)));
-						glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
-						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(obj), &obj);
-						glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
-						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(params), params);
-						glBindBuffer(GL_UNIFORM_BUFFER, 0);
-						m_haveMatParams = false;   // the scene pass's dedup cache no longer matches
-						glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO);   // Time, as the last frame left it
-						glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_matObjUBO);
-						glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_matParamUBO);
-						for (int i = 0; i < s.texCount; ++i) { glActiveTexture(GL_TEXTURE1 + static_cast<GLenum>(i)); BindGraphTexture(s.texP[i]); }
-						glActiveTexture(GL_TEXTURE0);
-						glBindTexture(GL_TEXTURE_2D, s.tex0);
-						glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
-						BufferInstanceSpans(spans, nSpan, b.count);
-						glBindBuffer(GL_ARRAY_BUFFER, 0);
-						glUseProgram(s.prog);
-						boundProgram = s.prog;
-						glDrawElementsInstanced(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, indexOffset, static_cast<GLsizei>(b.count));
-					};
 					auto drawSolid = [&](GLsizei indexCount, const void* indexOffset)
 					{
 					if (b.count > 1 && canInstance)
@@ -13967,9 +13988,14 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 						const GLsizei  count = static_cast<GLsizei>(part.indexCount ? std::min(part.indexCount, all - start) : all);
 						const void*    at    = reinterpret_cast<const void*>(static_cast<uintptr_t>(start) * sizeof(uint32_t));
 						if (!count) continue;
-						const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &shadowMaterial(part.maskedMaterialId);
-						if (mat && mat->prog) drawMasked(*mat, count, at);
-						else                  drawSolid(count, at);
+						const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &ShadowMaterial(shadowMats, part.maskedMaterialId, MaskedPass::Shadow);
+						if (mat && mat->prog)
+						{
+							DrawMaskedDepth(*mat, caster->paramsOf(part), vp, glm::mat4(1.0f), glm::vec2(0.0f), spans, nSpan, b.count, count, at);
+							boundProgram = mat->prog;
+						}
+						else
+							drawSolid(count, at);
 					}
 				}
 				// Leave the plain depth program bound: the next layer's lambda

@@ -36,8 +36,8 @@ Measured in the exported medieval village (RTX 4070, 1920x1080, D3D12, GI off, m
   tests in `test_culling`, `test_rendergraph`, `test_auto_lod`, `test_material_graph` (WARP PSO)
 - **Not verified:** local light shadow layers with masked casters, Metal, a material with animated vertices
 - **Decisions taken:** the stand-in is set by hand per level, the Inspector only shows its id
-- **Pending:** the D3D12 SSAO position prepass still draws cards solid;
-  foliage layers and generated LOD chains have no stand-ins
+- **Pending:** foliage layers and generated LOD chains have no stand-ins (the pre-passes' solid cards: done,
+  `docs/masked-prepass-2026-12-24.md`)
 - **Traps:** with GI on the sun shadow is ray traced and the shadow map is not visible, so judge with GI off.
   A stand-in that is not resident falls back to the drawn mesh without a word.
-- **Next steps:** 1. the masked cards in D3D12's SSAO position prepass (`runSSAO`).
+- **Next steps:** 1. stand-ins for foliage layers.

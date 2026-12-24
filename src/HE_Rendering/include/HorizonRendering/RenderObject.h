@@ -29,7 +29,8 @@ struct RenderSection {
 // One renderable entity extracted from the ECS world each frame.
 // What an object casts its shadow with when that is not simply its own mesh, solid: another mesh
 // (LODLevel::shadowMeshId), materials that cut holes (blend mode Masked), or both. Shared by every
-// object that casts alike, so a depth batch is one mesh and one of these.
+// object that casts alike, so a depth batch is one mesh and one of these. The drawn mesh with the holes of its own
+// Masked materials is one too: what the camera's pre-passes draw (RenderObject::prepassCaster).
 struct ShadowCaster {
     struct Part {
         uint32_t indexOffset = 0;
@@ -39,7 +40,14 @@ struct ShadowCaster {
     };
     HE::UUID           meshAssetId;
     std::vector<Part>  parts;        // empty = the whole mesh, solid
-    std::vector<float> paramOverride; // RenderObject::paramOverride of the masked material, empty = the material's own
+    std::vector<float> paramOverride; // RenderObject::paramOverride, empty = the materials' own
+    HE::UUID           paramMaterialId; // whose block that is: the entity's whole-mesh material
+    // What a part is drawn with: a slot with another material does not take the entity's block (as in GeometryPass).
+    const std::vector<float>& paramsOf(const Part& part) const
+    {
+        static const std::vector<float> none;
+        return part.maskedMaterialId == paramMaterialId ? paramOverride : none;
+    }
     bool operator==(const ShadowCaster&) const = default;
 };
 
@@ -145,6 +153,9 @@ struct RenderObject {
     int32_t      instanceBlock = -1;
     // Index into RenderWorld::shadowCasters, or -1 = the object casts its shadow as its own mesh, solid.
     int32_t      shadowCaster  = -1;
+    // The same list: the drawn mesh and the holes in it, for the camera's pre-passes (GI, SSAO, reflections, decal
+    // depth). Not shadowCaster: an object without a shadow has holes too, and a stand-in is another mesh. -1 = solid.
+    int32_t      prepassCaster = -1;
 
     bool isCluster() const { return instanceBlock >= 0; }
 

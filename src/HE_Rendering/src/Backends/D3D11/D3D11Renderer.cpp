@@ -2870,6 +2870,7 @@ struct D3D11RendererImpl
                                       int w, int h,
                                       const std::function<const GpuMesh*(HE::UUID)>& resolveMeshFn,
                                       const GpuMesh& fallbackMesh,
+                                      ContentManager* cm,
                                       ID3D11InputLayout* il,
                                       ID3D11DepthStencilState* depthSt,
                                       ID3D11RasterizerState* rasterSt,
@@ -2915,18 +2916,25 @@ struct D3D11RendererImpl
             // The shared pre-pass VS is cross-compiled GLSL, so its inputs are
             // TEXCOORD0/1 and it needs its own input layout — the same split the
             // graph-material path makes for the same reason.
-            ctx->IASetInputLayout(reflMrt ? reflPrepassIL.Get() : il);
+            ID3D11Buffer* posCB = reflMrt ? reflPrepassCB.Get() : ssaoPosPerObjCB.Get();
+            auto bindSolid = [&]
+            {
+                ctx->IASetInputLayout(reflMrt ? reflPrepassIL.Get() : il);
+                ctx->VSSetShader(reflMrt ? reflPrepassVS.Get() : ssaoPosVS.Get(), nullptr, 0);
+                ctx->PSSetShader(reflMrt ? reflPrepassPS.Get() : ssaoPosPS.Get(), nullptr, 0);
+                // b1: the pre-pass's U block (binding 1, unpinned). VS b1 is the
+                // scene's perFrameCB, re-bound by the scene setup block after SSAO.
+                if (reflMrt) ctx->VSSetConstantBuffers(1, 1, &posCB);
+                else         ctx->VSSetConstantBuffers(0, 1, &posCB);
+            };
+            bindSolid();
             ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            ctx->VSSetShader(reflMrt ? reflPrepassVS.Get() : ssaoPosVS.Get(), nullptr, 0);
-            ctx->PSSetShader(reflMrt ? reflPrepassPS.Get() : ssaoPosPS.Get(), nullptr, 0);
             ctx->OMSetDepthStencilState(depthSt, 0);
             ctx->RSSetState(rasterSt);
-            ID3D11Buffer* posCB = reflMrt ? reflPrepassCB.Get() : ssaoPosPerObjCB.Get();
-            // b1: the pre-pass's U block (binding 1, unpinned). VS b1 is the
-            // scene's perFrameCB, re-bound by the scene setup block after SSAO.
-            if (reflMrt) ctx->VSSetConstantBuffers(1, 1, &posCB);
-            else         ctx->VSSetConstantBuffers(0, 1, &posCB);
 
+            const MaskedPass maskedPass = reflMrt ? MaskedPass::ReflPrepass : MaskedPass::ViewPos;
+            std::unordered_map<HE::UUID, ShadowMat> maskedMats;   // of this pass
+            bool maskedDrawn = false;   // the material's shaders are bound
             for (const DrawCall* dc : opaqueDCs) {
                 const GpuMesh* mesh = resolveMeshFn(dc->meshAssetId);
                 const GpuMesh& m = mesh ? *mesh : fallbackMesh;
@@ -2937,6 +2945,8 @@ struct D3D11RendererImpl
                 // draw → all of it. The list carries one DC per slot, so the
                 // slices together cover the mesh exactly once.
                 const D3D11IndexRange range = DrawIndexRange(*dc, m.indexCount);
+                if (mesh && drawMaskedPrepass(ctx, maskedMats, *dc, range, cm, maskedPass, viewProj, view)) { maskedDrawn = true; continue; }
+                if (maskedDrawn) { maskedDrawn = false; bindSolid(); }
 
                 auto drawWithTransform = [&](const glm::mat4& modelMat) {
                     // Three matrices for the MRT pre-pass (it also needs `model`
@@ -4243,6 +4253,7 @@ struct D3D11RendererImpl
                                           const RenderWorld& rw,
                                           const std::function<const GpuMesh*(HE::UUID)>& resolveMeshFn,
                                           const GpuMesh& fallbackMesh,
+                                          ContentManager* cm,
                                           ID3D11InputLayout* il,
                                           ID3D11DepthStencilState* depthSt,
                                           ID3D11RasterizerState* rasterSt,
@@ -4270,19 +4281,25 @@ struct D3D11RendererImpl
             ctx->ClearRenderTargetView(giGBufPosRTV.Get(), clear);
             ctx->ClearRenderTargetView(giGBufNormRTV.Get(), clear);
             ctx->ClearDepthStencilView(giGBufDSV.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
-            ctx->IASetInputLayout(il);
             ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            ctx->VSSetShader(giGBufVS.Get(), nullptr, 0);
-            ctx->PSSetShader(giGBufPS.Get(), nullptr, 0);
             ctx->OMSetDepthStencilState(depthSt, 0);
             ctx->RSSetState(rasterSt);
             ctx->VSSetConstantBuffers(0, 1, perObjectCB.GetAddressOf());
-            // GiGBufPS also reads this cbuffer (uPBR, the receiver's
-            // metallic/roughness it packs into pos.a/norm.a) — bind it
-            // explicitly rather than relying on whatever a previous pass left
-            // on PS b0.
-            ctx->PSSetConstantBuffers(0, 1, perObjectCB.GetAddressOf());
+            auto bindSolid = [&]
+            {
+                ctx->IASetInputLayout(il);
+                ctx->VSSetShader(giGBufVS.Get(), nullptr, 0);
+                ctx->PSSetShader(giGBufPS.Get(), nullptr, 0);
+                // GiGBufPS also reads this cbuffer (uPBR, the receiver's
+                // metallic/roughness it packs into pos.a/norm.a) — bind it
+                // explicitly rather than relying on whatever a previous pass left
+                // on PS b0.
+                ctx->PSSetConstantBuffers(0, 1, perObjectCB.GetAddressOf());
+            };
+            bindSolid();
 
+            std::unordered_map<HE::UUID, ShadowMat> maskedMats;   // of this pass
+            bool maskedDrawn = false;   // the material's shaders are bound
             for (const DrawCall* dc : opaqueDCs)
             {
                 if (!dc->contributesAO) continue; // precip/particles don't shade the mask
@@ -4292,6 +4309,8 @@ struct D3D11RendererImpl
                 ctx->IASetVertexBuffers(0, 1, m.vbuf.GetAddressOf(), &stride, &off);
                 ctx->IASetIndexBuffer(m.ibuf.Get(), DXGI_FORMAT_R32_UINT, 0);
                 const D3D11IndexRange range = DrawIndexRange(*dc, m.indexCount); // section or whole
+                if (mesh && drawMaskedPrepass(ctx, maskedMats, *dc, range, cm, MaskedPass::GiGBuffer, viewProj, glm::mat4(1.0f))) { maskedDrawn = true; continue; }
+                if (maskedDrawn) { maskedDrawn = false; bindSolid(); }
                 auto drawOne = [&](const glm::mat4& t)
                 {
                     PerObjectCB o{};
@@ -6285,8 +6304,10 @@ struct D3D11RendererImpl
                 out[i] = srv;
     }
 
-    // ── Masked materials in the shadow pass (D3D12's shadowMaterial / drawMaskedDepth) ──
-    // The holes of a Masked material are holes in its shadow. One entry per material and pass; sh null = casts solid.
+    // ── Masked materials in the shadow pass and the camera's pre-passes (D3D12's shadowMaterial / drawMaskedDepth) ──
+    // The holes of a Masked material are holes in its shadow, and in what the GI, SSAO and reflection pre-passes see. One
+    // entry per material and pass; sh null = drawn solid.
+    using MaskedPass = HE::MaterialShaderLibrary::MaskedPass;
     struct ShadowMat
     {
         MatShaders*               sh = nullptr;
@@ -6295,13 +6316,13 @@ struct D3D11RendererImpl
         ID3D11ShaderResourceView* texP[HE::kMatMaxGraphTextures] = {};
         float                     params[HE::kMatParamFloats] = {};
     };
-    const ShadowMat& shadowMaterial(std::unordered_map<HE::UUID, ShadowMat>& mats, const HE::UUID& id, ContentManager* cm)
+    const ShadowMat& shadowMaterial(std::unordered_map<HE::UUID, ShadowMat>& mats, const HE::UUID& id, ContentManager* cm, MaskedPass pass)
     {
         const auto [it, fresh] = mats.try_emplace(id);
         ShadowMat& s = it->second;
-        if (!fresh || !m_matReady || !cm || !ensureMatInstVB()) return s;
+        if (!fresh || !m_matReady || !cm) return s;
         uint64_t hash = 0; std::string frag, vert;
-        if (!m_matShaderLib.resolveMaskedDepthShaders(*cm, id, hash, frag, vert)) return s;
+        if (!m_matShaderLib.resolveMaskedDepthShaders(*cm, id, hash, frag, vert, pass) || !ensureMatInstVB()) return s;
         s.sh = GetOrBuildMaterialShaders(hash, frag, vert, nullptr, false, /*gbuffer=*/true, /*instanced=*/true);
         if (!s.sh) return s;
         graphTextureSlots(id, cm, s.texP);
@@ -6314,17 +6335,28 @@ struct D3D11RendererImpl
                         std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
         return s;
     }
-    // One masked part of a caster run, drawn at `clip`. Leaves the material's shaders, layout and VS b1 bound. False = not
-    // drawn (the instance buffer cannot take the run).
+    // A pre-pass's draw of a Masked material (vertex buffer 0 and the index buffer are bound). False = draw it solid.
+    bool drawMaskedPrepass(ID3D11DeviceContext* ctx, std::unordered_map<HE::UUID, ShadowMat>& mats, const DrawCall& dc,
+                           const D3D11IndexRange& range, ContentManager* cm, MaskedPass pass, const glm::mat4& clip, const glm::mat4& view)
+    {
+        if (!HE::MaterialShaderLibrary::maskedPrepassOn()) return false;
+        const ShadowMat& s = shadowMaterial(mats, dc.materialAssetId, cm, pass);
+        return s.sh && drawMaskedDepth(ctx, s, dc.paramOverride, clip, view, glm::vec2(dc.metallic, dc.roughness),
+                                       dc.instanceTotal() ? dc.instanceRun() : InstanceRun(nullptr, 0, &dc.transform, 1),
+                                       range.count, range.start);
+    }
+    // One masked draw at `clip`; `view` and `metalRough` are what maskedDepthFragment reads from the U block. Leaves the
+    // material's shaders, layout, VS b1 and PS b0/b1 bound. False = not drawn (the instance buffer cannot take the run).
     bool drawMaskedDepth(ID3D11DeviceContext* ctx, const ShadowMat& s, const std::vector<float>& paramOverride,
-                         const glm::mat4& clip, const InstanceRun& run, UINT indexCount, UINT startIndex)
+                         const glm::mat4& clip, const glm::mat4& view, const glm::vec2& metalRough,
+                         const InstanceRun& run, UINT indexCount, UINT startIndex)
     {
         D3D11_MAPPED_SUBRESOURCE map{};
         if (run.size() > k_maxInstances || FAILED(ctx->Map(m_matInstVB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return false;
         RenderSorter::copyInstanceModels(static_cast<uint8_t*>(map.pData), sizeof(glm::mat4), run);
         ctx->Unmap(m_matInstVB.Get(), 0);
         const struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{   // the scene draws' U block
-            clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+            clip, view, glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(metalRough, 1.0f, 0.0f) };
         static_assert(sizeof(u) == 176, "material U block must be std140 176 B");
         if (SUCCEEDED(ctx->Map(m_matObjCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
         {
@@ -6344,6 +6376,7 @@ struct D3D11RendererImpl
         ctx->PSSetConstantBuffers(0, 1, m_matLightCB.GetAddressOf());   // the scene pass binds its own set of all of these
         ctx->VSSetConstantBuffers(8, 1, m_matLightCB.GetAddressOf());
         ctx->VSSetConstantBuffers(1, 1, m_matObjCB.GetAddressOf());
+        ctx->PSSetConstantBuffers(1, 1, m_matObjCB.GetAddressOf());
         ctx->PSSetConstantBuffers(3, 1, m_matParamCB.GetAddressOf());
         ctx->VSSetConstantBuffers(9, 1, m_matParamCB.GetAddressOf());
         ID3D11SamplerState* const samp[4] = { m_matSampler.Get(), m_matSampler.Get(), m_matSampler.Get(), m_matSampler.Get() };
@@ -9224,8 +9257,8 @@ void D3D11Renderer::DrawScene(int width, int height)
                         const UINT count = part.indexCount ? std::min(part.indexCount, m.indexCount - start) : m.indexCount;
                         if (!count) continue;
                         const D3D11RendererImpl::ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr
-                            : &p.shadowMaterial(shadowMats, part.maskedMaterialId, m_contentManager);
-                        if (mat && mat->sh && p.drawMaskedDepth(ctx, *mat, caster->paramOverride, clip, run, count, start))
+                            : &p.shadowMaterial(shadowMats, part.maskedMaterialId, m_contentManager, D3D11RendererImpl::MaskedPass::Shadow);
+                        if (mat && mat->sh && p.drawMaskedDepth(ctx, *mat, caster->paramsOf(part), clip, glm::mat4(1.0f), glm::vec2(0.0f), run, count, start))
                             maskedDrawn = true;
                         else
                             drawSolid(count, start);
@@ -9308,7 +9341,7 @@ void D3D11Renderer::DrawScene(int width, int height)
             giShadowSRV = p.runGiShadow(ctx, opaqueDCs_, viewProjClean,
                 std::max(1, width / 2), std::max(1, height / 2), p.m_renderWorld,
                 [&](HE::UUID id) -> const GpuMesh* { return p.resolveMesh(id, m_contentManager); },
-                p.cube, p.inputLayout.Get(), p.depthState.Get(), p.rasterState.Get(),
+                p.cube, m_contentManager, p.inputLayout.Get(), p.depthState.Get(), p.rasterState.Get(),
                 /*maskPasses=*/p.giEnabled,
                 [&]()
                 {
@@ -9395,7 +9428,7 @@ void D3D11Renderer::DrawScene(int width, int height)
             // "previous" matrix would read the jitter as camera motion.
             aoSRV = p.runSSAO(ctx, opaqueDCs_, viewProjClean, camView, camProj, width, height,
                 [&](HE::UUID id) -> const GpuMesh* { return p.resolveMesh(id, m_contentManager); },
-                p.cube, p.inputLayout.Get(), p.depthState.Get(), p.rasterState.Get(),
+                p.cube, m_contentManager, p.inputLayout.Get(), p.depthState.Get(), p.rasterState.Get(),
                 /*reflMrt=*/ssrFrameActive, aoWanted,
                 [&](bool mrt)
                 {

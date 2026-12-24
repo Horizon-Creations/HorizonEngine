@@ -116,9 +116,9 @@ Vulkan: the shadow pass now draws from the material rings before `DrawScene`; wh
   nearest to the CAMERA: about 14 m around it in a lawn of 6.5 plants per square metre, up to 60 m where they stand thinner
 - **Pending / seen on the way, not done:** figures cast no sun shadow on any backend (`SkeletalMeshComponent::castsShadow` is read by
   nobody; `GiMirrorObjects`' pieces could be the casters); D3D11 draws ground in the shade a little darker and bluer than the other
-  backends with GI off (it did before this branch); Metal's software kernels show no plants and figures; the GI pre-pass (and D3D12's
-  SSAO one) draws Masked cards solid, so with GI on far tree cards get box-shaped sun shadows by day: the RECEIVER is wrong there,
-  the rays do see the holes. It needs `resolveMaskedDepthShaders`' mask with position and normal behind it, as the shadow pass has
+  backends with GI off (it did before this branch); Metal's software kernels show no plants and figures.
+  Done since: the pre-passes of GI, SSAO and the reflections drew Masked cards solid on every backend (the RECEIVER was wrong, the
+  rays did see the holes), see `docs/masked-prepass-2026-12-24.md`
 - **Traps:** the editor's screenshot is one frame without temporal anti-aliasing; `HE_MASKED_SHADOWS=0` also drops stand-ins with Masked
   materials, so an A/B in a forest compares two meshes: use one card on open ground; a mask that is a fine picture vanishes in the
   shadow map (its coarse mips average below the cutoff), that is what the stand-ins are for; `test_graph_instancing` counts source text

@@ -218,6 +218,9 @@ public:
     // Metal's setFragmentBytes caps at 4 KiB; the lighting block rides it on every material draw.
     static_assert(sizeof(Lighting) <= 4096, "HeLighting outgrew Metal's setBytes limit");
     static constexpr int kMetalLightingBufferIndex = 1; // fragment [[buffer(1)]]
+    // The U block in the FRAGMENT stage: only maskedDepthFragment's camera passes declare it, whose encoders bind nothing else there.
+    static constexpr int kMetalMaskedUBufferIndex  = 0; // fragment [[buffer(0)]]
+    static constexpr int kMaskedUBytes             = 176; // std140: two mat4, three vec4
     // The froxel fog volume (preamble binding 34, heFogVolume) → fragment TEXTURE 17: the next
     // free texture index after the cloud-shadow map's 16 (Metal allows 31). Read with texelFetch
     // through an inline constexpr sampler (kMaterialMslOptions), so it costs no sampler slot.
@@ -295,18 +298,28 @@ public:
                                uint64_t& hashOut, std::string& fragOut,
                                std::string& vertBodyOut) const;
 
-    // What a shadow map needs of a Masked material: its G-buffer fragment, cut off behind the
+    // The passes that draw a Masked material for its mask alone, with outputs of their own behind it: a shadow map
+    // (none), the GI pre-pass (what gi_gbuf.frag / GiGBufPS write; GiGBufferMat with OpenGL's third target), SSAO's
+    // position pre-pass (ssao_pos.frag) and the reflection pre-pass (reflPrepassFragment).
+    enum class MaskedPass : uint8_t { None, Shadow, GiGBuffer, GiGBufferMat, ViewPos, ReflPrepass };
+    static constexpr size_t kMaskedPassCount = 6;
+    // What such a pass needs of a Masked material: its G-buffer fragment, cut off behind the
     // mask's discard. The generator writes the mask first (generateFragment), so none of the
     // colour, normal or lighting text is left. "" = the fragment cuts no holes.
-    static std::string maskedDepthFragment(const std::string& gbufferGlsl);
-    // resolveGBufferShaders for a shadow pass: `fragOut` = maskedDepthFragment, with a hash of
-    // its own. False = the material casts solid.
+    // Drawn with an instanced twin, whose U.model is free: the camera passes read the view matrix there, and
+    // the GI ones the receiver's metallic / roughness in U.pbr.xy.
+    static std::string maskedDepthFragment(const std::string& gbufferGlsl, MaskedPass pass = MaskedPass::Shadow);
+    // resolveGBufferShaders for such a pass: `fragOut` = maskedDepthFragment, with a hash of
+    // its own. False = the material is drawn solid (any but a Masked one: asked before a text is copied).
     bool resolveMaskedDepthShaders(const ContentManager& cm, const UUID& materialId,
                                    uint64_t& hashOut, std::string& fragOut,
-                                   std::string& vertBodyOut) const;
+                                   std::string& vertBodyOut, MaskedPass pass = MaskedPass::Shadow) const;
     // Whether Masked materials cut their holes into the shadow maps (RenderExtractor::
     // setMaskedShadowsCapable). HE_MASKED_SHADOWS=0 lets everything cast solid (the A/B).
     static bool maskedShadowsOn();
+    // The same for the camera's pre-passes (GI, SSAO, reflections, decal depth): HE_MASKED_PREPASS=0 draws the
+    // cards whole again, and what lies behind their holes gets the cards' shadow and occlusion (the A/B).
+    static bool maskedPrepassOn();
 
     // The variant the exporter baked for `backend` (MaterialAsset::precompiledShaders,
     // CHUNK_PSHD), or null → cross-compile at runtime. D3D11 and D3D12 share one HLSL
