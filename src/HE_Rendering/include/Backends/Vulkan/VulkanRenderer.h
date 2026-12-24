@@ -1351,6 +1351,10 @@ private:
 	uint32_t             m_dlssFrameIndex = 0;
 	PFN_vkDeviceWaitIdle m_slDeviceWaitIdle = nullptr;   // Streamline's proxy (sl_hooks.h), nullptr without it
 	void bindStreamlineSwapchainHooks();
+	// DLSS started beside the first frames (StreamlineDlss::startLate): taken over at a frame's start, once.
+	void joinStreamline();
+	void attachStreamline();
+	bool m_slAttach = false;   // the next recreateSwapchain hands the window's surface and swapchain to Streamline
 	// The scene size a viewport axis of v wants now: smaller through a temporal upscaler or FSR 1, on the post chain,
 	// outside a still.
 	uint32_t sceneSizeFor(uint32_t v) const

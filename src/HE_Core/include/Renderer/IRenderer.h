@@ -356,6 +356,10 @@ public:
         // editor lists an unsupported one greyed out.
         bool supportsDLSS = false;
         bool supportsXeSS = false;
+        // DLSS is still starting beside the first frames: supportsDLSS and what hangs on it (frame generation, Reflex) are
+        // the answer remembered from the last start, right for a menu or a script that asks once. A frame asking for DLSS
+        // is drawn with TAA until it is there (ResolveAAMethod).
+        bool dlssStarting = false;
         // AntiAliasingSettings::renderScale sizes the scene targets (render below the window, upscale after). Off =
         // the backend ignores it and renders at the viewport size; the editor greys the slider, Rendering.<Tech>.Upscaling.availableModes
         // answers NativeAA only.
@@ -556,6 +560,8 @@ public:
             return HE::AAMethod::FXAA;
         HE::AAMethod m = static_cast<HE::AAMethod>(requested);
         // A vendor upscaler that is not there becomes the one that runs on every GPU, then the chain below.
+        // Still starting: the engine's own for the few frames, not FSR, whose context would be made for them alone.
+        if (m == HE::AAMethod::DLSS    && caps.dlssStarting)         m = HE::AAMethod::TAA;
         if (m == HE::AAMethod::DLSS    && !caps.supportsDLSS)        m = HE::AAMethod::FSR;
         if (m == HE::AAMethod::XeSS    && !caps.supportsXeSS)        m = HE::AAMethod::FSR;
         if (m == HE::AAMethod::FSR     && !caps.supportsFSR)         m = caps.supportsMetalFX ? HE::AAMethod::MetalFX : HE::AAMethod::TAA;

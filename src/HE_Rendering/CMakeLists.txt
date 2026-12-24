@@ -352,7 +352,8 @@ endif()
 # Built everywhere: without HE_HAVE_STREAMLINE (every platform but Windows x64) it is a stub that answers "unavailable".
 add_library(he_streamline STATIC
     src/Backends/Streamline/StreamlineDlss.cpp
-    include/Backends/Streamline/StreamlineDlss.h)
+    include/Backends/Streamline/StreamlineDlss.h
+    include/Backends/Streamline/DlssStart.h)
 target_include_directories(he_streamline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${HE_CORE_INCLUDE})
 target_link_libraries(he_streamline PRIVATE glm::glm HorizonCore)
 target_compile_definitions(he_streamline PRIVATE HE_RENDERING_BUILD_DLL)

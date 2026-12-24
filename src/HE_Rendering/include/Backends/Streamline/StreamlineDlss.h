@@ -6,8 +6,10 @@
 // DLSS as the only feature, no over-the-air updates. Streamline is process-wide, and so is this: one renderer uses it.
 // Without the DLLs, on a GPU without DLSS or in a build without HE_HAVE_STREAMLINE, available() is false and the renderer
 // falls back (IRenderer::ResolveAAMethod: DLSS -> FSR -> TAA).
+#include "Backends/Streamline/DlssStart.h"
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace HE
@@ -18,12 +20,45 @@ public:
     enum class Api { D3D12, Vulkan, D3D11 };
     static StreamlineDlss& instance();
 
-    // Loads and initialises Streamline once (logs why not, once). D3D12: after the device, before its command queue and the
-    // swapchain are made. Vulkan: before the instance is made. D3D11 (DLSS alone, no DLSS-G / Reflex): after the device and
-    // its swapchain, which is then upgraded to Streamline's proxy (D3D11 has no device proxy). HE_DLSS=0 keeps it off.
+    // ── The start (DlssStart.h) ───────────────────────────────────────────────────────────────────────────────────────
+    // Vulkan and D3D12. Not D3D11: its device call beside a rendering main thread crashed once and hung once in two runs
+    // (NVIDIA's part uses the immediate context's device outside D3D11's own lock), so D3D11 calls init() itself, first.
+    // plan() once per renderer, on an NVIDIA GPU only, when the GPU is known and before the device is made (Vulkan) or
+    // before the queue and the swapchain are (D3D12):
+    //   Off   nothing of Streamline is loaded (HE_DLSS=0, no DLLs);
+    //   Ask   the caller goes through init() and set*Device now, then remember();
+    //   Late  vkRequirements answers from the remembered lists; the caller makes its device and swapchain without
+    //         Streamline, hands startLate the device call and goes on. takeOver() at the start of a frame says when the
+    //         thread is through: from then on this object is what init() and set*Device left. Until then it answers as if
+    //         Streamline were not there, except supported() and its like: they give the remembered answer to the menus.
+    static void prepareVkInstance();   // before vkCreateInstance; loads nothing
+    dlssstart::Plan plan(Api api, uint32_t vendor, uint32_t device, const std::string& driver);
+    void startLate(std::function<bool(StreamlineDlss&)> setDevice);
+    bool starting() const;
+    bool takeOver();
+    void cancelStart();   // the renderer is closing: the step under way still ends, shutdown() waits for it
+    void remember();      // after an Ask: the answer for the next start (before a shutdown() for a GPU without DLSS)
+
+    // What the renderer's Capabilities say.
+    bool supported() const;
+    bool supportsReflex() const;
+    int  maxFrameGen() const;            // 1 = none
+    bool supportsFrameGenDynamic() const;
+
+    // A renderer that fails to initialise ends the thread it may have started, before its device goes.
+    struct StopOnFailure
+    {
+        bool on = true;
+        void dismiss() { on = false; }
+        ~StopOnFailure();
+    };
+
+    // Loads and initialises Streamline once (logs why not, once). D3D12: before the command queue and the swapchain are
+    // made. Vulkan: before the device is made. D3D11 (DLSS alone, no DLSS-G / Reflex): after the device and its swapchain,
+    // which is then upgraded to Streamline's proxy (D3D11 has no device proxy). HE_DLSS=0 keeps it off.
     bool init(Api api);
     bool initialized() const { return m_initialized; }
-    // slShutdown: before the swapchain, device and instance go.
+    // slShutdown: before the swapchain, device and instance go. Waits for a late start under way.
     void shutdown();
 
     // D3D12 / D3D11: the device and its adapter (LUID); decides available().
@@ -43,7 +78,8 @@ public:
         const char* const* features13 = nullptr;         uint32_t numFeatures13 = 0;
         uint32_t graphicsQueues = 0, computeQueues = 0;  // extra queues Streamline wants beside the host's
     };
-    // frameGen: DLSS-G, Reflex and PC Latency's needs merged in (when they were loaded); without: DLSS's alone.
+    // frameGen: DLSS-G, Reflex and PC Latency's needs merged in (when they were loaded); without: DLSS's alone. The strings
+    // hold until the next call with the same frameGen.
     bool vkRequirements(VkRequirements& out, bool frameGen = false);
     bool frameGenRequested() const { return m_fgRequested; }
     // Vulkan, before setVulkanInfo: the device lacks what DLSS-G / Reflex need; setVulkanInfo unloads them, DLSS stays.
@@ -138,6 +174,11 @@ public:
 
 private:
     StreamlineDlss() = default;
+    struct Late;                    // the late start's thread, its own object and the remembered answer
+    static Late& late();
+    void        shutdownNow();
+    bool        askNeeds(dlssstart::Needs& out, bool frameGen);   // slGetFeatureRequirements
+    void        fillMemo(dlssstart::Memo& m) const;               // the answers as they stand
     void        queryFrameGen();
     bool        startFrame(uint32_t frameIndex);   // a new token, Reflex's sleep, SimulationStart
     bool        m_inputFrame = false;              // this frame's token came from inputPoint, Render not reached yet
@@ -147,6 +188,7 @@ private:
     bool        m_fgAvailable = false, m_fgLoaded = false, m_reflex = false;
     bool        m_fgRequested = false;   // slInit loaded DLSS-G, Reflex and PCL beside DLSS (dropFrameGen clears it)
     bool        m_fgLoadedAtInit = false;   // ... and they are there to unload
+    bool        m_fgUsed = false;           // DLSS-G was on in this run (dlssstart::Memo::frameGenUsed)
     int         m_fgMax = 1, m_fgMode = 1;
     bool        m_fgDynamic = false, m_fgModeDynamic = false;   // the GPU has eDynamic / the options set it
     bool        m_fgUiTagged = false, m_fgUiOpt = false;   // a UI buffer came with the tags / the options know it

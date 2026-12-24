@@ -2189,6 +2189,28 @@ struct D3D12RendererImpl
     bool     intelAdapter = false;                      // standalone XeLL runs on Intel GPUs only
     uint64_t xfgRendered = 0, xfgShown = 0;             // HE_XESS_FG_STATS
     uint32_t xfgPerFrame[4] = {};
+    // DLSS that started beside the first frames (StreamlineDlss::startLate), taken over at a frame's start: from here on the
+    // swapchain is Streamline's proxy, as it is from the first frame on when Streamline came first. The queue stays the
+    // native one (Streamline takes it: ProgrammingGuideManualHooking, the swapchain proxy asks it for its device).
+    void joinStreamline()
+    {
+        HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+        if (!sl.starting() || !sl.takeOver() || !sl.available()) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        makeSlFactory();
+        // Another vendor's frame generation owns the swapchain already: it stays, as it does when Streamline came first.
+        if (!fsr.swapchainReplaced() && !HE::XessFg::instance().swapchainReplaced()) remakeSwapchainForDlssG(false);
+        fsrReset = true;
+        HE_LOG_INFO(RHI, "[startup] D3D12Renderer: DLSS joins, swapchain made again in %.1f ms", HE::d3dtiming::msSince(t0));
+    }
+    void makeSlFactory()
+    {
+        ComPtr<IDXGIFactory4> factory;
+        if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) return;
+        IDXGIFactory4* proxy = factory.Detach();   // slUpgradeInterface swaps the pointer: this reference goes with it
+        if (HE::StreamlineDlss::instance().upgradeInterface(reinterpret_cast<void**>(&proxy))) slFactoryProxy.Attach(proxy);
+        else proxy->Release();
+    }
     // DLSS Frame Generation on / off: Streamline's feature loaded or not, and the swapchain made again through its factory
     // proxy (NVIDIA's pattern). The GPU idle, the back buffers released, the same description, then the buffers again.
     void remakeSwapchainForDlssG(bool load)
@@ -13801,6 +13823,7 @@ void D3D12Renderer::Initialize(HE::Window* window)
     const HE::d3dtiming::Clock::time_point initStart = HE::d3dtiming::Clock::now();
     HE::d3dtiming::Laps laps("D3D12");
     HE::d3dprefetch::DrainOnFailure drainOnThrow;
+    HE::StreamlineDlss::StopOnFailure stopDlssOnThrow;
     D3D12RendererImpl::prefetchSkyShaders();
     laps.mark("prefetchSkyShaders");
     SDL_PropertiesID props = SDL_GetWindowProperties(window->GetNativeWindow());
@@ -13894,14 +13917,25 @@ void D3D12Renderer::Initialize(HE::Window* window)
             factory->EnumAdapterByLuid(m_impl->device->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
         m_adapterInfo = HE::d3d::logAdapter("D3D12Renderer", adapter.Get(), "D3D12");
         // NVIDIA DLSS through Streamline, on an NVIDIA adapter only: after the device, before the command queue and the
-        // swapchain (both are made through its proxies below, so it sees the queue and every present).
+        // swapchain (both are made through its proxies below, so it sees the queue and every present) — or, once it has
+        // answered on this driver, on a thread beside the first frames (StreamlineDlss::plan): queue and swapchain are
+        // then plain ones until joinStreamline makes the swapchain again.
         DXGI_ADAPTER_DESC ad{};
         if (adapter && SUCCEEDED(adapter->GetDesc(&ad)) && ad.VendorId == 0x10DE)
         {
             HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
-            const LUID luid = m_impl->device->GetAdapterLuid();
-            if (sl.init(HE::StreamlineDlss::Api::D3D12) && !sl.setD3DDevice(m_impl->device.Get(), &luid, sizeof(luid)))
-                sl.shutdown();   // no DLSS on this GPU: nothing of Streamline stays in the way
+            auto setDevice = [dev = m_impl->device, luid = m_impl->device->GetAdapterLuid()](HE::StreamlineDlss& s) {
+                return s.setD3DDevice(dev.Get(), &luid, sizeof(luid));
+            };
+            const HE::dlssstart::Plan plan = sl.plan(HE::StreamlineDlss::Api::D3D12, ad.VendorId, ad.DeviceId, m_adapterInfo.driver);
+            if (plan == HE::dlssstart::Plan::Late)
+                sl.startLate(setDevice);
+            else if (plan == HE::dlssstart::Plan::Ask && sl.init(HE::StreamlineDlss::Api::D3D12))
+            {
+                const bool ok = setDevice(sl);
+                sl.remember();
+                if (!ok) sl.shutdown();   // no DLSS on this GPU: nothing of Streamline stays in the way
+            }
         }
         // AMD Anti-Lag 2 on an AMD adapter: the driver's interface, asked once; the sleep before each frame's input.
         if (adapter && ad.VendorId == 0x1002) m_impl->antiLag.initD3D12(m_impl->device.Get());
@@ -14109,11 +14143,13 @@ void D3D12Renderer::Initialize(HE::Window* window)
                 HE::d3dtiming::msSince(initStart), HE::d3dtiming::compileStats().calls,
                 HE::d3dtiming::compileStats().ms);
     drainOnThrow.dismiss();
+    stopDlssOnThrow.dismiss();
     HE_LOG_INFO(RHI, "%s", "D3D12Renderer: initialized successfully");
 }
 
 void D3D12Renderer::Shutdown()
 {
+    HE::StreamlineDlss::instance().cancelStart();   // still starting: no further step, its thread is waited for below
     HE_LOG_INFO(RHI, "%s", "D3D12Renderer: shutdown — waiting for GPU");
     HE::d3dprefetch::drain();   // no prefetch job may outlive the renderer
     m_impl->waitForAllFrames();
@@ -16887,6 +16923,7 @@ void D3D12Renderer::Render()
 
     // Swapchain to the window's client size (flushes the GPU only when it changed).
     p.resizeSwapchainIfNeeded();
+    p.joinStreamline();   // DLSS that started beside the first frames is taken over here, between two frames
     // Streamline's frame: one token for the constants, DLSS-G's tags and the Reflex / PC Latency markers (DLSS-G pairs
     // them with the present). The engine's simulation ran before Render(): its markers are this frame's start.
     HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
@@ -17464,19 +17501,20 @@ IRenderer::Capabilities D3D12Renderer::GetCapabilities() const
     c.supportsTemporalAA = m_impl->taaReady();
     // AMD FSR: the loader DLL opened at Initialize; it takes TAA's jitter + velocity, so TAA's readiness too.
     c.supportsFSR        = c.supportsTemporalAA && m_impl->fsr.available();
-    c.supportsDLSS        = c.supportsTemporalAA && HE::StreamlineDlss::instance().available();
+    const HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();   // while it starts: the remembered answers
+    c.supportsDLSS        = c.supportsTemporalAA && sl.supported();
+    c.dlssStarting        = c.supportsDLSS && sl.starting();
     c.supportsXeSS        = c.supportsTemporalAA && HE::XessSr::instance().available();
     // Smaller scene targets only with an upscaler to bring them up (sceneSizeFor): a temporal one, else FSR 1.
     c.supportsRenderScale = (m_impl->fsr1Ready || c.supportsFSR || c.supportsDLSS || c.supportsXeSS) && m_impl->postFxReady;
     // FSR 3.1 frame generation makes one frame per rendered one (the packaged game's swapchain; SetFrameGeneration).
     c.maxFrameGeneration = (c.supportsFSR && m_impl->fsr.frameGenAvailable(m_impl->device.Get())) ? 2 : 1;
     // NVIDIA DLSS Frame Generation through Streamline (with DLSS as the upscaler): as many as the GPU offers.
-    c.maxFrameGenerationDLSS = (c.supportsDLSS && HE::StreamlineDlss::instance().frameGenAvailable())
-                             ? HE::StreamlineDlss::instance().frameGenMax() : 1;
-    c.dynamicFrameGenerationDLSS = c.maxFrameGenerationDLSS > 1 && HE::StreamlineDlss::instance().frameGenDynamicAvailable();
+    c.maxFrameGenerationDLSS = c.supportsDLSS ? sl.maxFrameGen() : 1;
+    c.dynamicFrameGenerationDLSS = c.supportsDLSS && sl.supportsFrameGenDynamic();
     // Intel XeSS-FG (with XeSS as the upscaler): 2x on a non-Intel GPU, more on Arc.
     c.maxFrameGenerationXeSS = (c.supportsXeSS && HE::XessFg::instance().available()) ? HE::XessFg::instance().maxMultiplier() : 1;
-    c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();
+    c.supportsReflex = sl.supportsReflex();
     c.supportsAntiLag = m_impl->antiLag.available();
     c.supportsXeLL = HE::XessFg::instance().lowLatencyAvailable();
     // Deferred (Thema 150): G-buffer PSOs + resolve built at Initialize. Like
