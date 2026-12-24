@@ -940,6 +940,20 @@ private:
 		VkDescriptorSet set   = VK_NULL_HANDLE; // null → override material has no texture (draw flat)
 	};
 	std::unordered_map<HE::UUID, MaterialTexVk> m_materialTexCache;
+	// One image for everything that draws the same packaged texture: each mesh with a
+	// material, the material's graph, a decal. Only textures whose bytes were released
+	// after the upload (ContentManager::releaseCpuPixels) are in here: a second upload had
+	// to read them from the package again, and nothing but the package can change them.
+	// uploadTextureImage hands them out, freeTexture takes them back.
+	struct SharedTexture {
+		VkImage        image = VK_NULL_HANDLE;
+		VkDeviceMemory mem   = VK_NULL_HANDLE;
+		VkImageView    view  = VK_NULL_HANDLE;
+		uint32_t       users = 0;
+	};
+	std::unordered_map<std::string, SharedTexture> m_sharedTextures;
+	// Ends one use of what uploadTextureImage gave; the last one destroys it.
+	void freeTexture(VkImage image, VkDeviceMemory mem, VkImageView view);
 	// Decal base textures, keyed by TEXTURE uuid (DecalComponent::textureId).
 	// Same payload, but resolved through resolveTextureRef instead of a material,
 	// and `.set` stays null — the decal pass writes its own per-draw descriptor.

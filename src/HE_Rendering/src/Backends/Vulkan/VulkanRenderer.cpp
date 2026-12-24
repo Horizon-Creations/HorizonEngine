@@ -464,9 +464,7 @@ void VulkanRenderer::Shutdown()
         destroyPooledBuffer(mesh.vbuf, mesh.valloc);
         destroyPooledBuffer(mesh.ibuf, mesh.ialloc);
         // Base-color texture (descriptor set is freed with m_albedoPool in destroyScenePipeline).
-        if (mesh.albedoView)  vkDestroyImageView(m_device, mesh.albedoView,  nullptr);
-        if (mesh.albedoImage) vkDestroyImage    (m_device, mesh.albedoImage, nullptr);
-        if (mesh.albedoMem)   vkFreeMemory      (m_device, mesh.albedoMem,   nullptr);
+        freeTexture(mesh.albedoImage, mesh.albedoMem, mesh.albedoView);
     }
     m_meshCache.clear();
     destroyPooledBuffer(m_cube.vbuf, m_cube.valloc);
@@ -12070,6 +12068,15 @@ bool VulkanRenderer::uploadTextureImage(const TextureAsset* tex,
                                         bool asArray, bool honourSrgb)
 {
     image = VK_NULL_HANDLE; memory = VK_NULL_HANDLE; view = VK_NULL_HANDLE;
+    // The same texture again: its image is there (SharedTexture). View type and format are part of it.
+    const std::string shareKey = tex ? graphTexKey(tex->id, {}) + (asArray ? "#arr" : "") + (honourSrgb ? "" : "#raw") : std::string();
+    if (tex && tex->data.empty())
+        if (auto it = m_sharedTextures.find(shareKey); it != m_sharedTextures.end())
+        {
+            ++it->second.users;
+            image = it->second.image; memory = it->second.mem; view = it->second.view;
+            return true;
+        }
     // Bytes an earlier upload released come back from the pak (see releaseCpuPixels below).
     if (tex && tex->data.empty() && m_contentManager) tex = m_contentManager->restoreCpuPixels(tex->id);
     if (!tex || tex->data.empty() || tex->channels != 4 || tex->width == 0 || tex->height == 0)
@@ -12231,8 +12238,24 @@ bool VulkanRenderer::uploadTextureImage(const TextureAsset* tex,
     // stageUpload memcpy'd the whole chain into the staging ring (or a staging buffer of its
     // own) before it returned, and the recorded copy reads that, never tex->data: the CPU copy
     // of a block-compressed texture is dead weight now (ContentManager::releaseCpuPixels).
-    if (m_contentManager) m_contentManager->releaseCpuPixels(tex->id);
+    if (m_contentManager && m_contentManager->releaseCpuPixels(tex->id))
+        m_sharedTextures.try_emplace(shareKey, SharedTexture{ image, memory, view, 1 });
     return true;
+}
+
+void VulkanRenderer::freeTexture(VkImage image, VkDeviceMemory mem, VkImageView view)
+{
+    if (image)
+        for (auto it = m_sharedTextures.begin(); it != m_sharedTextures.end(); ++it)
+            if (it->second.image == image)
+            {
+                if (--it->second.users > 0) return;
+                m_sharedTextures.erase(it);
+                break;
+            }
+    if (view)  vkDestroyImageView(m_device, view, nullptr);
+    if (image) vkDestroyImage(m_device, image, nullptr);
+    if (mem)   vkFreeMemory(m_device, mem, nullptr);
 }
 
 // Move the current height-field image to the retire list (frames in flight may still sample it).
@@ -12379,9 +12402,7 @@ bool VulkanRenderer::resolveAndUploadAlbedo(const HE::UUID& materialId, const st
 void VulkanRenderer::destroyMaterialTex(MaterialTexVk& mt)
 {
     if (mt.set)   vkFreeDescriptorSets(m_device, m_albedoPool, 1, &mt.set); // pool has the FREE bit
-    if (mt.view)  vkDestroyImageView(m_device, mt.view, nullptr);
-    if (mt.image) vkDestroyImage(m_device, mt.image, nullptr);
-    if (mt.mem)   vkFreeMemory(m_device, mt.mem, nullptr);
+    freeTexture(mt.image, mt.mem, mt.view);
     mt = MaterialTexVk{};
 }
 
@@ -12436,9 +12457,7 @@ void VulkanRenderer::destroyGpuMesh(GpuMesh& m)
     destroyPooledBuffer(m.vbuf, m.valloc);
     destroyPooledBuffer(m.ibuf, m.ialloc);
     if (m.albedoSet)  vkFreeDescriptorSets(m_device, m_albedoPool, 1, &m.albedoSet);
-    if (m.albedoView) vkDestroyImageView(m_device, m.albedoView, nullptr);
-    if (m.albedoImage)vkDestroyImage(m_device, m.albedoImage, nullptr);
-    if (m.albedoMem)  vkFreeMemory(m_device, m.albedoMem, nullptr);
+    freeTexture(m.albedoImage, m.albedoMem, m.albedoView);
 }
 
 void VulkanRenderer::processPendingInvalidations()
@@ -12509,9 +12528,7 @@ void VulkanRenderer::processPendingInvalidations()
             destroyPooledBuffer(m.boneWgtVb, m.boneWgtAlloc);
             destroyPooledBuffer(m.ib,        m.ibAlloc);
             if (m.albedoSet)  vkFreeDescriptorSets(m_device, m_albedoPool, 1, &m.albedoSet);
-            if (m.texView)    vkDestroyImageView(m_device, m.texView, nullptr);
-            if (m.texImage)   vkDestroyImage(m_device, m.texImage, nullptr);
-            if (m.texMem)     vkFreeMemory(m_device, m.texMem, nullptr);
+            freeTexture(m.texImage, m.texMem, m.texView);
             m_skeletalMeshCache.erase(it);
         }
     }
@@ -21240,9 +21257,7 @@ void VulkanRenderer::destroySkeletalMeshCache()
         destroyPooledBuffer(sm.boneWgtVb, sm.boneWgtAlloc);
         destroyPooledBuffer(sm.ib,        sm.ibAlloc);
         // Base-color texture (descriptor set freed with m_albedoPool in destroyScenePipeline).
-        if (sm.texView)   vkDestroyImageView(m_device, sm.texView,  nullptr);
-        if (sm.texImage)  vkDestroyImage    (m_device, sm.texImage, nullptr);
-        if (sm.texMem)    vkFreeMemory      (m_device, sm.texMem,   nullptr);
+        freeTexture(sm.texImage, sm.texMem, sm.texView);
     }
     m_skeletalMeshCache.clear();
 }
@@ -22321,9 +22336,7 @@ VkDescriptorSet VulkanRenderer::resolveUIImageSet(const HE::UUID& id)
 void VulkanRenderer::destroyUIImage(UIFontAtlas& img)
 {
     if (img.set)    vkFreeDescriptorSets(m_device, m_uiImageDescPool, 1, &img.set); // pool has the FREE bit
-    if (img.view)   vkDestroyImageView(m_device, img.view,   nullptr);
-    if (img.image)  vkDestroyImage    (m_device, img.image,  nullptr);
-    if (img.memory) vkFreeMemory      (m_device, img.memory, nullptr);
+    freeTexture(img.image, img.memory, img.view);
     img = UIFontAtlas{};
 }
 
