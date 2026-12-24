@@ -81,7 +81,7 @@ development export: `[startup] splash presented`, `app first frame presented`, `
   held 2 s, held and forgotten (closed after 60 s), quit while held, saved mode "Windowed" over a fullscreen config.
   The four touched files compile with the release profile and carry no test-hook names.
   Pictures: `HE_UI_DUMP_DIR=<dir>` on the first test, `HE_SPLASH_DUMP=<file.bmp>` on a game. Whole `he_tests` (Windows
-  Release): 7038 cases, 0 failed. `editor_help_audit.py --check`: clean.
+  Release, after the review): 7041 cases, 0 failed. `editor_help_audit.py --check`: clean.
 - **Linux (WSL, GCC 15):** HorizonCore builds, both test files pass, and the engine's GL context is checked on a real GL
   4.5 context (SDL's off-screen driver; the same test fails without `KeepGL`). No visible window, X11 or Wayland, has run.
 - **Not verified: the splash's window on SDL's Windows driver has never been looked at,** only on the dummy driver (`createWindow`,
