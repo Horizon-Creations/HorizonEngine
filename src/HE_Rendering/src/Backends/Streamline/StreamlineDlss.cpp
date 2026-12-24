@@ -131,6 +131,12 @@ void onLog(sl::LogType type, const char* msg)
 {
     std::string m(msg ? msg : "");
     while (!m.empty() && (m.back() == '\n' || m.back() == '\r')) m.pop_back();
+    // Said by every evaluate while memory is short, each time with a new time stamp: once is enough.
+    if (m.find("Exceeded VRAM budget") != std::string::npos)
+    {
+        static std::atomic<bool> s_said{ false };
+        if (s_said.exchange(true)) return;
+    }
     if (type == sl::LogType::eError)      HE_LOG_ERROR(RHI, "Streamline: %s", m.c_str());
     else if (type == sl::LogType::eWarn)  HE_LOG_WARN(RHI, "Streamline: %s", m.c_str());
     else if (debugOn())                   HE_LOG_INFO(RHI, "Streamline: %s", m.c_str());
@@ -1012,7 +1018,10 @@ bool StreamlineDlss::evaluate(const Eval& e)
     };
     if (const sl::Result r = f.setTagForFrame(*token, vp, tags, 4, e.cmd); r != sl::Result::eOk) return failed("tags", r);
     const sl::BaseStructure* inputs[] = { &vp };
-    if (const sl::Result r = f.evaluateFeature(sl::kFeatureDLSS, *token, inputs, 1, e.cmd); r != sl::Result::eOk) return failed("evaluate", r);
+    // eWarnOutOfVRAM stands in for eOk: DLSS did draw, the memory budget is used up (another game beside this one is enough).
+    // Taken for a failure the frame went out with DLSS's jitter and without its image, for as long as memory was short.
+    if (const sl::Result r = f.evaluateFeature(sl::kFeatureDLSS, *token, inputs, 1, e.cmd); r != sl::Result::eOk && r != sl::Result::eWarnOutOfVRAM)
+        return failed("evaluate", r);
     static bool s_drawn = false;
     if (!s_drawn) { s_drawn = true; HE_LOG_INFO(RHI, "%s", "[startup] Streamline: the first frame drawn with DLSS"); }
     return true;
