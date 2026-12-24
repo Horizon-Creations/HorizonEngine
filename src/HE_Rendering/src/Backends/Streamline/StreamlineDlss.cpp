@@ -258,7 +258,8 @@ dlssstart::Plan StreamlineDlss::plan(Api api, uint32_t vendor, uint32_t device, 
     l.file = dlssstart::fileFor(memoDir(), l.key);
     l.known = dlssstart::load(l.file, l.key, l.memo);
     const char* why = nullptr;
-    const Plan p = dlssstart::choose(l.known ? &l.memo : nullptr, dlssstart::pictureRun(), std::getenv("HE_DLSS_START"), why);
+    const bool picture = dlssstart::pictureRun([](const char* n) -> const char* { return std::getenv(n); });
+    const Plan p = dlssstart::choose(l.known ? &l.memo : nullptr, picture, std::getenv("HE_DLSS_START"), why);
     if (p == Plan::Late) HE_LOG_INFO(RHI, "%s", "[startup] Streamline: starts on a thread of its own, the frames go on meanwhile");
     else                 HE_LOG_INFO(RHI, "[startup] Streamline: started first, everything waits (%s)", why);
     return p;
@@ -310,12 +311,15 @@ void StreamlineDlss::startLate(std::function<bool(StreamlineDlss&)> setDevice)
                 memo.dlss = std::move(dlss);
                 memo.all = std::move(all);
             }
-            if (ok && !setDevice(n) && memo.supported)
+            if (ok)
             {
-                memo.unfinished = dlssstart::kGiveUp;   // it did run here when asked first
-                ok = false;
+                if (!setDevice(n) && memo.supported)
+                {
+                    memo.unfinished = dlssstart::kGiveUp;   // it did run here when asked first
+                    ok = false;
+                }
+                n.fillMemo(memo);
             }
-            n.fillMemo(memo);
         }
         else if (!ok)
             memo.unfinished = dlssstart::kGiveUp;
@@ -343,7 +347,7 @@ void StreamlineDlss::remember()
     if (l.known && m == l.memo) return;
     l.memo = m;
     l.known = true;
-    if (!dlssstart::save(l.file, m)) HE_LOG_WARN(RHI, "Streamline: %s could not be written, the next start waits again", l.file.string().c_str());
+    if (!dlssstart::save(l.file, m)) HE_LOG_WARN(RHI, "%s", "Streamline: its answer could not be kept (folder dlssstart), the next start waits again");
 }
 
 bool StreamlineDlss::init(Api api)

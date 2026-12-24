@@ -131,9 +131,9 @@ inline bool save(const std::filesystem::path& file, const Memo& m)
 
 // A run that takes pictures or measures frames by script: it waits for DLSS before the first frame, so every frame is what
 // it was when Streamline always came first.
-inline bool pictureRun()
+inline bool pictureRun(const std::function<const char*(const char*)>& env)
 {
-    auto set = [](const char* name) { const char* v = std::getenv(name); return v && *v && std::strcmp(v, "0") != 0; };
+    auto set = [&](const char* name) { const char* v = env(name); return v && *v && std::strcmp(v, "0") != 0; };
     (void)set;
 #if HE_FEATURE_PROFILER_CAPTURE
     if (set("HE_CAPTURE_FRAME") || set("HE_PROFILE_CAPTURE")) return true;
