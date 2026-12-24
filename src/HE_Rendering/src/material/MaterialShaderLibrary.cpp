@@ -1734,8 +1734,11 @@ std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbuffe
     const size_t at   = body == std::string::npos ? body : gbufferGlsl.find(kDiscard, body);
     if (at == std::string::npos) return {};
     const MaskedTail tail = maskedTail(pass);
+    // The GI pre-pass has half the resolution and its shadow mask is read bilinearly: a blade thinner than its texels
+    // would get the light of what is behind it and shine before a sunlit cloud. Half the cutoff keeps such a blade in.
+    const bool halfRes = pass == MaskedPass::GiGBuffer || pass == MaskedPass::GiGBufferMat;
     std::string depth = gbufferGlsl.substr(0, body) + tail.decl
-                      + gbufferGlsl.substr(body, at + kDiscard.size() - body) + tail.body + "}\n";
+                      + gbufferGlsl.substr(body, at - body) + (halfRes ? " * 0.5" : "") + kDiscard + tail.body + "}\n";
     // Nothing writes the G-buffer's outputs any more, and none of these passes has targets for them.
     for (size_t line = 0; (line = depth.find("layout(location = ", line)) != std::string::npos;)
     {

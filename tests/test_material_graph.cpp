@@ -639,7 +639,8 @@ TEST_CASE("Blend modes: opaque forces alpha 1, masked discards, translucent feed
 		{
 			CAPTURE(static_cast<int>(pass));
 			const std::string f = MSL::maskedDepthFragment(msk.glslGBuffer, pass);
-			const size_t mask = f.find("< 0.330000) discard;");
+			const bool halfRes = pass == P::GiGBuffer || pass == P::GiGBufferMat;   // thin blades stay in: half the cutoff
+			const size_t mask = f.find(halfRes ? "< 0.330000 * 0.5) discard;" : "< 0.330000) discard;");
 			REQUIRE(mask != std::string::npos);
 			CHECK(f.find("oGB") == std::string::npos);
 			int outs = 0;
