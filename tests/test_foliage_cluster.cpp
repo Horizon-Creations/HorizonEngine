@@ -1029,6 +1029,21 @@ TEST_CASE("Foliage flags: casting, ambient occlusion and the shadow distance rea
 	rw = extractField(f, cam, true);
 	CHECK(count(rw, [](const RenderObject& o) { return o.castsShadow; }) == 0);
 	CHECK(depthInstances(rw, RenderSorter::DepthFilter::ShadowCasters).empty());
+
+	// Grass cards of a Masked material, casting or not: the pre-passes cut the holes of every plant, in the same runs as solid ones.
+	const std::vector<glm::mat4> solid = depthInstances(rw, RenderSorter::DepthFilter::AoContributors);
+	MaterialAsset ma; ma.type = HE::AssetType::Material; ma.name = "blades"; ma.blendMode = 1;
+	const HE::UUID blades = f.cm.registerMaterial(ma);
+	f.fol().layers[0].materialAssetId = blades;
+	ClusterMode mode(true);
+	RenderExtractor ex; ex.setContentManager(&f.cm); ex.setMaskedPrepassCapable(true);
+	RenderWorld cut;
+	ex.extract(f.world, cut, 16.0f / 9.0f, &cam);
+	CHECK(depthInstances(cut, RenderSorter::DepthFilter::AoContributors) == solid);
+	REQUIRE(cut.shadowCasters.size() == 1);
+	REQUIRE(cut.shadowCasters[0].parts.size() == 1);
+	CHECK(cut.shadowCasters[0].parts[0].maskedMaterialId == blades);
+	CHECK(count(cut, [](const RenderObject& o) { return o.isCluster() && o.prepassCaster == 0; }) == static_cast<long>(cut.objects.size()));
 }
 
 TEST_CASE("The extraction costs buckets, not plants")
