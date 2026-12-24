@@ -63,6 +63,7 @@
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
 #include <HorizonRendering/UnderwaterCausticsShared.h> // shared wave trains for the caustic pass
 #include <HorizonRendering/UnderwaterSurfaceShared.h>  // the tessellated surface height for the post passes
+#include <HorizonRendering/WaterClip.h>
 #include <Diagnostics/Profiler.h>             // HE_PROFILE_SCOPE_N — GI accel split of Render()
 #include <Renderer/GpuPassTimeline.h>         // per-pass GPU timing: GpuPassScope
 #include "Backends/D3D_Shared/HlslSources.h"  // HLSL byte-identical to the D3D11 backend
@@ -15759,7 +15760,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                             return true;
                         };
                         auto drawMatInstance = [&](const glm::mat4& model) {
-                            if (!bindMatSlot(viewProj * model, model)) return;
+                            if (!bindMatSlot(HE::drawClip(viewProj, model, dc.materialAssetId), model)) return;
                             cl->DrawIndexedInstanced(range.count, 1, range.start, 0, 0);
                             ++p.statDraws; p.statTris += range.count / 3;
                         };

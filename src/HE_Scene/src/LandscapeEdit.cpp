@@ -50,6 +50,15 @@ bool LandscapeEditSource::load(LandscapeTileKey key, int maxLevels, LandscapeTil
 	return true;
 }
 
+bool LandscapeEditSource::loadWater(LandscapeTileKey key, LandscapeTile& out) const
+{
+	const LandscapeTilePtr tile = edited(key);
+	if (!tile) return m_base->loadWater(key, out);
+	out.waterCoverage = tile->waterCoverage;   // a stamp moves the ground, never the water
+	out.waterOwner = tile->waterOwner;
+	return true;
+}
+
 void LandscapeEditSource::set(const std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>>& tiles, bool patchCoarse)
 {
 	if (tiles.empty()) return;

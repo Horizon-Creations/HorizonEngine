@@ -31,7 +31,8 @@
 #include <HorizonScene/Components/WeatherComponent.h>
 #include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>       // landscape layer weightmap
-#include <HorizonScene/Components/LandscapeWorldComponent.h> // the tile landscape's GI entry
+#include <HorizonScene/Components/LandscapeProxyComponent.h> // which water is the far water
+#include <HorizonScene/Components/LandscapeWorldComponent.h>// the tile landscape's GI entry
 #include <MaterialGraph/AutoLandscapeMaterial.h>
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/RvtSplit.h>
@@ -587,6 +588,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		const entt::registry& creg        = reg;
 		const auto*           matPool     = creg.storage<MaterialComponent>();
 		const auto*           lodPool     = creg.storage<LODComponent>();
+		const auto*           proxyPool   = creg.storage<LandscapeProxyComponent>();
 
 		// The walk runs wide in three phases over blocks of kBlock entities: (1) which entities draw,
 		// (2) every drawing entity built straight into its slot of out.objects (the slots are the
@@ -758,6 +760,8 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				else if (kind == Kind::Sections) blk.needSections.push_back(static_cast<uint32_t>(slot));
 				obj.materialAssetId = matId;
 				obj.worldBounds     = local.isValid() ? local.transformed(t.worldMatrix) : HE::AABB{};
+				obj.backdrop        = matId == HE::kEngineWaterMaterialId && proxyPool && proxyPool->contains(e)
+				                   && proxyPool->get(e).kind == LandscapeProxyComponent::Kind::FarWater;
 				// Settle the entity's row (each entity is in one block, so a row has one writer).
 				// Not resolved yet (mesh not resident) stays Pending and is walked again next frame. A final
 				// one-section result with nothing that varies per frame is kept; the rest is walked for good:
@@ -1957,7 +1961,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				for (size_t i = from; i < to; ++i)
 				{
 					const RenderObject& o = out.objects[i];
-					if ((o.castsShadow || o.contributesAO) && !o.isCluster()) parts[b].expand(o.worldBounds);
+					if ((o.castsShadow || o.contributesAO) && !o.isCluster() && !o.backdrop) parts[b].expand(o.worldBounds);
 				}
 			}, "ShadowSceneBox", 1);
 			for (const HE::AABB& p : parts) if (p.isValid()) sceneBox.expand(p);

@@ -157,7 +157,7 @@ void RenderSorter::sortBackToFront(std::vector<const DrawCall*>& transparent,
 	std::vector<Keyed> keyed;
 	keyed.reserve(transparent.size());
 	for (const DrawCall* dc : transparent)
-		keyed.push_back({ dc, materialSortPriority(cm, dc->materialAssetId), backToFrontKey(dc->transform, camPos) });
+		keyed.push_back({ dc, drawSortPriority(cm, *dc), backToFrontKey(dc->transform, camPos) });
 	std::sort(keyed.begin(), keyed.end(), [](const Keyed& a, const Keyed& b)
 		{ return blendedBefore(a.prio, a.distSq, b.prio, b.distSq); });
 	for (size_t i = 0; i < keyed.size(); ++i) transparent[i] = keyed[i].dc;

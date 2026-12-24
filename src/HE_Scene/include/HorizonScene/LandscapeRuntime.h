@@ -1,6 +1,7 @@
 #pragma once
 #include "HorizonScene/Components/FoliageComponent.h"
 #include "HorizonScene/LandscapeAtlas.h"
+#include "HorizonScene/LandscapeFarWater.h"
 #include "HorizonScene/LandscapeFoliage.h"
 #include "HorizonScene/LandscapeGi.h"
 #include "HorizonScene/LandscapeNavigation.h"
@@ -166,6 +167,7 @@ public:
 	std::shared_ptr<const LandscapeWaterRegion> waterRegion() const { return m_water.region(); }
 	bool waterSurfaceAt(double x, double z, LandscapeWaterQuery& out) const { return m_water.surfaceAt(x, z, out); }
 	const LandscapeWater& water() const { return m_water; }
+	const LandscapeFarWater& farWater() const { return m_farWater; }   // the world's flat water beyond that region (LandscapeFarWater.h)
 	void foliageDraws(std::vector<LandscapeFoliageDraw>& out) const { m_foliage.draws(out); }
 
 	// GI (step 4). The height clipmap around the camera (LandscapeGi.h), kept in step by update()/updateAt(); RenderExtractor
@@ -310,6 +312,7 @@ private:
 	LandscapePhysics                         m_ground;
 	LandscapeFoliage                         m_foliage;
 	LandscapeWater                           m_water;
+	LandscapeFarWater                        m_farWater;
 	LandscapeGi                              m_gi;
 	std::unique_ptr<LandscapeNavigation>     m_nav;
 	std::vector<glm::dvec3>                  m_navAnchors;

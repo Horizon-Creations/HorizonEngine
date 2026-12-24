@@ -1,6 +1,7 @@
 #include "HorizonScene/LandscapeExport.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/LandscapeEdit.h"
+#include "HorizonScene/LandscapeFarWater.h"
 #include "HorizonScene/LandscapeRuntime.h"
 #include "HorizonScene/Components/LandscapeWorldComponent.h"
 #include "HorizonScene/Components/LandscapeStampComponent.h"
@@ -290,9 +291,16 @@ bool finishExportedPack(const LandscapeExportPack& pack, const std::filesystem::
 	}
 	const bool hlod = pack.hlod && pack.hlod->cellCount() > 0;
 	const bool farImage = pack.farTable && !pack.farTable->empty();
-	if (!hlod && !farImage) return true;
-	// One rewrite of the copy for both sections. What was not baked in this export is left as the project's pack has it.
-	return landscapePackSetTails(copied.string(), hlod ? pack.hlod.get() : nullptr, farImage ? pack.farTable.get() : nullptr, error);
+	// The far water's map, of the tiles as they are shipped: the game then has its sea in the first frame instead of reading the whole pack.
+	std::vector<uint8_t> farWater;
+	{
+		const auto shipped = LandscapePackSource::open(copied.string(), error);
+		if (!shipped) return false;
+		farWater = LandscapeFarWater::bakeMap(*shipped);
+	}
+	if (!hlod && !farImage && farWater.empty()) return true;
+	// One rewrite of the copy for all sections. What was not baked in this export is left as the project's pack has it.
+	return landscapePackSetTails(copied.string(), hlod ? pack.hlod.get() : nullptr, farImage ? pack.farTable.get() : nullptr, error, &farWater);
 }
 
 } // namespace HE

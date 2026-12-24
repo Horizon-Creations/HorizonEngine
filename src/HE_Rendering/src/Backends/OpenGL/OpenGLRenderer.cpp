@@ -30,6 +30,7 @@
 #include <HorizonRendering/SkyEnvBake.h>     // shared CPU sky bake for the IBL ambient cubemap
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
 #include <HorizonRendering/Fsr1.h>           // FSR 1's constant blocks and AMD's header text (render scale < 1)
+#include <HorizonRendering/WaterClip.h>
 #include <Renderer/UIFont.h>             // shared baked UI font atlas
 #include <glad/glad.h>
 #include <SDL3/SDL.h>
@@ -14895,10 +14896,10 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 					const unsigned int wm = matProg ? ResolveGraphTexture(dc.weightmapTextureId != HE::UUID{}
 						? dc.weightmapTextureId : HE::kDefaultLayer0WeightTextureId, {}) : 0u;
 					auto pushTP = [&](const glm::mat4& t) {
-						TPDraw tp{ viewProj * t, t, baseColor,
+						TPDraw tp{ HE::drawClip(viewProj, t, dc.materialAssetId), t, baseColor,
 						           cMetallic, cRoughness, opacity, tex, vao, indexCount,
 						           RenderSorter::backToFrontKey(t, camPos) };
-						tp.prio           = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
+						tp.prio           = RenderSorter::drawSortPriority(m_contentManager, dc);
 						tp.indexOffset    = indexOffset;
 						tp.receivesShadow = dc.receivesShadow;
 						tp.matProg = matProg;
@@ -15154,10 +15155,10 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				const unsigned int tpWm = tpProg ? ResolveGraphTexture(dc.weightmapTextureId != HE::UUID{}
 					? dc.weightmapTextureId : HE::kDefaultLayer0WeightTextureId, {}) : 0u;
 				auto pushTP = [&](const glm::mat4& t) {
-					TPDraw tp{ viewProj * t, t, baseColor,
+					TPDraw tp{ HE::drawClip(viewProj, t, dc.materialAssetId), t, baseColor,
 					           cMetallic, cRoughness, opacity, tex, vao, indexCount,
 					           RenderSorter::backToFrontKey(t, camPos) };
-					tp.prio           = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
+					tp.prio           = RenderSorter::drawSortPriority(m_contentManager, dc);
 					tp.indexOffset    = indexOffset;
 					tp.receivesShadow = dc.receivesShadow;
 					tp.matProg = tpProg;

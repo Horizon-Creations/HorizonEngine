@@ -29,6 +29,7 @@ add_library(HorizonScene ${HE_ENGINE_LIB_TYPE}
     src/LandscapeTileTerrain.cpp
     src/LandscapeWaterData.cpp
     src/LandscapeWater.cpp
+    src/LandscapeFarWater.cpp
     src/LandscapeGi.cpp
     src/LandscapeCellHlod.cpp
     src/LandscapeHlodProxies.cpp
