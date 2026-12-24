@@ -19911,7 +19911,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
         auto drawRun = [&](const InstanceRun& run, uint32_t indexCount, uint32_t startIndex) {
             const uint32_t n = run.size();
             VkBuffer ibuf = VK_NULL_HANDLE; VkDeviceSize ioff = 0; uint8_t* dst = nullptr;
-            if (m_reflPrepassInstPipeline && n > 1 && prepassSlot < k_ssrMaxPrepassDraws && allocInstances(n, ibuf, ioff, dst))
+            if (prepassSlot < k_ssrMaxPrepassDraws && m_reflPrepassInstPipeline && n > 1 && allocInstances(n, ibuf, ioff, dst))
             {
                 RenderSorter::copyInstanceModels(dst + sizeof(glm::mat4), k_instStride, run);
                 HE::MaterialShaderLibrary::ReflPrepassInstUniforms iu;

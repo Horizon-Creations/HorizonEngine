@@ -3941,9 +3941,10 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
         // texture (set 0, binding 2 in canonical GLSL) to texture/sampler 0 — the slot the
         // geometry loop already binds per draw (material/mesh texture + linear sampler).
         std::vector<MslPin> pins;
-        pins.reserve(25); // 22 fixed below (21 + the fog volume) + up to 3 clustered buffers
+        pins.reserve(26); // 23 fixed below (22 + the fog volume) + up to 3 clustered buffers
         pins.insert(pins.end(),
             { { Stage::Fragment, 0, 0, static_cast<uint32_t>(kMetalLightingBufferIndex) },
+              { Stage::Fragment, 0, 1, static_cast<uint32_t>(kMetalMaskedUBufferIndex) },   // U: maskedDepthFragment's alone
               { Stage::Fragment, 0, 2, 0 },     // legacy/mesh texture → texture/sampler 0
               { Stage::Fragment, 0, 3, 2 },     // HeParams UBO → fragment buffer 2
               // HeUI (D5 Schicht 1) → fragment buffer 3, filled per QUAD by the UI

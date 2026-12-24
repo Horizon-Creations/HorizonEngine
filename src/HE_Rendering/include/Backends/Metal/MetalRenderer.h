@@ -25,6 +25,7 @@
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
 #include <Types/UUID.h>
+#include <MaterialGraph/MaterialGraph.h>    // kMatMaxGraphTextures, kMatParamFloats
 #include <material/MaterialShaderLibrary.h> // shared cross-backend material shader layer
 #include <unordered_map>
 #include <unordered_set>
@@ -1088,7 +1089,30 @@ private:
 	                                 const MaterialShaderVariant* precompiled = nullptr,
 	                                 bool blend = false, bool gbuffer = false,
 	                                 bool instanced = false, bool* pending = nullptr,
-	                                 bool skinned = false, bool shadow = false);   // no colour target: resolveMaskedDepthShaders' fragment, for a shadow map
+	                                 bool skinned = false,   // `masked`: resolveMaskedDepthShaders' fragment, into that pass's targets
+	                                 HE::MaterialShaderLibrary::MaskedPass masked = HE::MaterialShaderLibrary::MaskedPass::None);
+	// ── Masked materials in the shadow pass and the camera's pre-passes (D3D12's shadowMaterial / drawMaskedDepth) ──
+	// The holes of a Masked material are holes in its shadow, and in what the GI, SSAO and reflection pre-passes see. One
+	// entry per material and pass; pso null = drawn solid.
+	using MaskedPass = HE::MaterialShaderLibrary::MaskedPass;
+	struct ShadowMat { void* pso = nullptr; void* tex0 = nullptr; void* texP[HE::kMatMaxGraphTextures] = {}; int texCount = 0; float params[HE::kMatParamFloats] = {}; };
+	using ShadowMats = std::unordered_map<HE::UUID, ShadowMat>;
+	const ShadowMat& ShadowMaterial(ShadowMats& mats, const HE::UUID& id, MaskedPass pass);
+	// What of the lighting block a mask reads: the clock, the wind and weather, the camera and the world's origin.
+	HE::MaterialShaderLibrary::Lighting MaskedLighting(float texMipBias) const;
+	// One masked part of a run, `ic` indices from byte `io` on (vertex buffer 0 is bound), at `clip`; the fragment reads
+	// `view` from the U block. Leaves the material's pipeline bound. False = not drawn: no room in the ring.
+	bool  EncodeMaskedDepth(void* encPtr, const ShadowMat& s, const HE::MaterialShaderLibrary::Lighting& light,
+	                        const std::vector<float>& paramOverride, const glm::mat4& clip, const glm::mat4& view,
+	                        const RenderSorter::DepthBatchList& list, const RenderSorter::DepthBatch& b,
+	                        void* indexBuf, size_t ic, size_t io);
+	// One batch of a pass, part by part (its ShadowCaster): the Masked ones as above, everything else through
+	// drawSolid(indexCount, indexByteOffset). `bound` is the caller's note of the pipeline that is set.
+	template <class Solid>
+	void  EncodeBatchParts(void* encPtr, ShadowMats& mats, MaskedPass pass, const HE::MaterialShaderLibrary::Lighting& light,
+	                       const glm::mat4& clip, const glm::mat4& view, const RenderSorter::DepthBatchList& list,
+	                       const RenderSorter::DepthBatch& b, bool ownMesh, void* indexBuf, uint32_t indexCount,
+	                       void*& bound, Solid&& drawSolid);
 	// Resolve a material's custom shader: true + (key,frag) if it has customShaderFragGlsl.
 	bool  ResolveMaterialShader(const HE::UUID& materialId, uint64_t& key, std::string& frag,
 	                            std::string& vertBody);

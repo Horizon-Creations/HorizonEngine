@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstdint>
 #include <Renderer/IRenderer.h>
+#include <MaterialGraph/MaterialGraph.h>       // kMatMaxGraphTextures
 #include <MaterialGraph/MaterialParamLimits.h> // kMatParamFloats / kMatParamBytes
 #include "OpenGLShaderManager.h"
 #include "OpenGLLandscape.h"   // the world-scale landscape (Thema 326)
@@ -1448,6 +1449,21 @@ private:
 	// extraction (Metal lesson: mask and scene pass must share one camera).
 	bool         RenderGIPrepass(const CommandBuffer& cmds, int width, int height,
 	                             const glm::mat4& viewProj);
+	// ── Masked materials in the shadow pass and the camera's pre-passes (D3D12's shadowMaterial / drawMaskedDepth) ──
+	// The holes of a Masked material are holes in its shadow, and in what the GI, SSAO and reflection pre-passes see. One
+	// entry per material and pass; prog 0 = drawn solid.
+	using MaskedPass = HE::MaterialShaderLibrary::MaskedPass;
+	struct ShadowMat { unsigned int prog = 0, tex0 = 0, texP[HE::kMatMaxGraphTextures] = {}; int texCount = 0; float params[HE::kMatParamFloats] = {}; };
+	using ShadowMats = std::unordered_map<HE::UUID, ShadowMat>;
+	const ShadowMat& ShadowMaterial(ShadowMats& mats, const HE::UUID& id, MaskedPass pass);
+	// One masked draw at `clip` (the mesh's vertex array is bound); `view` and `metalRough` are what maskedDepthFragment
+	// reads from the U block. Leaves the material's program bound.
+	void         DrawMaskedDepth(const ShadowMat& s, const std::vector<float>& paramOverride, const glm::mat4& clip,
+	                             const glm::mat4& view, const glm::vec2& metalRough, const InstanceSpan* spans, size_t spanCount,
+	                             uint32_t instances, int indexCount, const void* indexOffset);
+	// A pre-pass's draw of a Masked material. 0 = draw it solid, else the program it left bound.
+	unsigned int DrawMaskedPrepass(ShadowMats& mats, const DrawCall& dc, MaskedPass pass, const glm::mat4& clip,
+	                               const glm::mat4& view, const glm::vec2& metalRough, int indexCount, const void* indexOffset);
 	// Compute shadow rays → temporal → blur on the pre-pass targets. Returns the
 	// blurred mask texture (0 if unavailable).
 	unsigned int RenderGIShadow(int width, int height, const glm::mat4& viewProj);

@@ -218,6 +218,9 @@ public:
     // Metal's setFragmentBytes caps at 4 KiB; the lighting block rides it on every material draw.
     static_assert(sizeof(Lighting) <= 4096, "HeLighting outgrew Metal's setBytes limit");
     static constexpr int kMetalLightingBufferIndex = 1; // fragment [[buffer(1)]]
+    // The U block in the FRAGMENT stage: only maskedDepthFragment's camera passes declare it, whose encoders bind nothing else there.
+    static constexpr int kMetalMaskedUBufferIndex  = 0; // fragment [[buffer(0)]]
+    static constexpr int kMaskedUBytes             = 176; // std140: two mat4, three vec4
     // The froxel fog volume (preamble binding 34, heFogVolume) → fragment TEXTURE 17: the next
     // free texture index after the cloud-shadow map's 16 (Metal allows 31). Read with texelFetch
     // through an inline constexpr sampler (kMaterialMslOptions), so it costs no sampler slot.

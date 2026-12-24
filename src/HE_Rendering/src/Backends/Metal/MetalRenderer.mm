@@ -7396,6 +7396,7 @@ void MetalRenderer::Initialize(HE::Window* window)
 #if defined(HE_HAVE_SHADERC)
 	m_extractor.setVolumetricFogCapable(true); // RenderWorld::fogVolume.enabled may now be true
 	m_extractor.setMaskedShadowsCapable(HE::MaterialShaderLibrary::maskedShadowsOn());
+	m_extractor.setMaskedPrepassCapable(HE::MaterialShaderLibrary::maskedPrepassOn());
 #endif
 	m_extractor.setParticleSpritesCapable(true); // the particleBatches pass (heParticleGraphVertex)
 
@@ -8021,6 +8022,115 @@ static void forBatchInstances(const RenderSorter::DepthBatchList& list, const Re
 		return;
 	}
 	forSpanInstances(spans, count, b.count, fn, name);
+}
+
+const MetalRenderer::ShadowMat& MetalRenderer::ShadowMaterial(ShadowMats& mats, const HE::UUID& id, MaskedPass pass)
+{
+	const auto [it, fresh] = mats.try_emplace(id);
+	ShadowMat& s = it->second;
+	uint64_t key = 0; std::string frag, vert;
+	if (!fresh || !m_contentManager || !m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, key, frag, vert, pass)) return s;
+	s.pso = GetOrBuildMaterialPipeline(key, frag, vert, nullptr, /*blend=*/false, /*gbuffer=*/true, /*instanced=*/true,
+	                                   nullptr, /*skinned=*/false, pass);
+	if (!s.pso) return s;
+	ResolveMaterialTexture(id, s.tex0);
+	// Copied out before a texture is resolved: a load moves the asset.
+	std::vector<HE::UUID> ids; std::vector<std::string> paths; uint32_t arrMask = 0;
+	if (const MaterialAsset* ma = m_contentManager->getMaterial(id))
+	{
+		if (!ma->shaderParamData.empty())
+			std::memcpy(s.params, ma->shaderParamData.data(),
+			            std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+		ids = ma->graphTextureIds; paths = ma->graphTexturePaths;
+		arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+	}
+	s.texCount = static_cast<int>(std::min<size_t>(HE::kMatMaxGraphTextures, std::max(ids.size(), paths.size())));
+	for (size_t t = 0; t < static_cast<size_t>(s.texCount); ++t)
+		s.texP[t] = ResolveGraphTexture(t < ids.size() ? ids[t] : HE::UUID{}, t < paths.size() ? paths[t] : std::string{}, (arrMask >> t) & 1u);
+	return s;
+}
+
+HE::MaterialShaderLibrary::Lighting MetalRenderer::MaskedLighting(float texMipBias) const
+{
+	HE::MaterialShaderLibrary::Lighting l{};
+	const char* t = std::getenv("HE_SKY_TIME");   // pinned for captures, as in the scene pass
+	l.sunDir[3] = t && *t ? static_cast<float>(std::atof(t)) : static_cast<float>(SDL_GetTicks()) / 1000.0f;
+	HE::FillMaterialWind(GetEnvironment(), l);
+	HE::FillMaterialWeather(GetEnvironment(), l);
+	for (int i = 0; i < 3; ++i)
+	{
+		l.camPos[i]      = m_renderWorld.camera.position[i];
+		l.worldOrigin[i] = static_cast<float>(m_renderWorld.worldOrigin[i]);
+	}
+	l.giParams[3] = texMipBias;
+	return l;
+}
+
+bool MetalRenderer::EncodeMaskedDepth(void* encPtr, const ShadowMat& s, const HE::MaterialShaderLibrary::Lighting& light,
+                                      const std::vector<float>& paramOverride, const glm::mat4& clip, const glm::mat4& view,
+                                      const RenderSorter::DepthBatchList& list, const RenderSorter::DepthBatch& b,
+                                      void* indexBuf, size_t ic, size_t io)
+{
+	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)encPtr;
+	void* instBuf = nullptr; size_t instOff = 0;
+	auto* inst = static_cast<glm::mat4*>(UploadTransient(b.count * 2 * sizeof(glm::mat4), instBuf, instOff));
+	if (!inst) return false;
+	forBatchInstances(list, b, [&](size_t k, const glm::mat4& m)
+	{
+		inst[2 * k]     = clip * m;
+		inst[2 * k + 1] = m;
+	}, "MaskedDepth", /*serial=*/true);
+	UnlitUniforms u{};
+	u.mvp   = clip;
+	u.model = view;
+	u.color = glm::vec4(1.0f);
+	u.flags = glm::vec4(s.tex0 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+	u.pbr   = glm::vec4(0.0f, 0.0f, 1.0f, 0.0f);   // xy: giGBufFragment's alphas
+	float params[HE::kMatParamFloats];
+	std::memcpy(params, s.params, sizeof(params));
+	std::memcpy(params, paramOverride.data(), std::min(paramOverride.size() * sizeof(float), sizeof(params)));
+	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)s.pso];
+	[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+	[enc setVertexBytes:&light length:sizeof(light) atIndex:2];   // the graph's own vertex stage
+	[enc setVertexBytes:params length:sizeof(params) atIndex:3];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
+	[enc setFragmentBytes:&u length:HE::MaterialShaderLibrary::kMaskedUBytes atIndex:HE::MaterialShaderLibrary::kMetalMaskedUBufferIndex];
+	[enc setFragmentBytes:&light length:sizeof(light) atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
+	[enc setFragmentBytes:params length:sizeof(params) atIndex:2];
+	[enc setFragmentTexture:(__bridge id<MTLTexture>)(s.tex0 ? s.tex0 : m_dummyTexture) atIndex:0];
+	[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:0];
+	for (int t = 0; t < s.texCount; ++t)
+		if (s.texP[t])
+		{
+			[enc setFragmentTexture:(__bridge id<MTLTexture>)s.texP[t] atIndex:(NSUInteger)(t + 1)];
+			[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:(NSUInteger)(t + 1)];
+		}
+	[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:(NSUInteger)ic indexType:MTLIndexTypeUInt32
+	               indexBuffer:(__bridge id<MTLBuffer>)indexBuf indexBufferOffset:(NSUInteger)io instanceCount:(NSUInteger)b.count];
+	return true;
+}
+
+template <class Solid>
+void MetalRenderer::EncodeBatchParts(void* encPtr, ShadowMats& mats, MaskedPass pass, const HE::MaterialShaderLibrary::Lighting& light,
+                                     const glm::mat4& clip, const glm::mat4& view, const RenderSorter::DepthBatchList& list,
+                                     const RenderSorter::DepthBatch& b, bool ownMesh, void* indexBuf, uint32_t indexCount,
+                                     void*& bound, Solid&& drawSolid)
+{
+	const ShadowCaster* caster = ownMesh && b.shadowCaster >= 0
+		? &m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
+	if (!caster || caster->parts.empty()) { drawSolid(static_cast<NSUInteger>(indexCount), static_cast<NSUInteger>(0)); return; }
+	for (const ShadowCaster::Part& part : caster->parts)
+	{
+		const uint32_t   start = std::min(part.indexOffset, indexCount);
+		const NSUInteger count = part.indexCount ? std::min(part.indexCount, indexCount - start) : indexCount;
+		const NSUInteger at    = static_cast<NSUInteger>(start) * sizeof(uint32_t);
+		if (!count) continue;
+		const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &ShadowMaterial(mats, part.maskedMaterialId, pass);
+		if (mat && mat->pso && EncodeMaskedDepth(encPtr, *mat, light, caster->paramOverride, clip, view, list, b, indexBuf, count, at))
+			bound = mat->pso;
+		else
+			drawSolid(count, at);
+	}
 }
 
 bool MetalRenderer::UploadMvpModel(const DrawCall& dc, const glm::mat4& viewProj, void*& outBuf, size_t& outOffset)
@@ -9127,42 +9237,8 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			else for (size_t f = 0; f < fills.size(); ++f) fillOne(f);
 		}
 
-		// The holes of a Masked material are holes in its shadow (D3D12's shadowMaterial / drawMaskedDepth). One entry per
-		// material and pass; pso null = casts solid.
-		struct ShadowMat { void* pso = nullptr; void* tex0 = nullptr; void* texP[HE::kMatMaxGraphTextures] = {}; int texCount = 0; float params[HE::kMatParamFloats] = {}; };
-		std::unordered_map<HE::UUID, ShadowMat> shadowMats;
-		HE::MaterialShaderLibrary::Lighting matLight{};   // of all of it a mask reads the clock and the wind
-		{
-			const char* t = std::getenv("HE_SKY_TIME");   // pinned for captures, as in the scene pass
-			matLight.sunDir[3] = t && *t ? static_cast<float>(std::atof(t)) : static_cast<float>(SDL_GetTicks()) / 1000.0f;
-			HE::FillMaterialWind(GetEnvironment(), matLight);
-			HE::FillMaterialWeather(GetEnvironment(), matLight);
-		}
-		auto shadowMaterial = [&](const HE::UUID& id) -> const ShadowMat&
-		{
-			const auto [it, fresh] = shadowMats.try_emplace(id);
-			ShadowMat& s = it->second;
-			uint64_t key = 0; std::string frag, vert;
-			if (!fresh || !m_contentManager || !m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, key, frag, vert)) return s;
-			s.pso = GetOrBuildMaterialPipeline(key, frag, vert, nullptr, /*blend=*/false, /*gbuffer=*/true, /*instanced=*/true,
-			                                   nullptr, /*skinned=*/false, /*shadow=*/true);
-			if (!s.pso) return s;
-			ResolveMaterialTexture(id, s.tex0);
-			// Copied out before a texture is resolved: a load moves the asset.
-			std::vector<HE::UUID> ids; std::vector<std::string> paths; uint32_t arrMask = 0;
-			if (const MaterialAsset* ma = m_contentManager->getMaterial(id))
-			{
-				if (!ma->shaderParamData.empty())
-					std::memcpy(s.params, ma->shaderParamData.data(),
-					            std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
-				ids = ma->graphTextureIds; paths = ma->graphTexturePaths;
-				arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
-			}
-			s.texCount = static_cast<int>(std::min<size_t>(HE::kMatMaxGraphTextures, std::max(ids.size(), paths.size())));
-			for (size_t t = 0; t < static_cast<size_t>(s.texCount); ++t)
-				s.texP[t] = ResolveGraphTexture(t < ids.size() ? ids[t] : HE::UUID{}, t < paths.size() ? paths[t] : std::string{}, (arrMask >> t) & 1u);
-			return s;
-		};
+		ShadowMats shadowMats;   // of this pass, shared by its layers
+		const HE::MaterialShaderLibrary::Lighting matLight = MaskedLighting(0.0f);
 
 		// Depth-only render of every shadow caster into one layer of `target`,
 		// shared by the CSM cascades and the local (point/spot) shadow views.
@@ -9205,46 +9281,6 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)d.mesh->indexBuf;
 				[enc setVertexBuffer:vbuf offset:0 atIndex:0];
 
-				// One masked part, always through the instanced twin. False = no room in the ring.
-				auto drawMasked = [&](const ShadowMat& s, const std::vector<float>& paramOverride, NSUInteger ic, NSUInteger io) -> bool
-				{
-					void* instBuf = nullptr; size_t instOff = 0;
-					auto* inst = static_cast<glm::mat4*>(UploadTransient(b.count * 2 * sizeof(glm::mat4), instBuf, instOff));
-					if (!inst) return false;
-					forBatchInstances(sv.batches, b, [&](size_t k, const glm::mat4& m)
-					{
-						inst[2 * k]     = lightClip * m;
-						inst[2 * k + 1] = m;
-					}, "ShadowMasked", /*serial=*/true);
-					UnlitUniforms u{};
-					u.mvp   = lightClip;
-					u.model = glm::mat4(1.0f);
-					u.color = glm::vec4(1.0f);
-					u.flags = glm::vec4(s.tex0 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
-					u.pbr   = glm::vec4(0.0f, 0.5f, 1.0f, 0.0f);
-					float params[HE::kMatParamFloats];
-					std::memcpy(params, s.params, sizeof(params));
-					std::memcpy(params, paramOverride.data(), std::min(paramOverride.size() * sizeof(float), sizeof(params)));
-					[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)s.pso];
-					boundPipeline = s.pso;
-					[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
-					[enc setVertexBytes:&matLight length:sizeof(matLight) atIndex:2];   // the graph's own vertex stage
-					[enc setVertexBytes:params length:sizeof(params) atIndex:3];
-					[enc setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
-					[enc setFragmentBytes:&matLight length:sizeof(matLight) atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
-					[enc setFragmentBytes:params length:sizeof(params) atIndex:2];
-					[enc setFragmentTexture:(__bridge id<MTLTexture>)(s.tex0 ? s.tex0 : m_dummyTexture) atIndex:0];
-					[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:0];
-					for (int t = 0; t < s.texCount; ++t)
-						if (s.texP[t])
-						{
-							[enc setFragmentTexture:(__bridge id<MTLTexture>)s.texP[t] atIndex:(NSUInteger)(t + 1)];
-							[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:(NSUInteger)(t + 1)];
-						}
-					[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic indexType:MTLIndexTypeUInt32
-					               indexBuffer:ibuf indexBufferOffset:io instanceCount:(NSUInteger)b.count];
-					return true;
-				};
 				// `ic` indices from byte `io` on, solid.
 				auto drawSolid = [&](NSUInteger ic, NSUInteger io)
 				{
@@ -9292,19 +9328,8 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					         indexBufferOffset:io];
 				}, "ShadowLoop", /*serial=*/true);
 				};
-				const uint32_t all = static_cast<uint32_t>(d.mesh->indexCount);
-				const ShadowCaster* caster = d.own && b.shadowCaster >= 0
-					? &m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
-				if (!caster || caster->parts.empty()) { drawSolid(all, 0); continue; }
-				for (const ShadowCaster::Part& part : caster->parts)
-				{
-					const uint32_t   start = std::min(part.indexOffset, all);
-					const NSUInteger count = part.indexCount ? std::min(part.indexCount, all - start) : all;
-					const NSUInteger at    = static_cast<NSUInteger>(start) * sizeof(uint32_t);
-					if (!count) continue;
-					const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &shadowMaterial(part.maskedMaterialId);
-					if (!mat || !mat->pso || !drawMasked(*mat, caster->paramOverride, count, at)) drawSolid(count, at);
-				}
+				EncodeBatchParts((__bridge void*)enc, shadowMats, MaskedPass::Shadow, matLight, lightClip, glm::mat4(1.0f), sv.batches, b,
+				                 d.own, d.mesh->indexBuf, static_cast<uint32_t>(d.mesh->indexCount), boundPipeline, drawSolid);
 			}
 			// The tile landscape casts into every layer: the ground shadows itself and what stands on it.
 			// No caster bias of its own for the ground (FarOriginPrecision.h, point 2, was one): what it covered was the ground's
@@ -10257,17 +10282,23 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 		const bool canInstance = m_giGBufInstancedPipeline && metalInstancingEnabled();
 		void* boundPipeline = m_giGBufPipeline;
 		std::vector<glm::mat4> xf;
+		// The scene's own mip bias (its width is twice this pass's): the mask cuts where the scene pass cuts it.
+		const HE::MaterialShaderLibrary::Lighting maskedLight = MaskedLighting(m_texMipBiasW / 2 == width ? m_texMipBias : 0.0f);
+		ShadowMats maskedMats;
 		for (const RenderSorter::DepthBatch& b : m_prepassBatches.batches)
 		{
 			const GpuMesh* drawMesh = ResolveMesh(b.meshAssetId);
+			const bool     ownMesh  = drawMesh != nullptr;
 			if (!drawMesh) drawMesh = ResolveMesh(HE::kDefaultCubeMeshId);
 			if (!drawMesh) continue;
 			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
 			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
-			NSUInteger    ic   = (NSUInteger)drawMesh->indexCount;
 			const glm::mat4* models = m_prepassBatches.transforms.data() + b.first;
 			[genc setVertexBuffer:vbuf offset:0 atIndex:0];
 
+			// `ic` indices from byte `io` on, solid.
+			auto drawSolid = [&](NSUInteger ic, NSUInteger io)
+			{
 			if (b.count > 1 && canInstance && b.count <= k_maxInstances)
 			{
 				if (boundPipeline != m_giGBufInstancedPipeline)
@@ -10294,12 +10325,12 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 				void*  instBuf = nullptr;
 				size_t instOff = 0;
 				if (!UploadTransientBytes(xf.data(), xf.size() * sizeof(glm::mat4), instBuf, instOff))
-					continue;
+					return;
 				[genc setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
 				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0
+				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:io
 				              instanceCount:(NSUInteger)b.count];
-				continue;
+				return;
 			}
 
 			if (boundPipeline != m_giGBufPipeline)
@@ -10314,8 +10345,12 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 				u.model = models[k];
 				[genc setVertexBytes:&u length:sizeof(u) atIndex:1];
 				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0];
+				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:io];
 			}
+			};
+			// A Masked part writes only what its mask leaves: through the holes the ground behind gets its own shadow ray.
+			EncodeBatchParts((__bridge void*)genc, maskedMats, MaskedPass::GiGBuffer, maskedLight, viewProjRaster, glm::mat4(1.0f), m_prepassBatches, b,
+			                 ownMesh, drawMesh->indexBuf, static_cast<uint32_t>(drawMesh->indexCount), boundPipeline, drawSolid);
 		}
 		// The tile landscape's ground is geometry like the meshes: without it here its pixels would have no shadow value at all.
 		EncodeLandscapePass((__bridge void*)genc, viewProjRaster, /*GI pre-pass*/ 1);
@@ -15701,16 +15736,21 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 		                             kNoOwnerEntity, m_prepassBatches);
 		const bool canInstance = instPipeline && metalInstancingEnabled();
 		void* boundPipeline = plainPipeline;
+		const HE::MaterialShaderLibrary::Lighting maskedLight = MaskedLighting(TexMipBias(width));
+		ShadowMats maskedMats;
 		for (const RenderSorter::DepthBatch& b : m_prepassBatches.batches)
 		{
 			const GpuMesh* drawMesh = ResolveMesh(b.meshAssetId);
+			const bool     ownMesh  = drawMesh != nullptr;
 			if (!drawMesh) drawMesh = ResolveMesh(HE::kDefaultCubeMeshId);
 			if (!drawMesh) continue;
 			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
 			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
-			NSUInteger    ic   = (NSUInteger)drawMesh->indexCount;
 			[enc setVertexBuffer:vbuf offset:0 atIndex:0];
 
+			// `ic` indices from byte `io` on, solid.
+			auto drawSolid = [&](NSUInteger ic, NSUInteger io)
+			{
 			if (b.count > 1 && canInstance && b.count <= k_maxInstances)
 			{
 				if (boundPipeline != instPipeline)
@@ -15739,7 +15779,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 				size_t instOff = 0;
 				const size_t per = mrt ? 1 : 2;
 				auto* dst = static_cast<glm::mat4*>(UploadTransient(b.count * per * sizeof(glm::mat4), instBuf, instOff));
-				if (!dst) continue;
+				if (!dst) return;
 				if (mrt)
 					forBatchInstances(m_prepassBatches, b,
 						[dst](size_t k, const glm::mat4& m) { dst[k] = m; }, "PrepassInstanceModel");
@@ -15751,9 +15791,9 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 					}, "PrepassInstanceMvp");
 				[enc setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0
+				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:io
 				             instanceCount:(NSUInteger)b.count];
-				continue;
+				return;
 			}
 
 			if (boundPipeline != plainPipeline)
@@ -15769,8 +15809,11 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 				u.model     = m;
 				[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0];
+				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:io];
 			}, "PrepassLoop", /*serial=*/true);
+			};
+			EncodeBatchParts((__bridge void*)enc, maskedMats, mrt ? MaskedPass::ReflPrepass : MaskedPass::ViewPos, maskedLight, viewProj, view,
+			                 m_prepassBatches, b, ownMesh, drawMesh->indexBuf, static_cast<uint32_t>(drawMesh->indexCount), boundPipeline, drawSolid);
 		}
 		// The tile landscape's ground: occludes and is occluded like the meshes (and feeds the forward reflections' targets).
 		EncodeLandscapePass((__bridge void*)enc, viewProj, mrt ? 3 : 2, view);
@@ -15899,14 +15942,30 @@ void* MetalRenderer::EnsureMaterialArchive()
 // background one. Reads no renderer state (the caller passes the deferred tile flag),
 // so it may run on one of Metal's compiler threads.
 static MTLRenderPipelineDescriptor* MakeMaterialPipelineDescriptor(id<MTLLibrary> vLib, id<MTLLibrary> fLib,
-                                                                   bool gbuffer, bool blend, bool tileMode, bool shadow = false)
+                                                                   bool gbuffer, bool blend, bool tileMode,
+                                                                   HE::MaterialShaderLibrary::MaskedPass masked = HE::MaterialShaderLibrary::MaskedPass::None)
 {
 	MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
 	desc.vertexFunction   = [vLib newFunctionWithName:@"main0"];
 	desc.fragmentFunction = [fLib newFunctionWithName:@"main0"];
-	if (shadow)
+	using P = HE::MaterialShaderLibrary::MaskedPass;
+	if (masked != P::None)   // the targets of m_giGBufPipeline, m_ssaoPosPipeline, m_reflPosPipeline
 	{
 		desc.depthAttachmentPixelFormat = kDepthFormat;
+		if (masked == P::GiGBuffer)
+		{
+			desc.colorAttachments[0].pixelFormat = kGiGBufPosFormat;
+			desc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA16Float;
+		}
+		else if (masked != P::Shadow)
+		{
+			desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float; // view position
+			if (masked == P::ReflPrepass)
+			{
+				desc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA16Float; // oct normal
+				desc.colorAttachments[2].pixelFormat = MTLPixelFormatR32Float;    // NDC depth
+			}
+		}
 		return desc;
 	}
 	if (gbuffer) // deferred variant: the G-buffer targets, never blended
@@ -15968,7 +16027,7 @@ static const MaterialShaderVariant* bakedMetalVariant(const ContentManager* cm, 
 void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string& fragGlsl,
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
-                                               bool blend, bool gbuffer, bool instanced, bool* pending, bool skinned, bool shadow)
+                                               bool blend, bool gbuffer, bool instanced, bool* pending, bool skinned, MaskedPass masked)
 {
 	if (pending) *pending = false;
 	// What the pak baked for the twin asked for (CHUNK_PSHD v4). A twin it did not bake is
@@ -16095,7 +16154,7 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 		if (vLib && fLib)
 		{
 			MTLRenderPipelineDescriptor* desc =
-				MakeMaterialPipelineDescriptor(vLib, fLib, gbuffer, blend, m_deferredTileMode, shadow);
+				MakeMaterialPipelineDescriptor(vLib, fLib, gbuffer, blend, m_deferredTileMode, masked);
 			// On-disk pipeline cache: point the descriptor at the binary archive so
 			// Metal reuses previously-compiled functions (fast) when present. Best-
 			// effort — if the function isn't cached, Metal compiles it as usual.

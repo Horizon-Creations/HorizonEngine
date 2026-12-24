@@ -1349,7 +1349,7 @@ TEST_CASE("No backend skips a foliage cluster in a per-object pass: velocity, de
 	// Vulkan's decal depth and reflection pre-pass take the whole cluster, read in place (an
 	// InstanceRun over the block's world matrices, no list).
 	const std::string vk = readFile(dir / "Vulkan" / "VulkanRenderer.cpp");
-	CHECK(countOf(vk, "m_renderWorld.instanceRun(obj);") == 2);     // decal depth, the reflection pre-pass
+	CHECK(countOf(vk, "drawRun(m_renderWorld.instanceRun(obj), ") == 2);     // decal depth, the reflection pre-pass
 	CHECK(vk.find("appendInstances(") == std::string::npos);
 	CHECK(vk.find("m_reflPrepassInstPipeline && n > 1 && allocInstances(n") != std::string::npos);
 }
@@ -1380,9 +1380,9 @@ TEST_CASE("D3D11, D3D12 and Vulkan read a run's instances in place and prepare t
 		CHECK(text.find("batchDepthCasters(") == std::string::npos);       // FrameCull does it, per view
 		CHECK(countOf(text, "instanceWorldCacheNextFrame();") == 1);      // the unfolded blocks are let go
 	}
-	// Vulkan's two pre-pass batch lists read in place too.
+	// Vulkan's pre-pass batch lists read in place too: GI, SSAO, and what has holes in the decal depth and the reflections.
 	const std::string vk = readFile(dir / "Vulkan" / "VulkanRenderer.cpp");
-	CHECK(countOf(vk, "m_preBatches.useSpans = RenderSorter::instanceSpansEnabled();") == 2);
+	CHECK(countOf(vk, "m_preBatches.useSpans = RenderSorter::instanceSpansEnabled();") == 4);
 }
 
 TEST_CASE("The SSAO position pre-pass depth is D32 on D3D11, D3D12 and Vulkan, at every site")
