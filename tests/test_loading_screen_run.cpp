@@ -208,6 +208,44 @@ TEST_CASE("Loading picture: the game holds it and lets it go")
 	CHECK(goneAt <= 22);   // the game had the bar at its end already: nothing left to wait for
 }
 
+TEST_CASE("Loading picture: painted again when the system wiped it, although nothing moved")
+{
+	Stage stage;
+	REQUIRE(stage.ok);
+	if (HE::hiddenWindowRequested()) return;   // it has no window then
+	SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "HE_SPLASH_DUMP", (stage.dir / "e.bmp").string().c_str(), true);
+	const auto painted = [&]
+	{
+		int n = 0;
+		while (fs::exists(stage.dir / ("e" + std::to_string(n) + ".bmp"))) ++n;
+		return n;
+	};
+	LoadingApp app(stage.exe());
+	int still = 0, before = 0, after = 0, later = 0;
+	app.onInit  = [](LoadingApp& a) { a.holdLoadingScreen(true); a.setLoadingProgress(0.5f); };
+	app.onFrame = [&](LoadingApp& a, int frame)
+	{
+		SDL_Delay(10);
+		if (frame == 10) still = painted();
+		if (frame == 20)
+		{
+			before = painted();
+			SDL_Event e{};   // Alt+Tab away and back: the window was wiped, its size is the same
+			e.type            = SDL_EVENT_WINDOW_EXPOSED;
+			e.window.windowID = SDL_GetWindowID(a.splashWindow());
+			SDL_PushEvent(&e);
+		}
+		if (frame == 23) after = painted();
+		if (frame == 30) { later = painted(); a.Quit(); }
+	};
+	CHECK(app.Run() == 0);
+	SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "HE_SPLASH_DUMP");
+	CHECK(still > 0);
+	CHECK(before == still);        // a bar that stands still paints nothing
+	CHECK(after == before + 1);
+	CHECK(later == after);
+}
+
 TEST_CASE("Loading picture: waits for what is still coming, and not for ever")
 {
 	// A game's DLSS that is not through yet: frames are quick, the picture stays.

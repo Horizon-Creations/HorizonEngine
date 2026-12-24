@@ -401,8 +401,7 @@ void SplashScreen::follow()
 	m_scale = SDL_GetWindowDisplayScale(m_window);
 	if (m_scale < 0.25f || m_scale > 8.0f) m_scale = 1.0f;
 	buildBackground();
-	m_drawnAt    = -1.0f;   // the new size is not painted yet
-	m_lastDrawNs = 0;       // ... and that does not wait for the next repaint that is due
+	exposed();   // the new size is not painted yet, and that does not wait for the next repaint that is due
 	HE_LOG_INFO(Core, "Splash: took the window's new size, %dx%d", w, h);
 }
 

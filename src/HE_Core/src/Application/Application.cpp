@@ -233,6 +233,9 @@ namespace HE
 			// window, is polled when the splash is already gone. Except that somebody who
 			// closes it means the program behind it.
 			if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) m_window->RequestClose();
+			// Wiped to black by the system (Alt+Tab away and back): with a bar that stands
+			// still, because the game holds the picture, nothing else would paint it again.
+			if (e.type == SDL_EVENT_WINDOW_EXPOSED && m_splash.isOpen()) m_splash.exposed();
 			return true;
 		}
 		if (!m_splash.isOpen()) return false;

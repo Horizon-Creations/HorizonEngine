@@ -159,6 +159,9 @@ namespace HE
 
 		// Paint what changed since the last repaint, if anything did.
 		void repaintIfDue();
+		// The system wiped the window (it was hidden and came back): the next
+		// repaintIfDue() paints although nothing changed.
+		void exposed() { m_drawnAt = -1.0f; m_lastDrawNs = 0; }
 
 		float progress() const { return m_progress; }
 
