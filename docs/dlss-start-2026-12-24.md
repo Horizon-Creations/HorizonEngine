@@ -65,7 +65,7 @@ rendering main thread.
 | XeSS, FSR the same way if above 0.1 s | left out | XeSS 45 ms, FSR 3 to 27 ms of the renderer's 590 (`teile.py`) |
 | Capabilities asked before DLSS is there | done | logged before and after the join, both APIs: the same answer (`r_menue_*.log`); `test_upscaler_fallback.cpp` |
 | Quitting while it starts | done | 16 of 16 in `slInit` and in the device call, D3D12 and Vulkan; the next start is normal |
-| Device lost | done but for one gap | D3D12 with the device really removed: 14 runs without a crash (in `slInit`, in the device call, with the thread through and not joined yet); of those the 10 that were given time to end did so cleanly, like the runs without DLSS (`weg2.txt`, `letzte.txt`). Vulkan with a simulated loss: ends like any quit |
+| Device lost | done but for one gap | D3D12 with the device really removed: 12 runs without a crash (in `slInit`, in the device call, with the thread through and not joined yet); of those the 8 that were given time to end did so cleanly, like the runs without DLSS (`weg2.txt`, `letzte.txt`). Vulkan with a simulated loss: ends like any quit |
 | Editor | done | Vulkan and D3D12: joins at frame 140 to 250, pictures as above |
 | Early pictures of hidden runs unchanged | done | frame 3, old against new engine: 0.05 to 0.10 (Vulkan) and 0.03 to 0.11 (D3D12); old against old 0.07 and 0.12; DLSS off 0.55 and more |
 | D3D11 | left on the old order | its device call beside a rendering main thread crashed once and hung once in two runs |
