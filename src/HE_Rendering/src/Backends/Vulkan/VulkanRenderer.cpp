@@ -11597,10 +11597,13 @@ void VulkanRenderer::joinStreamline()
     // One swapchain made again: its presents are Streamline's from the first one on, and Reflex and Frame Generation know it.
     const uint64_t t0 = uploadClockNs();
     m_slAttach = true;
-    recreateSwapchain();
+    // FSR's frame generation owns the swapchain already and presents on a thread of its own: it stays, as on D3D12, and the
+    // next remake (a resize) hands it over.
+    const bool remake = !m_fsr.swapchainReplaced();
+    if (remake) recreateSwapchain();
     m_fsrReset = true;
-    HE_LOG_INFO(RHI, "[startup] VulkanRenderer: DLSS joins at frame %llu, swapchain made again in %.1f ms", static_cast<unsigned long long>(m_frameStamp),
-                double(uploadClockNs() - t0) * 1e-6);
+    HE_LOG_INFO(RHI, "[startup] VulkanRenderer: DLSS joins at frame %llu, swapchain %s in %.1f ms", static_cast<unsigned long long>(m_frameStamp),
+                remake ? "made again" : "stays FSR's", double(uploadClockNs() - t0) * 1e-6);
 }
 
 void VulkanRenderer::bindStreamlineSwapchainHooks()
