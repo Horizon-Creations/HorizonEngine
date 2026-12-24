@@ -3328,6 +3328,16 @@ bool GameApplication::WantsPresent()
 	return m_world->widgets().consumeVisualDirty();
 }
 
+bool GameApplication::StillComing()
+{
+	// DLSS that starts beside the first frames comes in with a swapchain made again (up to
+	// 0.2 s) and another look: that belongs behind the loading picture, not into the player's
+	// first second. A game that draws without it has nothing to wait for.
+	const IRenderer* const r = renderer();
+	return r && HE::impl::settings::aaMethodFor(m_projectSettings.graphics.antiAliasing) == static_cast<int>(HE::AAMethod::DLSS)
+	    && r->GetCapabilities().dlssStarting;
+}
+
 void GameApplication::OnRender(float deltaTime)
 {
 	// The base Application tolerates a null renderer ("running without graphics"),
@@ -3591,9 +3601,11 @@ void GameApplication::OnRender(float deltaTime)
 	updateScripts(gameDt);
 
 	// A script often sets its level up in its first update. Behind the splash there is time to
-	// have the workers read what it put on, instead of this frame's draw one by one.
-	if (loadingScreenUp() && m_world && !m_appMode)
+	// have the workers read what it put on, instead of this frame's draw one by one. Once: a
+	// game that holds the splash and adds something every frame loads beside its frames.
+	if (loadingScreenUp() && !m_firstUpdateDone && m_world && !m_appMode)
 	{
+		m_firstUpdateDone = true;
 		streamSceneAssets(*m_world, m_sceneStreamToken);
 		awaitStreaming(0.25);
 	}

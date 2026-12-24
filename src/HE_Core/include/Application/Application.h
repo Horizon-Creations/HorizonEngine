@@ -82,6 +82,10 @@ namespace HE
 		// tick that costs no GPU at all.
 		virtual bool WantsPresent() { return true; }
 
+		// Something the player would notice is still on its way in, although frames are quick:
+		// the loading picture stays for it, within its patience. Asked while that is up only.
+		virtual bool StillComing() { return false; }
+
 		// Called once after the loop exits, before the window is destroyed.
 		virtual void OnShutdown() {}
 

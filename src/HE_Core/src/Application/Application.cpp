@@ -277,11 +277,7 @@ namespace HE
 		const double now = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
 		if (presented)
 		{
-			// DLSS that starts beside the first frames comes in with a swapchain made again (0.2 s)
-			// and another picture: that belongs behind this one, not into the player's first second.
-			const bool coming = m_contentManager.asyncInFlightCount() > 0
-			                 || (m_renderer && m_renderer->GetCapabilities().dlssStarting);
-			m_splashLife.framePresented(now, frameSeconds, coming);
+			m_splashLife.framePresented(now, frameSeconds, m_contentManager.asyncInFlightCount() > 0 || StillComing());
 			if (m_splashRunOutAt < 0.0) m_splash.setStatus("Loading", -1.0f, 0.97f);
 			m_splash.pulse();   // these frames build little that would move the bar
 		}

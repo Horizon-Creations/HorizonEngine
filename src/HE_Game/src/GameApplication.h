@@ -60,6 +60,7 @@ protected:
     // event-driven — so this answers for the app case only, and it answers with
     // the widget layer, which is where an app's picture lives.
     bool            WantsPresent()         override;
+    bool            StillComing()          override;
     void            OnShutdown()           override;
     void            OnSuspend(bool suspended) override;
     // A second window is going (A5, docs/he-apps-plan.md §13.3): its widgets go
@@ -152,6 +153,7 @@ private:
     // Takes over what the workers have read until nothing is left, at most this many seconds.
     // Behind the splash only: nothing else happens meanwhile.
     void awaitStreaming(double patience);
+    bool m_firstUpdateDone = false;   // the scripts' first update of this run, see OnRender
 
     ProjectConfig                 m_config;
     // Where m_config came from: compiled in (HEGameBuildConfig.h) or project.hcfg.

@@ -32,6 +32,7 @@ namespace
 		HE::RendererBackend                     backend = HE::RendererBackend::Software;   // a plain window, no graphics API
 		std::function<void(LoadingApp&)>        onInit;
 		std::function<void(LoadingApp&, int)>   onFrame;     // the frame's number, from 1
+		std::function<bool(LoadingApp&)>        stillComing;
 		std::vector<bool>                       up;          // per frame: was the splash there?
 		std::vector<SDL_Keycode>                keysHeard;
 		int                                     otherWindows = 0;   // events of a window that is not the application's
@@ -87,6 +88,7 @@ namespace
 			if (onInit) onInit(*this);
 		}
 		bool WantsPresent() override { return !eventDriven; }   // an app in which nothing changes
+		bool StillComing() override { return stillComing && stillComing(*this); }
 		void OnRender(float) override
 		{
 			up.push_back(loadingScreenUp());
@@ -204,6 +206,24 @@ TEST_CASE("Loading picture: the game holds it and lets it go")
 	CHECK(app.Run() == 0);
 	CHECK(goneAt > 20);
 	CHECK(goneAt <= 22);   // the game had the bar at its end already: nothing left to wait for
+}
+
+TEST_CASE("Loading picture: waits for what is still coming, and not for ever")
+{
+	// A game's DLSS that is not through yet: frames are quick, the picture stays.
+	Stage stage;
+	REQUIRE(stage.ok);
+	LoadingApp app(stage.exe());
+	int goneAt = 0;
+	app.stillComing = [](LoadingApp& a) { return a.up.size() < 30; };
+	app.onFrame = [&](LoadingApp& a, int frame)
+	{
+		SDL_Delay(5);
+		if (goneAt == 0 && !a.loadingScreenUp()) { goneAt = frame; a.Quit(); }
+	};
+	CHECK(app.Run() == 0);
+	CHECK(goneAt >= 32);   // two quick frames after it, and the bar's end
+	CHECK(goneAt < 90);
 }
 
 TEST_CASE("Loading picture: the bar is full before the picture goes, and only then")
