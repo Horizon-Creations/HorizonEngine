@@ -903,7 +903,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		};
 		for (RenderObject& obj : out.objects)
 		{
-			if (prepass && obj.contributesAO && hasHoles(obj.sections, obj.materialAssetId))
+			if (prepass && hasHoles(obj.sections, obj.materialAssetId))   // without ambient occlusion too: the decal depth draws it
 				obj.prepassCaster = casterFor(obj, obj.meshAssetId, true, obj.sections, obj.materialAssetId);
 			if (!obj.castsShadow) continue;
 			const entt::entity e = static_cast<entt::entity>(obj.entityId);
@@ -930,7 +930,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 					whole = resolveSectionMaterial(table[0], *cm, missing);
 				sections = &own;
 			}
-			const bool holes = !m && prepass && obj.contributesAO ? obj.prepassCaster >= 0 : hasHoles(*sections, whole);
+			const bool holes = !m && prepass ? obj.prepassCaster >= 0 : hasHoles(*sections, whole);
 			if (holes && !maskedCapable)   // no holes there: a card would cast its whole rectangle, so the drawn mesh casts, solid
 			{
 				if (m && !mc) plainOf.emplace(shadowMesh, -1);

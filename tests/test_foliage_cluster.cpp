@@ -1044,6 +1044,14 @@ TEST_CASE("Foliage flags: casting, ambient occlusion and the shadow distance rea
 	REQUIRE(cut.shadowCasters[0].parts.size() == 1);
 	CHECK(cut.shadowCasters[0].parts[0].maskedMaterialId == blades);
 	CHECK(count(cut, [](const RenderObject& o) { return o.isCluster() && o.prepassCaster == 0; }) == static_cast<long>(cut.objects.size()));
+
+	// Grass without ambient occlusion has the same holes: Vulkan's decal depth and Metal's GI pre-pass draw it all the same.
+	f.fol().layers[0].contributesAO = false;
+	ex.extract(f.world, cut, 16.0f / 9.0f, &cam);
+	REQUIRE(!cut.objects.empty());
+	CHECK(count(cut, [](const RenderObject& o) { return !o.contributesAO && o.prepassCaster == 0; }) == static_cast<long>(cut.objects.size()));
+	CHECK(depthInstances(cut, RenderSorter::DepthFilter::AoContributors).empty());
+	CHECK(depthInstances(cut, RenderSorter::DepthFilter::All) == solid);
 }
 
 TEST_CASE("The extraction costs buckets, not plants")

@@ -5119,6 +5119,11 @@ float2 main(In i) : SV_Target
         if (!mesh || !HE::MaterialShaderLibrary::maskedPrepassOn()) return false;
         const ShadowMat& s = shadowMaterial(cl, dc.materialAssetId, cm, pass);
         if (!s.pso[static_cast<size_t>(pass)]) return false;
+        if (m_matDrawCursor[frameIndex] + m_maskedDraws.size() >= k_shadowMatMaxDraws)   // its slot would be missing: a box is better than a hole
+        {
+            HE_LOG_ONCE(RHI, Warning, "D3D12Renderer: more than %u masked draws before the scene pass, the rest are drawn solid", k_shadowMatMaxDraws);
+            return false;
+        }
         m_maskedDraws.push_back({ mesh, &s, &dc.paramOverride,
                                   dc.instanceTotal() ? dc.instanceRun() : InstanceRun(nullptr, 0, &dc.transform, 1),
                                   range.count, range.start, glm::vec2(dc.metallic, dc.roughness) });

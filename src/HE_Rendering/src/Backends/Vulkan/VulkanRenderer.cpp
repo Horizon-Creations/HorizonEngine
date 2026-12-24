@@ -5830,7 +5830,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
     if (!m_cutIndices.empty())
     {
         m_preBatches.useSpans = RenderSorter::instanceSpansEnabled();
-        RenderSorter::batchDepthRuns(m_renderWorld, m_cutIndices, RenderSorter::DepthFilter::AoContributors, kNoOwnerEntity, m_preBatches);
+        RenderSorter::batchDepthRuns(m_renderWorld, m_cutIndices, RenderSorter::DepthFilter::All, kNoOwnerEntity, m_preBatches);
         for (const RenderSorter::DepthBatch& b : m_preBatches.batches)
         {
             const GpuMesh* mesh = resolveMesh(b.meshAssetId);
