@@ -49,7 +49,7 @@ rendering main thread.
   code. `joinStreamline` sees the loss, cancels and joins nothing. A loss exactly inside NVIDIA's device call can still crash.
 * **Quitting in the first seconds left a process without a window**, holding its memory. Older than this work and
   independent of DLSS: the anti-cheat's integrity probe was waited for in a static destructor, after Windows had ended
-  its thread. `GameApplication::OnShutdown` waits for it now. 36 of 36 early quits hung before, 0 of 36 now.
+  its thread. `~GameApplication` waits for it now, after the renderer has told the DLSS start to stop. 36 of 36 early quits hung before, 0 of 36 now.
 
 ## The wishes, one by one
 
@@ -83,9 +83,9 @@ now they run beside the frames.
 
 - **Topic / step:** loading screen, section D (`F:/hwcppx/stadt_scratch/laden_zusatz.txt`)
 - **Branch / commit:** `claude/dlss-start`, on top of `claude/game-net` (pushed: no). `claude/game-next` has merged the first
-  two commits only; the later ones touch `StreamlineDlss.cpp`, `joinStreamline` in `D3D12Renderer.cpp`, `GameApplication::OnShutdown`.
+  two commits only; the later ones touch `StreamlineDlss.cpp`, `joinStreamline` in `D3D12Renderer.cpp`, `~GameApplication`.
 - **Files:** `Backends/Streamline/DlssStart.h` (memory, plan, thread), `StreamlineDlss.cpp` (`plan`, `startLate`, `takeOver`,
-  `evaluate`), `D3D12Renderer.cpp:2195` and `VulkanRenderer.cpp:11590` (`joinStreamline`), `GameApplication.cpp:4176`.
+  `evaluate`), `D3D12Renderer.cpp:2195` and `VulkanRenderer.cpp:11590` (`joinStreamline`), `GameApplication.cpp:479` (`~GameApplication`).
 - **Verified:** `beweis.py` on the final build, Sturmwerft, by `HorizonEngine.log`: D3D12 20 of 20 starts draw with DLSS (10 with
   an empty shader cache: join at frame 1, drawn at 2; 10 warm: 2 and 3), Vulkan 10 of 10 (5 and 5). In 11 of the 30 video
   memory was short (one warning each, DLSS stays); before the fix all 11 such runs reported a failure, with up to 57 warnings.
@@ -95,7 +95,6 @@ now they run beside the frames.
 - **Decisions taken:** picture and measuring runs wait, so old and new pictures stay comparable. D3D11 stays as it was.
 - **Pending:** the switch behind the loading picture (`claude/game-next`: hold it until `dlssStarting` is false, or accept the switch).
 - **Traps:** never judge by redirected stdout. `GameApplication` is in the game's exe, not in `HorizonEngine.dll`: refresh both in a
-  game copy. Sturmwerft on D3D12 logs `A4 material PSO creation failed` twice per start, before this work too. A Vulkan game
-  whose rendering ends with an exception could stay as a process; seen before the last fix, not looked at again.
+  game copy. Sturmwerft on D3D12 logs `A4 material PSO creation failed` twice per start, before this work too.
 - **Tools:** `F:/hwdlss`: `beweis.py` (does DLSS draw), `rest.py` (quit, early pictures, AMD), `mitlauf.py` (short memory),
   `stapel.py` (stacks of a hanging game), `temp_geraet_weg.diff` (removes the device on purpose; never commit).
