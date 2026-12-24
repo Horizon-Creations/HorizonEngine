@@ -3460,7 +3460,9 @@ void GameApplication::OnRender(float deltaTime)
 	// Under the loading picture nobody plays yet (see m_inputCovered): the polled
 	// state goes the same way as under UI-only, the events are dropped before OnEvent.
 	if (loadingScreenUp()) m_inputCovered = true;
-	else if (SDL_GetMouseState(nullptr, nullptr) == 0) m_inputCovered = false;
+	// The hardware's buttons, not SDL's: a release that went to a window which is gone
+	// would leave SDL's pressed, and the game deaf.
+	else if (m_inputCovered && SDL_GetGlobalMouseState(nullptr, nullptr) == 0) m_inputCovered = false;
 	if (inputMode == HE::impl::input::Mode::UIOnly || m_inputCovered)
 	{
 		// UI-only is the stronger form of the masking below: not "the click

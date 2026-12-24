@@ -58,6 +58,13 @@ development export: `[startup] splash presented`, `app first frame presented`, `
   opens: single driver calls take longer than the 5 s Windows waits. A game that hangs later shows no "(Not
   Responding)" either. The editor's panel leaves it on.
 - The first call of `setLoadingProgress` gives the bar to the game; engine steps no longer move it.
+- **A script's message box or file dialog takes "always on top" off the panel** (`HE::splashBelowDialogs`), which
+  would lie exactly over the box. The fullscreen form never had it.
+- **Everything of the splash that touches its window keeps the engine's GL context** (`KeepGL` in `SplashScreen.cpp`).
+  On Linux SDL draws a window surface through GL, without saying so, and leaves its own context current: the engine
+  would build everything it has in the splash's context. OpenGL is the default backend there, editor included.
+- **A size is asked for once.** A tiling window manager gives another one; asking again at every pipeline would cost
+  0.1 s each on X11.
 
 ## Handoff
 
@@ -75,18 +82,24 @@ development export: `[startup] splash presented`, `app first frame presented`, `
   The four touched files compile with the release profile and carry no test-hook names.
   Pictures: `HE_UI_DUMP_DIR=<dir>` on the first test, `HE_SPLASH_DUMP=<file.bmp>` on a game. Whole `he_tests` (Windows
   Release): 7038 cases, 0 failed. `editor_help_audit.py --check`: clean.
-- **Not verified: the splash's window on SDL's Windows driver has never run,** only on the dummy driver (`createWindow`,
+- **Linux (WSL, GCC 15):** HorizonCore builds, both test files pass, and the engine's GL context is checked on a real GL
+  4.5 context (SDL's off-screen driver; the same test fails without `KeepGL`). No visible window, X11 or Wayland, has run.
+- **Not verified: the splash's window on SDL's Windows driver has never been looked at,** only on the dummy driver (`createWindow`,
   `ShowBehind`, the focus handover in `closeSplash`). It needs a person at the screen: that no black shows when the picture opens and when it
   goes; focus and captured mouse afterwards; Alt+Tab away and back; that the taskbar stays away; exclusive
   resolution; a window dragged while loading; whether the taskbar shows two buttons for that moment. The code for
-  it follows SDL 3.2.14's Windows sources. macOS and Linux: not built. On a Mac a fullscreen window lives in its own
-  space and a covered Metal layer hands out no drawable for up to a second, so look there first. Metal has no pulses.
-- **Known limits:** Alt+Tab during loading in an exclusive resolution leaves the desktop in that resolution until the
+  it follows SDL 3.2.14's Windows sources. Also from the sources only: a mouse button held while the picture goes
+  (SDL would swallow the release, see `closeSplash`). macOS: not built. There a fullscreen window lives in its own space,
+  and a covered Metal layer hands out no drawable for up to a second; the picture's window says it is not opaque so that
+  the game's does not count as covered (`kOverTheGame`), which nobody has tried. Metal has no pulses.
+- **Known limits:** On Wayland windows have no positions: the picture is centred by the system, not laid over a windowed
+  game exactly. A windowed game dragged by its title bar while it loads gets its picture back when it is let go. Alt+Tab during loading in an exclusive resolution leaves the desktop in that resolution until the
   game had the focus once. PNG only. With an NVIDIA GPU the bar rests twice for 1.5 s, inside Streamline and
   `vkCreateDevice`.
 - **Traps:** export into a fresh folder if a game from the old one is still listed: a Vulkan game that quits within
   seconds of its start sometimes stays as a dead process that locks its exe. The unchanged engine does it too.
-  `deploy/Game` gets its engine library only when `HorizonGame` relinks. Run he_tests with TMP on F:.
+  `deploy/Game` gets its engine library only when `HorizonGame` relinks. Run he_tests with TMP on F:. `SDL_Quit` forgets
+  the hints: a second `Run` in one test without setting the video driver again opens real windows on the desktop.
 - **Pending:** the website's API page (`gen_reference.py` needs the website checkout; the bundled `he-docs.json` has
   the two functions by hand).
 - **Next steps:** 1. Start an exported game visibly once and go through the list above. 2. Set the picture in

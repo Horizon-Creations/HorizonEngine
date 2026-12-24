@@ -73,6 +73,7 @@ namespace HE
 		explicit SplashLife(bool untilCalm = false) : m_untilCalm(untilCalm) {}
 
 		void hold(bool on) { m_held = on; }
+		bool held() const { return m_held; }
 		void framePresented(double now, double frameSeconds, bool assetsLoading);
 		// Asked after every frame. reason() then says why, for the log.
 		bool done(double now);
@@ -220,6 +221,8 @@ namespace HE
 		std::future<Decoded> m_decoding;      // see preload
 		SDL_Surface*  m_picture    = nullptr; // fullscreen: the project's picture, full size
 		SDL_Texture*  m_background = nullptr; // ... and scaled once to the window's pixels
+		int           m_builtW = 0, m_builtH = 0;   // ... these pixels
+		int           m_askedW = 0, m_askedH = 0;   // the size this window was last given, see follow
 		SplashLayout  m_layout;
 		Face          m_faceBig;              // the title line
 		Face          m_faceSmall;            // subtitle + status
@@ -244,4 +247,9 @@ namespace HE
 	// `stepFraction` > 0 says how far the running step (the renderer's start) is.
 	// Costs an atomic load once the splash is gone; ignored off the main thread.
 	HE_API void startupPulse(float stepFraction = 0.0f);
+
+	// A message box is about to come up and wait for an answer. The panel form lies on
+	// top of everything in the middle of the screen, where the box opens: from here on it
+	// lies below. Nothing once the splash is gone, or off the main thread.
+	HE_API void splashBelowDialogs();
 }

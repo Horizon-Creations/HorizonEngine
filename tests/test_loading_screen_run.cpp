@@ -2,6 +2,7 @@
 #include "TestFsUtil.h"
 #include <Application/Application.h>
 #include <Diagnostics/GlobalState.h>
+#include <Diagnostics/Log.h>
 #include <SDL3/SDL.h>
 #include <filesystem>
 #include <functional>
@@ -26,7 +27,8 @@ namespace
 	public:
 		explicit LoadingApp(const std::string& path) : HE::Application(path) {}
 
-		HE::SplashStyle                         style = HE::SplashStyle::Fullscreen;
+		HE::SplashStyle                         style   = HE::SplashStyle::Fullscreen;
+		HE::RendererBackend                     backend = HE::RendererBackend::Software;   // a plain window, no graphics API
 		std::function<void(LoadingApp&)>        onInit;
 		std::function<void(LoadingApp&, int)>   onFrame;     // the frame's number, from 1
 		std::vector<bool>                       up;          // per frame: was the splash there?
@@ -65,8 +67,11 @@ namespace
 	protected:
 		HE::ApplicationConfig GetConfig() const override
 		{
+			// SDL_Quit forgets its hints, so a second Run in one Stage would open real windows
+			// on somebody's screen, in front of what they are doing.
+			if (!SDL_GetHint(SDL_HINT_VIDEO_DRIVER)) throw std::logic_error("one Stage per run");
 			HE::ApplicationConfig c;
-			c.backend            = HE::RendererBackend::Software;   // a plain window, no graphics API
+			c.backend            = backend;
 			c.windowprops.width  = 640;
 			c.windowprops.height = 360;
 			c.splash.enabled     = true;
@@ -102,11 +107,11 @@ namespace
 	{
 		fs::path dir = fs::temp_directory_path() / "he_loading_run";
 		bool     ok  = SDL_WasInit(SDL_INIT_VIDEO) == 0;
-		Stage()
+		explicit Stage(const char* videoDriver = "dummy")
 		{
 			fs::create_directories(dir);
 			GlobalState::useShippedConfig(dir);
-			SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+			SDL_SetHint(SDL_HINT_VIDEO_DRIVER, videoDriver);
 			if (HE::hiddenWindowRequested())
 				SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "HE_SPLASH_LOG_ONLY", "1", true);
 		}
@@ -235,6 +240,76 @@ TEST_CASE("Loading picture: quitting while it is held ends the application, pict
 	CHECK(app.Run() == 0);
 	CHECK(app.up.size() == 3);
 	CHECK(SDL_WasInit(SDL_INIT_VIDEO) == 0);   // both windows closed, in the right order
+}
+
+TEST_CASE("Loading picture: a script that quits before the first frame is heard")
+{
+	Stage stage;
+	REQUIRE(stage.ok);
+	LoadingApp app(stage.exe());
+	app.onInit = [](LoadingApp& a) { a.Quit(); };
+	CHECK(app.Run() == 0);
+	CHECK(app.up.empty());
+}
+
+TEST_CASE("Loading picture: a window manager that gives it another size is asked once, not at every repaint")
+{
+	Stage stage;
+	REQUIRE(stage.ok);
+	if (HE::hiddenWindowRequested()) return;   // it has no window then
+	static int scaled;   // how often the picture was scaled for a new size
+	scaled = 0;
+	const int sink = HE::Log::addSink([](const HE::Log::Record& r, void*)
+		{ if (std::string(r.message).find("took the window's new size") != std::string::npos) ++scaled; }, nullptr);
+	LoadingApp app(stage.exe());
+	app.onInit  = [](LoadingApp& a) { a.holdLoadingScreen(true); };
+	app.onFrame = [](LoadingApp& a, int frame)
+	{
+		if (frame == 1)
+		{
+			SDL_SetWindowMaximumSize(a.splashWindow(), 700, 400);   // what a tiling one does, more or less
+			SDL_SetWindowSize(a.window()->GetNativeWindow(), 800, 450);
+		}
+		for (int i = 0; i < 5; ++i) HE::startupPulse();
+		if (frame == 10) a.Quit();
+	};
+	CHECK(app.Run() == 0);
+	HE::Log::removeSink(sink);
+	CHECK(app.up.size() == 10);
+	CHECK(scaled == 1);
+}
+
+// Where SDL draws a window surface through GL, the splash's own renderer takes the current
+// context. Needs a driver that does so and a machine with EGL: Linux, on SDL's off-screen
+// driver. Elsewhere there is nothing to see.
+TEST_CASE("Loading picture: the engine's GL context stays the current one")
+{
+	if (HE::hiddenWindowRequested()) return;
+	for (const HE::SplashStyle style : { HE::SplashStyle::Fullscreen, HE::SplashStyle::Panel })
+	{
+		Stage stage("offscreen");
+		REQUIRE(stage.ok);
+		LoadingApp app(stage.exe());
+		app.style   = style;
+		app.backend = HE::RendererBackend::OpenGL;
+		int  other = 0, major = 0;
+		bool splash = false;
+		const auto look = [&](LoadingApp& a)
+		{
+			splash = splash || a.splashWindow();
+			other += SDL_GL_GetCurrentContext() != static_cast<SDL_GLContext>(a.window()->GetGLContext());
+			SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &major);   // for the next context somebody makes
+		};
+		app.onInit  = look;
+		app.onFrame = [&](LoadingApp& a, int frame) { look(a); if (frame == 5) a.Quit(); };
+		int code = -1;
+		try { code = app.Run(); }
+		catch (const std::exception& e) { MESSAGE("no GL here: ", std::string(e.what())); return; }
+		CHECK(code == 0);
+		CHECK(splash);
+		CHECK(other == 0);
+		CHECK(major == 4);
+	}
 }
 
 TEST_CASE("Loading picture: closing it closes the application")

@@ -99,6 +99,33 @@ namespace
 		return r;
 	}
 
+	// The splash opens and repaints in the middle of the engine's own GL work. Where SDL
+	// draws a window surface through GL (Linux, X11 and Wayland) the "software" renderer
+	// makes a context of its own current without saying so, and leaves the attributes for
+	// the next context at 2.1 without the core profile. The engine would then build
+	// everything it has in the splash's context. This puts both back.
+	struct KeepGL
+	{
+		SDL_Window*   window  = SDL_GL_GetCurrentWindow();
+		SDL_GLContext context = SDL_GL_GetCurrentContext();
+		int           profile = 0, major = 0, minor = 0;
+		KeepGL()
+		{
+			if (!context) return;
+			SDL_GL_GetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,  &profile);
+			SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &major);
+			SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &minor);
+		}
+		~KeepGL()
+		{
+			if (!context || SDL_GL_GetCurrentContext() == context) return;
+			SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,  profile);
+			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, major);
+			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor);
+			SDL_GL_MakeCurrent(window, context);
+		}
+	};
+
 	// See startupPulse. The thread is written before the pointer is published.
 	std::atomic<SplashScreen*> g_pulseSplash{ nullptr };
 	std::thread::id            g_pulseThread;
@@ -108,6 +135,13 @@ void startupPulse(float stepFraction)
 {
 	SplashScreen* const s = g_pulseSplash.load(std::memory_order_acquire);
 	if (s && std::this_thread::get_id() == g_pulseThread) s->pulse(stepFraction);
+}
+
+void splashBelowDialogs()
+{
+	SplashScreen* const s = g_pulseSplash.load(std::memory_order_acquire);
+	if (s && std::this_thread::get_id() == g_pulseThread && s->window())
+		SDL_SetWindowAlwaysOnTop(s->window(), false);
 }
 
 SplashLayout splashLayout(int width, int height, float density, int pictureW, int pictureH)
@@ -199,6 +233,7 @@ bool SplashScreen::open(const SplashConfig& cfg, SDL_Window* primary)
 #endif
 		return false;
 	}
+	const KeepGL   keepGL;
 	const bool     full  = cfg.style == SplashStyle::Fullscreen && primary;
 	const SDL_Rect place = full ? placeOf(primary) : SDL_Rect{};
 	if (HE::hiddenWindowRequested())   // HE_SPLASH_LOG_ONLY
@@ -231,12 +266,25 @@ bool SplashScreen::open(const SplashConfig& cfg, SDL_Window* primary)
 	// and a player who switches to another program must not find it in front of
 	// that one; it stays above the game's window because that window owns it
 	// (Window::ShowBehind).
+	//
+	// macOS counts a window behind an opaque one as occluded, and its Metal layer then
+	// gives out no drawable, one second of waiting per frame (Application::Run says so at
+	// WaitForFrame): no frame of the game would ever be quick, and the picture would stay
+	// its ten seconds of patience. A window that says it is not opaque hides nothing; what
+	// is painted into it still is.
+#ifdef __APPLE__
+	constexpr uint64_t kOverTheGame = SDL_WINDOW_TRANSPARENT;
+#else
+	constexpr uint64_t kOverTheGame = 0;
+#endif
 	if (!createWindow(full ? place.w : m_cfg.width, full ? place.h : m_cfg.height,
-	                  full ? 0 : SDL_WINDOW_ALWAYS_ON_TOP))
+	                  full ? kOverTheGame : SDL_WINDOW_ALWAYS_ON_TOP))
 	{
 		close();
 		return false;
 	}
+	m_askedW = place.w;
+	m_askedH = place.h;
 	if (full) SDL_SetWindowPosition(m_window, place.x, place.y);
 	else      SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 
@@ -336,14 +384,25 @@ void SplashScreen::follow()
 	if (!m_over || (SDL_GetWindowFlags(m_over) & SDL_WINDOW_MINIMIZED)) return;
 	const SDL_Rect want = placeOf(m_over), have = placeOf(m_window);
 	if (want.x != have.x || want.y != have.y) SDL_SetWindowPosition(m_window, want.x, want.y);
-	if (want.w == have.w && want.h == have.h) return;
-	SDL_SetWindowSize(m_window, want.w, want.h);
-	SDL_SyncWindow(m_window);
+	const KeepGL keepGL;
+	// Asked once per size. A window manager that sizes windows itself (a tiling one)
+	// gives another, and asking again at every pulse would wait for it every time, 0.1 s
+	// on X11, and scale the picture anew.
+	if (want.w != m_askedW || want.h != m_askedH)
+	{
+		m_askedW = want.w;
+		m_askedH = want.h;
+		SDL_SetWindowSize(m_window, want.w, want.h);
+		SDL_SyncWindow(m_window);
+	}
+	int w = 0, h = 0;
+	SDL_GetCurrentRenderOutputSize(m_renderer, &w, &h);
+	if (w <= 0 || h <= 0 || (w == m_builtW && h == m_builtH)) return;
 	m_scale = SDL_GetWindowDisplayScale(m_window);
 	if (m_scale < 0.25f || m_scale > 8.0f) m_scale = 1.0f;
 	buildBackground();
 	m_drawnAt = -1.0f;   // the new size is not painted yet
-	HE_LOG_INFO(Core, "Splash: took the window's new size, %dx%d", want.w, want.h);
+	HE_LOG_INFO(Core, "Splash: took the window's new size, %dx%d", w, h);
 }
 
 bool SplashScreen::createWindow(int width, int height, uint64_t extraFlags)
@@ -430,6 +489,8 @@ void SplashScreen::buildBackground()
 	if (m_background) { SDL_DestroyTexture(m_background); m_background = nullptr; }
 	int w = 0, h = 0;
 	if (!SDL_GetCurrentRenderOutputSize(m_renderer, &w, &h) || w <= 0 || h <= 0) return;
+	m_builtW = w;
+	m_builtH = h;
 	m_layout = splashLayout(w, h, m_scale, m_picture ? m_picture->w : 0, m_picture ? m_picture->h : 0);
 	if (!m_cfg.subtitle.empty()) makeFace(m_faceSmall, m_layout.textPx);
 
@@ -640,16 +701,10 @@ void SplashScreen::draw()
 	// SDL_EVENT_GAMEPAD_ADDED that SDL posts for already-connected pads at init,
 	// and Input only ever sees those through the main loop's first PollEvents —
 	// so a splash that "handled" events would cost every user their controller.
-	SDL_Window*   glWindow = nullptr;
-	SDL_GLContext gl       = nullptr;
+	const KeepGL keepGL;
 	if (m_window)
 	{
 		SDL_PumpEvents();
-		// Repaints happen in the middle of the engine's own GL work (startupPulse).
-		// Where SDL draws a window surface through GL (Linux), presenting it leaves
-		// the splash's context current.
-		glWindow = SDL_GL_GetCurrentWindow();
-		gl       = SDL_GL_GetCurrentContext();
 		follow();   // the player moved the game's window while events were pumped
 	}
 
@@ -677,7 +732,6 @@ void SplashScreen::draw()
 #endif
 
 	SDL_RenderPresent(m_renderer);
-	if (gl && SDL_GL_GetCurrentContext() != gl) SDL_GL_MakeCurrent(glWindow, gl);
 	m_lastDrawNs = SDL_GetTicksNS();
 }
 

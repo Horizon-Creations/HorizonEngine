@@ -275,7 +275,7 @@ namespace HE
 
 	void Application::holdLoadingScreen(bool hold)
 	{
-		if (!m_splash.isOpen()) return;
+		if (!m_splash.isOpen() || hold == m_splashLife.held()) return;   // a script may say it every frame
 		m_splashLife.hold(hold);
 		HE_LOG_INFO(Core, "[startup] splash %s by the game, %.0f ms since process start",
 		            hold ? "held" : "released", msSinceProcessStart());
@@ -308,7 +308,15 @@ namespace HE
 			// has gone to another program meanwhile: that one keeps it.
 			SDL_PumpEvents();
 			away = !((SDL_GetWindowFlags(front) | SDL_GetWindowFlags(back)) & SDL_WINDOW_INPUT_FOCUS);
-			if (!away) SDL_RaiseWindow(back);
+			if (!away)
+			{
+				// The player may be holding a mouse button down on the picture. SDL drops the
+				// click that gives a window the focus, its release included, and would report
+				// that button as pressed until the next click. This hint makes it take both.
+				SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+				SDL_RaiseWindow(back);
+				SDL_ResetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH);
+			}
 		}
 		const bool wasGL = m_splash.usedGL();
 		m_splash.close();
@@ -634,6 +642,7 @@ namespace HE
 
 		m_splash.setStatus("Starting up", 0.38f, 0.46f);
 		const StartupClock::time_point onInitT0 = StartupClock::now();
+		m_running = true;   // before OnInit: a script may quit in its onBeginPlay
 		OnInit();
 		HE_LOG_INFO(Core, "[startup] app phase=OnInit ms=%.1f", startupMs(onInitT0));
 		HE_LOG_INFO(Core, "%s", "OnInit complete — entering main loop");
@@ -678,7 +687,6 @@ namespace HE
 		};
 		SDL_AddEventWatch(lifecycleWatch, this);
 
-		m_running = true;
 		m_vsyncEnabled = cfg.windowprops.vsync;
 		m_savedVsync   = m_vsyncEnabled;
 		Uint64 lastTick = SDL_GetTicksNS();

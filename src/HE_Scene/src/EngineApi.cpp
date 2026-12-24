@@ -1,4 +1,5 @@
 #include "HorizonScene/EngineApi.h"
+#include <Application/SplashScreen.h>   // splashBelowDialogs
 #include <cstdint>
 #include <Types/TypeRegistry.h>   // kQualityLevelEnum / kQualitySettingEnum on the settings rows
 #include <Engine/Engine.h>         // the public API rows (Thema 360)
@@ -2386,6 +2387,7 @@ void message(Ctx&, const std::string& title, const std::string& text, int kind)
                     title.c_str(), text.c_str());
         return;
     }
+    HE::splashBelowDialogs();   // onBeginPlay runs while the splash is up
     // Null parent window: HE_Scene has no window handle, and a modeless box is
     // better than none. The call blocks until the user dismisses it, which is
     // the whole point of reaching for a native dialog.
@@ -2421,6 +2423,7 @@ bool confirm(Ctx&, const std::string& title, const std::string& text,
     data.buttons    = buttons;
 
     int chosen = 0;
+    HE::splashBelowDialogs();
     if (!SDL_ShowMessageBox(&data, &chosen))
     {
         // Answering "no" on failure is the safe direction: the caller asked
@@ -2499,6 +2502,7 @@ std::string runPicker(const char* who, const std::string& filter,
 {
     auto* st = new PickState();
     parseFilterInto(*st, filter);
+    HE::splashBelowDialogs();
     show(*st, pickCallback, st);
 
     // A person may take a long time to find a file, so the deadline is generous
