@@ -56,7 +56,7 @@ material it is unchanged.
 ## Handoff
 
 - **Topic / step:** foliage materials per section, Masked surfaces in the GI pre-pass; single step
-- **Branch / commit:** `claude/happy-burnell-bd1a78`, based on `release/0.9.0` 3837780c3 (pushed: no)
+- **Branch / commit:** `claude/happy-burnell-bd1a78`, based on `release/0.9.0` 3837780c3 (pull request into `release/0.9.0`)
 - **Done:** see above
 - **Files a reader must open:** `FoliageExtract.cpp` (`OwnMaterialCache`, `levelsOf`, `addToKey`), `RenderExtractor.cpp`
   (`meshOwnMaterials`), `MaterialShaderLibrary.cpp` (`maskedGiFragment`), `D3D12Renderer.cpp` (`runGiShadow`, `shadowMaterial`),
