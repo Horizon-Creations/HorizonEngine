@@ -81,6 +81,9 @@ neither: 126 pipelines take 12 ms from the cache. Of the 6.5 s that frames 1 and
 went after 9.4 s. **These times are of a splash painted into memory** (`HE_SPLASH_LOG_ONLY`), because no window may open on
 the PC they were measured on. Creating and showing its window comes on top.
 
+The review measured five more pairs, with its fixes in: picture gone after 6517 ms (6155 to 8394) before and 3970 ms (3936 to
+4426) now, frame 1 2865 and 640, frame 2 1710 and 36, OnInit 732 and 882, renderer 601 and 507, picture there 179 and 179.
+
 | Picture gone, from process start (s, two pairs each) | before | now |
 |---|---|---|
 | Vulkan, first start ever: pipeline, shader and DLSS caches empty | 9.9, 10.0 | 6.0, 5.9 (3.7 of it the renderer, which asks NVIDIA first) |
@@ -128,6 +131,11 @@ What is left, with what it would save:
 - **Windows ghosting is switched off for the process** (`DisableProcessWindowsGhosting`) when the fullscreen form
   opens: single driver calls take longer than the 5 s Windows waits. A game that hangs later shows no "(Not
   Responding)" either. The editor's panel leaves it on.
+- **What somebody loaded himself while the workers were reading it stays** (`pollAsyncResults`). The level is requested before
+  the physics world and the scripts come up, so both happen; the late copy used to replace the asset and what a script had
+  set on it.
+- **The bar does not count waiting as work.** `startupPulse()` without a fraction means "one more piece done", so
+  `awaitStreaming` never passes 0: on a slow disk the bar stood at the end of the step after 0.6 s.
 - The first call of `setLoadingProgress` gives the bar to the game; engine steps no longer move it.
 - **A script's message box or file dialog takes "always on top" off the panel** (`HE::splashBelowDialogs`), which
   would lie exactly over the box. The fullscreen form never had it.
@@ -161,10 +169,16 @@ What is left, with what it would save:
   after, no error. D3D12's debug layer: only the two failed pipelines the old engine has too (interface materials that
   blur what is behind them, tried as mesh materials in the warm-up; harmless). The editor starts, and an export compiled
   with its SDK builds.
+- **Verified by the review:** whole `he_tests` with its fixes in: 7085 cases, 0 failed. The game dropped every mesh, material and texture while it ran and drew on (Vulkan with
+  validation, D3D12 and D3D11 with their debug layers): no new message, all materials there again, everything released at
+  the end. The black procedure of a hidden game's window, asked from outside: on from its creation, gone with the picture.
+  Quitting after one, two and three frames ends the process. Linux: engine, all its renderers and the game compile and
+  link (GCC, WSL; the packaging step after it needs a checkout with LF scripts), and the splash, loading and start-time
+  tests pass there.
 - **Not verified: nobody has looked at the window.** That it is black and never white, the picture's own window, focus and
   mouse afterwards, Alt+Tab, taskbar, exclusive resolution, dragging while loading: all on SDL's dummy driver or read in
-  its sources. One visible start of an exported game settles it. macOS and Linux: not built in this step; only one line
-  was added to `MetalRenderer.mm`.
+  its sources. One visible start of an exported game settles it. macOS: not built in this step; only one line was added
+  to `MetalRenderer.mm`.
 - **Known limits:** On Wayland windows have no positions: the picture is centred by the system, not laid over a windowed
   game exactly. A windowed game dragged by its title bar while it loads gets its picture back when it is let go. Alt+Tab
   during loading in an exclusive resolution leaves the desktop in that resolution until the game had the focus once.
@@ -176,6 +190,7 @@ What is left, with what it would save:
   `spirvcache::kMagic`. Export into a fresh folder if a game from the old one is still listed: a Vulkan game that quits
   within seconds of its start sometimes stays as a dead process that locks its exe. Run he_tests with TMP and APPDATA on
   F:. `SDL_Quit` forgets the hints: a second `Run` in one test without setting the video driver again opens real windows.
+  The engine DLLs beside `he_tests.exe` are only refreshed when the exe links: after a change inside a DLL copy them there.
 - **Pending:** the website's API page (`gen_reference.py` needs the website checkout; the bundled `he-docs.json` has
   the two functions by hand).
 - **Next steps:** 1. Merge the later commits of claude/dlss-start (up to b108bce61: no conflict, tried in memory only).
