@@ -58,20 +58,21 @@ rendering main thread.
 | Streamline untouched without an NVIDIA GPU or with `HE_DLSS=0` | done | module list of the running process, Vulkan, D3D12, D3D11: no `sl.*` (`modul.txt`) |
 | Try first whether it can start after the device | done | `F:/hwdlss/probe`: Vulkan picture byte for byte the same as in NVIDIA's order, no validation errors; D3D12 available |
 | Remember the lists; first start as before | done | a missing and six damaged or foreign files: asked again and repaired (`d_*.log`); `tests/test_dlss_start.cpp` |
-| Until then the engine's own method, one clean switch | done | native size, late against waiting: mean 0.05 to 0.12 of 255, two runs of the same kind 0.00 to 0.07, DLSS off 0.22 to 0.71. Render scale 0.5 (Vulkan editor): 0.25 against 0.07, off 0.56 and more; 0.06 % of the pixels differ by more than 8, why was not looked for |
+| Until then the engine's own method, one clean switch | done | native size, late against waiting: mean 0.05 to 0.12 of 255, two runs of the same kind 0.00 to 0.07, DLSS off 0.17 to 0.71. Render scale 0.5 (Vulkan editor): 0.25 against 0.07, off 0.56 and more; 0.06 % of the pixels differ by more than 8, why was not looked for |
 | The switch behind the loading picture | not here | the loading picture is on another branch. In Sturmwerft the switch is at frame 1 to 3; in a small game 2 to 4 s after the first picture |
 | Frame Generation | half | the session after one with it waits as before. Forced late it loads and presents on both APIs; whether it *generates* is only visible for the window in front |
 | What starts `nvngx_update.exe` | answered, cannot be avoided | below |
 | XeSS, FSR the same way if above 0.1 s | left out | XeSS 45 ms, FSR 3 to 27 ms of the renderer's 590 (`teile.py`) |
 | Capabilities asked before DLSS is there | done | logged before and after the join, both APIs: the same answer (`r_menue_*.log`); `test_upscaler_fallback.cpp` |
 | Quitting while it starts | done | 16 of 16 in `slInit` and in the device call, D3D12 and Vulkan; the next start is normal |
-| Device lost | done but for one gap | D3D12 with the device really removed, 8 of 8 without a crash; Vulkan with a simulated loss: ends like any quit |
+| Device lost | done but for one gap | D3D12 with the device really removed: 14 runs without a crash (in `slInit`, in the device call, with the thread through and not joined yet); of those the 10 that were given time to end did so cleanly, like the runs without DLSS (`weg2.txt`, `letzte.txt`). Vulkan with a simulated loss: ends like any quit |
 | Editor | done | Vulkan and D3D12: joins at frame 140 to 250, pictures as above |
 | Early pictures of hidden runs unchanged | done | frame 3, old against new engine: 0.05 to 0.10 (Vulkan) and 0.03 to 0.11 (D3D12); old against old 0.07 and 0.12; DLSS off 0.55 and more |
 | D3D11 | left on the old order | its device call beside a rendering main thread crashed once and hung once in two runs |
 
-AMD pictures: D3D12 old against new 0.04 to 0.16, old against old 0.05 to 0.13. Vulkan 0.20 to 0.27 against 0.05 to 0.11:
-the new engine draws what the old one draws with `HE_DLSS=0` (0.05 to 0.09), so the difference is NVIDIA's part being gone.
+AMD pictures: D3D12 old against new 0.04 to 0.16, old against old 0.05 to 0.13. Vulkan 0.20 to 0.27 against 0.05 to 0.11.
+That is the scatter of this setup and no change of the picture: with `HE_DLSS=0` two runs of the *old* engine are 0.14 to 0.23
+apart, old against new 0.06 to 0.19. Where the scatter comes from was not looked for.
 
 `nvngx_update.exe`: the signed `sl.interposer.dll` calls it in every `slInit`, whatever the flags say (`checkForOTA` in
 NVIDIA's `pluginManager.cpp`; `eAllowOTA` only adds *optional* updates), on a detached thread. The driver's NGX starts
@@ -86,10 +87,10 @@ now they run beside the frames.
   two commits only; the later ones touch `StreamlineDlss.cpp`, `joinStreamline` in `D3D12Renderer.cpp`, `~GameApplication`.
 - **Files:** `Backends/Streamline/DlssStart.h` (memory, plan, thread), `StreamlineDlss.cpp` (`plan`, `startLate`, `takeOver`,
   `evaluate`), `D3D12Renderer.cpp:2195` and `VulkanRenderer.cpp:11590` (`joinStreamline`), `GameApplication.cpp:479` (`~GameApplication`).
-- **Verified:** `beweis.py` on the final build, Sturmwerft, by `HorizonEngine.log`: D3D12 20 of 20 starts draw with DLSS (10 with
+- **Verified:** `beweis.py` on the final `HorizonEngine.dll`, Sturmwerft, by `HorizonEngine.log`: D3D12 20 of 20 starts draw with DLSS (10 with
   an empty shader cache: join at frame 1, drawn at 2; 10 warm: 2 and 3), Vulkan 10 of 10 (5 and 5). In 11 of the 30 video
   memory was short (one warning each, DLSS stays); before the fix all 11 such runs reported a failure, with up to 57 warnings.
-  Tests: `test_dlss_start`, `test_upscaler_fallback`, `test_integrity` 23 of 23; the whole `he_tests` once: 7039 passed, 0 failed, 22 skipped.
+  Tests: `test_dlss_start`, `test_upscaler_fallback`, `test_integrity` 23 of 23; the whole `he_tests` once: 7039 passed, 0 failed, 22 skipped (before the last commit, which only touches the game's exe).
 - **Not verified:** generated frames after a late start; fullscreen and a visible window; a real Vulkan device loss; other
   NVIDIA GPUs and drivers (a late start that fails twice there goes back to the old order by itself).
 - **Decisions taken:** picture and measuring runs wait, so old and new pictures stay comparable. D3D11 stays as it was.
