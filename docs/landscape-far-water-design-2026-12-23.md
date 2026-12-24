@@ -123,9 +123,16 @@ rebuild the case, go back to a stream body in a copy of `F:\Catania\Tools\karten
 and the rounding of each is metres of depth. In float arithmetic a sea needs 15 m (1 000 m up) to 47 m (3 000 m up) of depth at 20 km before
 its surface wins, even in the game with its floating origin. `drawClip` moves the engine's water, near and far alike, nearer by that error: five
 steps of the depth buffer plus 8e-8 of the camera's distance from the origin. Price: from a mountain, low land right at the water is covered by as
-much as was undecided before, at most one 32 m cell inland, and the shore shows slight 32 m steps close below a high camera.
+much as was undecided before, at most one 32 m cell inland, and the shore shows slight 32 m steps close below a high camera. What stands IN the
+water is covered a little too: at Westbruecke, 58 m up and 40 km from the origin, the piers look about 0.9 m shorter in the editor. The amount goes with
+the camera's height above the water and its distance from the origin, so in the game, with its floating origin, it is some 5 cm there.
+The GI pre-pass keeps the plain matrix: with the offset in it (tried on D3D12) the reflections did not change.
 
-**The swell** shows as faint grain far off (0.5 of 255 levels from frame to frame with TAA, camera still). `Water.hasset` was left alone.
+**Order of blending.** A block is sorted by its middle, which can be beside the camera, so smoke in front of the sea could be painted over. Draws
+marked `backdrop` are blended first (`RenderSorter::drawSortPriority`).
+
+**Faint grain far off** (0.5 of 255 levels from frame to frame with TAA, camera still). Its strength differs as much between two runs with the same
+settings as with and without reflections, so its cause is not proven; the swell that never fades is the likely one. `Water.hasset` was left alone.
 
 ### Pictures (NN-WS03, RTX 4070, editor, GI on)
 
@@ -137,6 +144,13 @@ D3D12 from 1 000 m and 3 000 m, without and with the depth offset:
 
 Vulkan:
 ![](landscape-far-water-2026-12-23/vulkan-after.jpg)
+
+OpenGL (top) and D3D11 (bottom). The cyan is a placeholder on Aurelia and the bridge, not the water (Handoff):
+![](landscape-far-water-2026-12-23/opengl-d3d11-after.jpg)
+
+A 2 km flight at 170 m/s across the region's border, D3D12 (0, 4, 8 and 12 s). No frame in which the distant sea stands out of its neighbours by more
+than 3.3 of 255 levels; Vulkan looks the same:
+![](landscape-far-water-2026-12-23/d3d12-flight.jpg)
 
 ### Cost
 
@@ -159,11 +173,12 @@ the pairs' differences (`HE_FAR_WATER` 0 and 1). The far water was drawn in ever
 - **Topic / step:** far water on tile landscapes, step 1 of 2 done
 - **Branch:** `claude/landscape-far-water` (local, not pushed)
 - **Done:** flat bodies are visible to the horizon with no border at 2 km; an exported game has them in its first frame
-- **Verified:** `tests/test_landscape_far_water.cpp` (8 cases: area and closed edges across blocks, edits, stored map, export, depth offset; breaking
-  the block-border rule on purpose fails it); the whole suite, 424 of 424; the pictures and times of section 7
-- **Not verified:** Metal (two changed lines, not compiled); D3D11 and OpenGL have the same change, built but not looked at; an exported game was not
-  started (the export's pack step was run on the real file); the border in motion; a world with more than 256 tiles a side
-- **Seen, not looked into:** on Vulkan the far proxy of Aurelia is cyan where D3D12 draws it white
+- **Verified:** `tests/test_landscape_far_water.cpp` (9 cases: area and closed edges across blocks, edits, stored map, export, depth offset, blending order; breaking
+  the block-border rule on purpose fails it); the whole suite, 424 of 424, before the blending order was added, and the tests that touch it after; the pictures and times of section 7
+- **Not verified:** Metal (four changed lines, not compiled); an exported game was not started (the export's pack step was run on the real file); smoke in
+  front of the sea only by test, not in a picture; a world with more than 256 tiles a side; the merge with a newer `release/0.9.0` (it merges as text, was not built)
+- **Seen, not looked into:** Aurelia's far proxy (Vulkan, OpenGL, D3D11) and the bridge (OpenGL, D3D11) are cyan where D3D12 draws them. It looks like the
+  placeholder of a material that is still compiling on a backend's first run; not proven
 - **Decisions taken:** rivers under 16 fully wet 32 m cells are not drawn far; a pack loses its map when edits are baked into it, an export makes it last
 - **Traps:** Release tree `F:\hwfw` with its own `DEPLOY_DIR`; test project `F:\hwfwp`; picture and timing scripts `F:\hwfwt\shots.py`, `tempo.py`.
   Copy Catania without `.ad` / `.ad-spiel` (a junction to the real engine content cache). `sdk_example_project` only passes inside vcvars
