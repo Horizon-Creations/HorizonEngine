@@ -1,6 +1,8 @@
-# Far water on tile landscapes: design (23.12.2026)
+# Far water on tile landscapes (23./24.12.2026)
 
-Status: **proposal, nothing built.** Waiting for the owner's decision (section 6). Base `origin/release/0.9.0` @ 3837780c3.
+**Step 1 is built** (option A, sections 7 and 8). Sections 1 to 6 are the design as the owner approved it on 23.12. ("Ja, so bauen", through
+the Catania session): option A, the map read at every start, distant rivers left to step 2. On 24.12. the owner added "Store map in pack too".
+Base `origin/release/0.9.0` @ 3837780c3.
 
 ## 1. The problem
 
@@ -105,20 +107,66 @@ the material's Flow + Stream switches in `LandscapeWorldProxies`. Then far strea
 Catania pack holds no stream body today. Its author saw a dry bed at 70290, 36480 with one `stream` body and replaced it with flat reaches; to
 rebuild the case, go back to a stream body in a copy of `F:\Catania\Tools\kartenbau\main.cpp`.
 
+## 7. What was built (24.12.2026)
+
+| Where | What |
+|---|---|
+| `LandscapeFarWater.{h,cpp}` (HE_Scene) | the map (`readTile`, a job per row of tiles), `blockMesh`, edits, `bakeMap` / `readMap` |
+| `LandscapeRuntime` | `farWater()`, updated after the water region; `HE_FAR_WATER=0` switches it off |
+| `LandscapeWorldProxies::sync` | one entity per block (`Kind::FarWater`); the hole changes in the call that swaps the region's sheets |
+| `LandscapeTileSource::loadWater`, `kLandscapeWaterOnly` | a tile's water without its heights and weights |
+| `RenderObject::backdrop` | keeps the blocks out of the sun shadow's box and the GI probe grid's |
+| `HorizonRendering/WaterClip.h` (`drawClip`) | the water's depth offset, used by the scene pass of all five backends |
+| `landscapePackSetTails`, `finishExportedPack` | the map as an optional tail section 'HLFW' of the SHIPPED copy; without it, or if it does not fit, the tiles are read |
+
+**The bed did flicker through** from 1 000 m and 3 000 m, far worse than section 5 guessed. A sheet and its bed are drawn with different matrices,
+and the rounding of each is metres of depth. In float arithmetic a sea needs 15 m (1 000 m up) to 47 m (3 000 m up) of depth at 20 km before
+its surface wins, even in the game with its floating origin. `drawClip` moves the engine's water, near and far alike, nearer by that error: five
+steps of the depth buffer plus 8e-8 of the camera's distance from the origin. Price: from a mountain, low land right at the water is covered by as
+much as was undecided before, at most one 32 m cell inland, and the shore shows slight 32 m steps close below a high camera.
+
+**The swell** shows as faint grain far off (0.5 of 255 levels from frame to frame with TAA, camera still). `Water.hasset` was left alone.
+
+### Pictures (NN-WS03, RTX 4070, editor, GI on)
+
+D3D12, without and with far water (the pale ground in the left column is a far image baked without the material, set aside for the right one):
+![](landscape-far-water-2026-12-23/d3d12-before-after.jpg)
+
+D3D12 from 1 000 m and 3 000 m, without and with the depth offset:
+![](landscape-far-water-2026-12-23/d3d12-high-without-and-with-depth-offset.jpg)
+
+Vulkan:
+![](landscape-far-water-2026-12-23/vulkan-after.jpg)
+
+### Cost
+
+Frame times: 2000 x 1125, deferred, GI and reflections on, 300 frames after 700 of warm-up, three paired rounds, order alternating, median of
+the pairs' differences (`HE_FAR_WATER` 0 and 1). The far water was drawn in every "with" run (+8 and +40 draws).
+
+| View | D3D12 GPU ms without / with | difference | Vulkan GPU ms without / with | difference |
+|---|---|---|---|---|
+| Westbruecke, 50 m up | 8.55 / 8.42 | 0.0 (noise 1 ms) | 8.52 / 8.52 | 0.0 |
+| Caldor, 1 000 m up | 11.45 / 11.73 | **+0.3** | 9.18 / 9.33 | **+0.15** |
+
+| CPU, `Catania.hlp` | |
+|---|---|
+| Map from the tiles at start, in the background | 2.6 s the first time, 0.5 s with the file in the OS cache; no `update()` above 0.8 ms |
+| All 105 blocks meshed, once | 13 ms (137 000 triangles, 86 000 vertices); a moved region remakes at most four, 0.3 ms each |
+| Map in the shipped pack | 1.27 MB of 1.42 GB; made in 0.4 s (cached); 5 ms at start instead of the read |
+
 ## Handoff
 
-- **Topic / step:** far water on tile landscapes, design before step 1 of 2
-- **Branch:** `claude/landscape-far-water` (not pushed)
-- **Done:** this design; CPU measurements of section 2
-- **Verified:** the numbers of section 2 (`F:\hwfwt\measure`, one run each at 4 and 6 threads) and the stream times of section 1
-  (`F:\hwfwt\stream`, one run each, another build running); the code facts named with their files
-- **Not verified:** every GPU statement. A game was running on NN-WS03, so no GPU work was done. The risks of section 5 are read from code
-- **Decisions suggested, not taken:** section 6
-- **Traps:** Release tree is `F:\hwfw` with its own `DEPLOY_DIR`. Copy Catania without `.ad` / `.ad-spiel` (a junction to the real engine
-  content cache), `Export` and `Shots`. The game's camera has near 0.15 m and far 60 km, the editor's 0.1 m and 250 km. The highest ground is
-  about 3 000 m and can be reached on foot, so the high view is a real one. Before measuring, check for `Catania.exe` and `HorizonEditor.exe`:
-  the Catania session uses the same GPU
-- **Next steps:** 1. owner's answers. 2. `LandscapeFarWater` (map + block meshes) beside `LandscapeWater`, hooked into
-  `LandscapeRuntime::updateAt` and `LandscapeWorldProxies::sync`, with its tests. 3. Pictures of Westbruecke, Caldor and a high view on
-  D3D12 and Vulkan, then the risks of section 5. 4. Frame times with and without `HE_FAR_WATER=0`, at least three paired runs.
-  5. In the game: remove the painted sea bed (`F:\Catania\Tools\kartenbau\main.cpp`, `s5`) and rebuild the pack
+- **Topic / step:** far water on tile landscapes, step 1 of 2 done
+- **Branch:** `claude/landscape-far-water` (local, not pushed)
+- **Done:** flat bodies are visible to the horizon with no border at 2 km; an exported game has them in its first frame
+- **Verified:** `tests/test_landscape_far_water.cpp` (8 cases: area and closed edges across blocks, edits, stored map, export, depth offset; breaking
+  the block-border rule on purpose fails it); the whole suite, 424 of 424; the pictures and times of section 7
+- **Not verified:** Metal (two changed lines, not compiled); D3D11 and OpenGL have the same change, built but not looked at; an exported game was not
+  started (the export's pack step was run on the real file); the border in motion; a world with more than 256 tiles a side
+- **Seen, not looked into:** on Vulkan the far proxy of Aurelia is cyan where D3D12 draws it white
+- **Decisions taken:** rivers under 16 fully wet 32 m cells are not drawn far; a pack loses its map when edits are baked into it, an export makes it last
+- **Traps:** Release tree `F:\hwfw` with its own `DEPLOY_DIR`; test project `F:\hwfwp`; picture and timing scripts `F:\hwfwt\shots.py`, `tempo.py`.
+  Copy Catania without `.ad` / `.ad-spiel` (a junction to the real engine content cache). `sdk_example_project` only passes inside vcvars
+- **Next steps:** 1. Step 2, streams: why `buildSurface` grows about tenfold per doubled length (`refineShore`, `streamLineSlopeAt` are the first
+  places to time), then Flow + Stream switches for their sheets in `LandscapeWorldProxies`. 2. In the game: drop the painted sea bed
+  (`F:\Catania\Tools\kartenbau\main.cpp`, `s5`) and rebuild the pack. 3. A reversed depth buffer would make `drawClip` unnecessary: engine-wide, its own topic
