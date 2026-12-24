@@ -62,17 +62,21 @@ rendering main thread.
 * **Frame Generation's flag was the whole machine's.** Any other game or the editor, ending without it, cleared it and the
   next session with it started late. Now by program, and noted when it is switched on.
 * **Vulkan, FSR's frame generation running when DLSS joins:** the swapchain was made again under FSR's present thread
-  (validation: `THREADING ERROR`, `VkQueue`, at the join's frame). It stays now, as on D3D12.
+  (validation: `THREADING ERROR`, `VkQueue`, at the join's frame). It stays now, as on D3D12. The same message at *quitting* is
+  older and still there: the engine waits for the device while FSR presents (old engine 3 of 7, `HE_DLSS=0` 2 of 7, late 1 of 7).
 * **Under render scale the game's UI sat small in the top-left corner** (Vulkan, D3D12, D3D11 with FSR 1; any upscaler).
   Older than this work, Metal had it too (64b7ad23c). Fixed.
 * **D3D12, resized in the last moments before quitting:** the process can end with 0xC0000005 in `sl.common.dll+0x6d8fc`,
-  90 ms into `slShutdown`: a thread of NVIDIA's walks the module list while the shutdown unloads some. Not fixed: with a resize
-  every 0.12 s to the end the old engine did it 3 of 16 times, the late start 13 of 28; 0 of 6 when the last resize was 3 s
+  90 ms into `slShutdown`, in a thread of NVIDIA's (likely one that walks the module list while the shutdown unloads some).
+  Not fixed, and probably more frequent with the late start: with a resize every 0.12 s to the end NVIDIA's order did it
+  4 of 23 times (old engine 3 of 16, new one waiting 1 of 7), the late start 13 of 28; 0 of 6 when the last resize was 3 s
   before, 0 of 32 when quitting 1 to 40 frames after the join. The engine's own shutdown ran to its end in the logs looked
   at. `slFreeResources` (1 of 5) or waiting 0.3 s (3 of 5) before `slShutdown` is no cure.
 * Looked for and not found: validation errors with resizes all through the start (Vulkan threading checks, D3D12 debug
-  layer), black, jumping or ghosting frames at the switch (frames join-1 to join+30, scale 1 and 0.5), DLSS-G's status
-  late against waiting (0x0 both), a wrong answer remembered after a lost device, a refused start or changed lists.
+  layer), black, jumping or ghosting frames at the switch (join-1 to join+30 at scale 1, join to join+3 at 0.5), DLSS-G's
+  status late against waiting (0x0 both), a wrong answer remembered after a lost device, a refused start or changed lists,
+  growing handles or private memory over 1500 frames (late against waiting, two pairs per API: +0 to +3 handles, -2 to +3 MB
+  in either), a player's stored upscaler overwritten (by reading: only the setters in `PlayerSettings.cpp` write it).
 
 ## The wishes, one by one
 
