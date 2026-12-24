@@ -946,9 +946,16 @@ bool StreamlineDlss::evaluate(const Eval& e)
 #ifdef HE_HAVE_STREAMLINE
     if (!m_available || !e.cmd || !e.color.native || !e.depth.native || !e.motion.native || !e.output.native) return false;
     Fns& f = fns(m_fns);
+    // Said once: a start that reports success and a frame that is then not drawn with DLSS must not look alike in the log.
+    auto failed = [](const char* step, sl::Result r) {
+        static bool s_logged = false;
+        if (!s_logged) { s_logged = true; HE_LOG_WARN(RHI, "Streamline: DLSS %s failed (%d)", step, int(r)); }
+        return false;
+    };
     // The frame's token (beginFrame), so the constants pair with DLSS-G's tags and the present; else one of its own.
     sl::FrameToken* token = static_cast<sl::FrameToken*>(m_token);
-    if (!token && (f.getNewFrameToken(token, &e.frameIndex) != sl::Result::eOk || !token)) return false;
+    if (!token)
+        if (const sl::Result r = f.getNewFrameToken(token, &e.frameIndex); r != sl::Result::eOk || !token) return failed("frame token", r);
     const sl::ViewportHandle vp(0u);
 
     sl::Constants c{};
@@ -972,7 +979,7 @@ bool StreamlineDlss::evaluate(const Eval& e)
     c.orthographicProjection = sl::Boolean::eFalse;
     c.motionVectorsDilated = sl::Boolean::eFalse;
     c.motionVectorsJittered = sl::Boolean::eFalse;
-    if (f.setConstants(c, *token, vp) != sl::Result::eOk) return false;
+    if (const sl::Result r = f.setConstants(c, *token, vp); r != sl::Result::eOk) return failed("constants", r);
 
     // Options on a change only: the mode follows the engine's scale, the output the display size.
     const sl::DLSSMode mode = modeFor(e.scale);
@@ -983,7 +990,7 @@ bool StreamlineDlss::evaluate(const Eval& e)
         o.outputWidth = e.displayW; o.outputHeight = e.displayH;
         o.colorBuffersHDR = sl::Boolean::eTrue;          // linear HDR, before the tonemap
         o.useAutoExposure = sl::Boolean::eTrue;          // no exposure texture (the engine's exposure is a fixed 1)
-        if (!f.dlssSetOptions || f.dlssSetOptions(vp, o) != sl::Result::eOk) return false;
+        if (const sl::Result r = f.dlssSetOptions(vp, o); r != sl::Result::eOk) return failed("options", r);   // there: logSupport
         m_mode = uint32_t(mode); m_optW = e.displayW; m_optH = e.displayH;
         static const char* names[] = { "off", "Performance", "Balanced", "Quality", "Ultra Performance", "Ultra Quality", "DLAA" };
         HE_LOG_INFO(RHI, "Streamline: DLSS %s %s (%ux%u -> %ux%u)", m_version.c_str(), names[uint32_t(mode) < 7 ? uint32_t(mode) : 0],
@@ -1003,15 +1010,11 @@ bool StreamlineDlss::evaluate(const Eval& e)
         sl::ResourceTag(&depth,    sl::kBufferTypeDepth,              sl::ResourceLifecycle::eValidUntilPresent, &renderExt),
         sl::ResourceTag(&mvec,     sl::kBufferTypeMotionVectors,      sl::ResourceLifecycle::eValidUntilPresent, &renderExt),
     };
-    if (f.setTagForFrame(*token, vp, tags, 4, e.cmd) != sl::Result::eOk) return false;
+    if (const sl::Result r = f.setTagForFrame(*token, vp, tags, 4, e.cmd); r != sl::Result::eOk) return failed("tags", r);
     const sl::BaseStructure* inputs[] = { &vp };
-    const sl::Result r = f.evaluateFeature(sl::kFeatureDLSS, *token, inputs, 1, e.cmd);
-    if (r != sl::Result::eOk)
-    {
-        static bool s_logged = false;
-        if (!s_logged) { s_logged = true; HE_LOG_WARN(RHI, "Streamline: DLSS evaluate failed (%d)", int(r)); }
-        return false;
-    }
+    if (const sl::Result r = f.evaluateFeature(sl::kFeatureDLSS, *token, inputs, 1, e.cmd); r != sl::Result::eOk) return failed("evaluate", r);
+    static bool s_drawn = false;
+    if (!s_drawn) { s_drawn = true; HE_LOG_INFO(RHI, "%s", "[startup] Streamline: the first frame drawn with DLSS"); }
     return true;
 #else
     (void)e;
