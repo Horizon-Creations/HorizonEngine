@@ -68,6 +68,7 @@
 #include <Diagnostics/Profiler.h>             // HE_PROFILE_SCOPE_N — GI accel split of Render()
 #include <Renderer/GpuPassTimeline.h>         // per-pass GPU timing: GpuPassScope
 #include "Backends/D3D_Shared/HlslSources.h"  // HLSL byte-identical to the D3D12 backend
+#include "Backends/D3D_Shared/D3DSharedTextures.h" // one texture for every use of a packaged one
 #include "Backends/D3D_Shared/D3DStartupTiming.h" // [startup] phase/compile timing (Thema 196)
 #include "Backends/D3D_Shared/DxgiAdapterLog.h"   // names the GPU in the log
 #include "Backends/D3D_Shared/Fsr1Hlsl.h"         // FSR 1 (EASU + RCAS): render scale
@@ -5670,11 +5671,15 @@ struct D3D11RendererImpl
     ComPtr<ID3D11ShaderResourceView> createAlbedoSRVReleasing(ContentManager* cm, const TextureAsset* tex,
                                                               bool asArray = false, bool honourSrgb = true)
     {
+        const std::string shareKey = tex ? HE::D3DSharedTextures<ID3D11ShaderResourceView>::key(tex->id, asArray, honourSrgb) : std::string();
+        if (tex && tex->data.empty())
+            if (ComPtr<ID3D11ShaderResourceView> there = sharedTextures.find(shareKey)) return there;
         if (cm && tex && tex->data.empty()) tex = cm->restoreCpuPixels(tex->id);
         ComPtr<ID3D11ShaderResourceView> srv = createAlbedoSRV(tex, asArray, honourSrgb);
-        if (cm && tex && srv) cm->releaseCpuPixels(tex->id);
+        if (cm && tex && srv && cm->releaseCpuPixels(tex->id)) sharedTextures.add(shareKey, srv);
         return srv;
     }
+    HE::D3DSharedTextures<ID3D11ShaderResourceView> sharedTextures;
 
     // Resolve an OVERRIDE material's base-color texture (dc.materialAssetId), cached by material
     // UUID. Returns true iff the material asset is loaded (outSrv is its SRV, or null when the

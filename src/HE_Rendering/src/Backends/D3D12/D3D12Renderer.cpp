@@ -66,6 +66,7 @@
 #include <Diagnostics/Profiler.h>             // HE_PROFILE_SCOPE_N — GI accel split of Render()
 #include <Renderer/GpuPassTimeline.h>         // per-pass GPU timing: GpuPassScope
 #include "Backends/D3D_Shared/HlslSources.h"  // HLSL byte-identical to the D3D11 backend
+#include "Backends/D3D_Shared/D3DSharedTextures.h" // one texture for every use of a packaged one
 #include "Backends/D3D_Shared/D3DStartupTiming.h" // [startup] phase/compile timing (Thema 196)
 #include "Backends/D3D_Shared/DxgiAdapterLog.h"   // names the GPU in the log
 #include "Backends/D3D_Shared/Fsr1Hlsl.h"         // FSR 1 (EASU + RCAS): render scale without a temporal upscaler
@@ -6366,11 +6367,15 @@ float2 main(In i) : SV_Target
                                   ComPtr<ID3D12Resource>& outTex, bool asArray = false,
                                   bool honourSrgb = true)
     {
+        const std::string shareKey = tex ? HE::D3DSharedTextures<ID3D12Resource>::key(tex->id, asArray, honourSrgb) : std::string();
+        if (tex && tex->data.empty())
+            if (ComPtr<ID3D12Resource> there = sharedTextures.find(shareKey)) { outTex = std::move(there); return true; }
         if (cm && tex && tex->data.empty()) tex = cm->restoreCpuPixels(tex->id);
         const bool ok = uploadTexture2D(cl, tex, outTex, asArray, honourSrgb);
-        if (cm && tex && ok) cm->releaseCpuPixels(tex->id);
+        if (cm && tex && ok && cm->releaseCpuPixels(tex->id)) sharedTextures.add(shareKey, outTex);
         return ok;
     }
+    HE::D3DSharedTextures<ID3D12Resource> sharedTextures;
 
     // The upload half of allocAlbedoSlot, without a scene-heap slot: creates the DEFAULT
     // texture (format + full mip chain from the asset), records the copies on `cl` and

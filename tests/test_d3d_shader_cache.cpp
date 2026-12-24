@@ -20,6 +20,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "Backends/D3D_Shared/D3DSharedTextures.h"
 #include "Backends/D3D_Shared/D3DStartupTiming.h"
 #include <wrl/client.h>
 #include "doctest.h"
@@ -337,5 +338,34 @@ TEST_CASE("D3D shader cache: FXC on eight threads gives the serial bytes, one fi
         CHECK(std::vector<char>(b, b + hit->GetBufferSize()) == (p == &srcA ? refA : refB));
     }
     he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("D3D: a packaged texture is shared by all who draw it, and goes with the last of them")
+{
+    using Shared = HE::D3DSharedTextures<ID3DBlob>;   // any counted object will do
+    const auto blob = [] { ComPtr<ID3DBlob> b; REQUIRE(SUCCEEDED(D3DCreateBlob(4, &b))); return b; };
+    const HE::UUID one{ 1, 2 }, two{ 1, 3 };
+    // An array's view and a raw one are other textures than the plain one.
+    CHECK(Shared::key(one, false, true) != Shared::key(two, false, true));
+    CHECK(Shared::key(one, false, true) != Shared::key(one, true, true));
+    CHECK(Shared::key(one, false, true) != Shared::key(one, false, false));
+
+    Shared shared;
+    CHECK(shared.find("a") == nullptr);
+    ComPtr<ID3DBlob> mesh = blob();
+    shared.add("a", mesh);
+    ComPtr<ID3DBlob> material = shared.find("a");
+    CHECK(material == mesh);
+    mesh.Reset();
+    shared.add("b", blob());                  // nobody but the holder has this one
+    CHECK(shared.size() == 2);
+    ComPtr<ID3DBlob> c = blob();
+    shared.add("c", c);
+    CHECK(shared.find("b") == nullptr);       // gone at the next upload
+    CHECK(shared.find("a") == material);      // still drawn by the material
+    material.Reset();
+    shared.add("d", c);
+    CHECK(shared.find("a") == nullptr);
+    CHECK(shared.size() == 2);
 }
 #endif

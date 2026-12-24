@@ -20,6 +20,7 @@
 // hitches a user would notice mid-session.
 #include <Application/SplashScreen.h>   // startupPulse
 #include <Diagnostics/Log.h>
+#include <Diagnostics/StartupTimes.h>
 
 #include "Backends/D3D_Shared/D3DShaderCache.h"
 #include "Backends/D3D_Shared/D3DShaderPrefetch.h"
@@ -124,6 +125,7 @@ inline HRESULT timedD3DCompile(LPCVOID src, SIZE_T srcSize, LPCSTR sourceName,
                     sourceName ? sourceName : "-", entry ? entry : "-",
                     target ? target : "-", ms, static_cast<size_t>(srcSize),
                     hit ? " cached" : SUCCEEDED(hr) ? "" : " FAILED");
+    HE::StartupPart::took(hit ? "shaders: bytecode from the last start" : "shaders: HLSL to bytecode", ms);
     HE::startupPulse();   // the loading bar moves while shaders compile
     return hr;
 }
