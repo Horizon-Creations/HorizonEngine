@@ -2203,9 +2203,11 @@ struct D3D12RendererImpl
         const auto t0 = std::chrono::steady_clock::now();
         makeSlFactory();
         // Another vendor's frame generation owns the swapchain already: it stays, as it does when Streamline came first.
-        if (!fsr.swapchainReplaced() && !HE::XessFg::instance().swapchainReplaced()) remakeSwapchainForDlssG(false);
+        const bool remake = !fsr.swapchainReplaced() && !HE::XessFg::instance().swapchainReplaced();
+        if (remake) remakeSwapchainForDlssG(false);
         fsrReset = true;
-        HE_LOG_INFO(RHI, "[startup] D3D12Renderer: DLSS joins, swapchain made again in %.1f ms", HE::d3dtiming::msSince(t0));
+        HE_LOG_INFO(RHI, "[startup] D3D12Renderer: DLSS joins, swapchain %s in %.1f ms", remake ? "made again" : "stays its owner's",
+                    HE::d3dtiming::msSince(t0));
     }
     void makeSlFactory()
     {
@@ -14439,8 +14441,10 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     // The UI canvas (Entity-UI + WidgetManager widgets) rides in the same
     // RenderWorld — extract() just cleared it. Mirrors GL/Metal; without this
     // call every UI pass below sees an empty list and draws nothing.
-    p.m_extractor.extractUI(*m_world, static_cast<float>(width), static_cast<float>(height),
-                            p.m_renderWorld);
+    // Laid out for the output (as on GL and Metal): the UI pass draws after an upscaler brought the scene up.
+    const bool upscaled = p.sceneScaled() && width == static_cast<int>(p.sceneW) && height == static_cast<int>(p.sceneH);
+    p.m_extractor.extractUI(*m_world, static_cast<float>(upscaled ? p.viewportW : width),
+                            static_cast<float>(upscaled ? p.viewportH : height), p.m_renderWorld);
     // A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
     // after the walk. Section lists would override it; terrain has none.
     if (m_editorCamera.rvtMaterial != HE::UUID{})

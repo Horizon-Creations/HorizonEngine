@@ -8594,8 +8594,10 @@ void D3D11Renderer::DrawScene(int width, int height)
     // The UI canvas (Entity-UI + WidgetManager widgets) rides in the same
     // RenderWorld — extract() just cleared it. Mirrors GL/Metal; without this
     // call every UI pass below sees an empty list and draws nothing.
-    p.m_extractor.extractUI(*m_world, static_cast<float>(width), static_cast<float>(height),
-                            p.m_renderWorld);
+    // Laid out for the output (as on GL and Metal): the UI pass draws after FSR 1 brought the scene up.
+    const bool upscaled = p.sceneScaled() && width == static_cast<int>(p.sceneW) && height == static_cast<int>(p.sceneH);
+    p.m_extractor.extractUI(*m_world, static_cast<float>(upscaled ? p.viewportW : width),
+                            static_cast<float>(upscaled ? p.viewportH : height), p.m_renderWorld);
     // A virtual texture page (RenderRvtPage): the layer's view material replaces every object's own, after the walk, so
     // the three layer views of a page can share one walk. Section lists would override it; terrain has none.
     if (m_editorCamera.rvtMaterial != HE::UUID{})
