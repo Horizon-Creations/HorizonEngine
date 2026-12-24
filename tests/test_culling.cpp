@@ -602,7 +602,8 @@ TEST_CASE("RenderExtractor: the camera's pre-passes cut the holes of the DRAWN m
 	for (const bool capable : { false, true })
 		for (const bool shadows : { false, true })
 		{
-			CAPTURE(capable); CAPTURE(shadows);
+			CAPTURE(capable);
+			CAPTURE(shadows);
 			RenderExtractor ex; ex.setContentManager(&cm);
 			ex.setMaskedPrepassCapable(capable); ex.setMaskedShadowsCapable(shadows);
 			RenderWorld rw;
