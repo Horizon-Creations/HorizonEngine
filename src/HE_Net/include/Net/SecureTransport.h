@@ -106,6 +106,14 @@ public:
     // Generate a high-entropy join secret (Crockford-style base32, ~128 bits).
     // This is the code a host shares out-of-band / via the session directory.
     static std::string generateJoinSecret();
+    // May `secret` stand in for a generated one? Only the generator's alphabet
+    // (0-9, A-Z without I, L, O, U) and at least kMinJoinSecret characters,
+    // 100 bits when they are random: whoever recorded a handshake can try codes
+    // offline, so a shorter one would be found. "000…" and "ABAB…" are refused
+    // too, but no check can tell a made-up code from a random one: keep one that
+    // generateJoinSecret made.
+    static constexpr std::size_t kMinJoinSecret = 20;
+    static bool isUsableJoinSecret(const std::string& secret);
 
     // Take ownership of `inner` and gate it behind authentication.
     static std::unique_ptr<SecureTransport> wrap(std::unique_ptr<ITransport> inner,
@@ -130,6 +138,12 @@ public:
 
     // True when frames are actually being encrypted (a crypto backend exists).
     bool encryptionActive() const { return m_cryptoAvailable; }
+
+    // Client: why its link ended before the host accepted it ("the host could not
+    // be reached", "the host did not accept the join code"); empty until that
+    // happened. Such a link is never surfaced as an event, so this is how the
+    // owner learns.
+    const std::string& failure() const { return m_failure; }
 
     // Handshake state of a peer — useful for diagnostics and tests.
     HandshakeState stateOf(ConnectionId conn) const;
@@ -195,6 +209,7 @@ private:
     bool                                        m_cryptoAvailable = false;
     std::unordered_map<ConnectionId, Peer>      m_peers;
     std::deque<NetEvent>                        m_events;   // poll() takes from the front
+    std::string                                 m_failure;
 };
 
 } // namespace HE::Net

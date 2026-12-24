@@ -35359,7 +35359,7 @@
          },
          {
           "s": "",
-          "t": " cannot lift it."
+          "t": " cannot lift it. While a multiplayer session runs, losing focus does not pause."
          }
         ],
         [
@@ -36139,7 +36139,7 @@
      ],
      "eyebrow": "Core · 13 functions",
      "id": "Core-Time",
-     "text": "C++: Engine::Core::Time::<function> · Lua / Python: Engine.Core.Time.<function> The game clock. It advances once per frame, and every query gives the same answer for the rest of that frame. In the editor it runs only during Play and starts from 0 each time. For the time of day use Core.DateTime; to be called back later, use a Core.Timer. deltaTime and elapsed are scaled: they follow the time scale and stand still while the game is paused or in a hit stop. unscaledDeltaTime and unscaledElapsed follow real time, which is what a pause menu or a UI animation needs. The two elapsed times are doubles, so a session that runs for days keeps its precision. Three separate controls stop or slow the clock, and effectiveScale is their result: Time scale (setTimeScale), limited to 0…5. A larger value becomes 5, a negative one 0. Pause (pause / resume). It also silences input actions, except the ones with Fires while the game is paused ticked in the Input asset. Tick it on the key that opens the pause menu, or that key cannot close it again. All scripts and graphs share one pause, so a resume anywhere lifts a pause from anywhere. The pause the window sets when it loses focus is separate; resume cannot lift it. Hit stop (hitStop): a freeze for a stretch of real time. Input keeps arriving, isFrozen is true and isPaused stays false. A second hit stop while one runs keeps the longer of the two. Pause and hit stop leave the time scale alone, so the game resumes at the speed it had. When a game loads another level, the scale goes back to 1 and the script pause and any hit stop are lifted; elapsed and frameCount keep counting. Example: Core.Time.pause pause_menu.lua local M = {}\nlocal T = Engine.Core.Time\n\n-- \"Pause\" is an input action with \"Fires while the game is paused\"\n-- ticked; without it the second press would never arrive.\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Pause\" then return end\n    if T.isPaused() then\n        T.resume()\n    else\n        T.pause()\n    end\nend\n\nfunction M.onCollisionEnter(self, other, contact)\n    T.hitStop(0.1)   -- a landed hit freezes for a tenth of a second\nend\n\nreturn M pause_menu.py import Engine\n\nT = Engine.Core.Time\n\nclass PauseMenu(Engine.Scripting.Behavior):\n    # \"Pause\" is an input action with \"Fires while the game is paused\"\n    # ticked; without it the second press would never arrive.\n    def onInputPressed(self, player, action):\n        if action != \"Pause\":\n            return\n        if T.isPaused():\n            T.resume()\n        else:\n            T.pause()\n\n    def onCollisionEnter(self, other, contact):\n        T.hitStop(0.1)   # a landed hit freezes for a tenth of a second Function Returns Description deltaTime() dt: float Seconds since the previous frame, scaled by the time scale. Multiply anything per-second by it and the motion stays the same on a fast machine and a slow one.\nC++ Engine::Core::Time::deltaTime · Lua/Python Engine.Core.Time.deltaTime() · HorizonCode Delta Time · query unscaledDeltaTime() dt: float The same, but ignoring Set Time Scale — so a UI animation keeps running at normal speed while the game is in slow motion or paused.\nC++ Engine::Core::Time::unscaledDeltaTime · Lua/Python Engine.Core.Time.unscaledDeltaTime() · HorizonCode Unscaled Delta Time · query elapsed() seconds: double Seconds since the game started, scaled.\nC++ Engine::Core::Time::elapsed · Lua/Python Engine.Core.Time.elapsed() · HorizonCode Elapsed Time · query unscaledElapsed() seconds: double Real seconds since the game started — it keeps counting through slow motion, a pause and a hit stop, which is what a pause menu needs to time anything at all.\nC++ Engine::Core::Time::unscaledElapsed · Lua/Python Engine.Core.Time.unscaledElapsed() · HorizonCode Unscaled Elapsed Time · query frameCount() frame: int How many frames have been drawn. For \"every Nth frame\" work; frames are not a unit of time, so do not pace anything with it.\nC++ Engine::Core::Time::frameCount · Lua/Python Engine.Core.Time.frameCount() · HorizonCode Frame Count · query setTimeScale(scale: float) — Slows down or speeds up game time: 0.5 is half speed, 0 is slow motion down to a standstill, 1 is normal. This is the scale you asked for; a Pause Game or a Hit Stop overrides it without erasing it. Real-time Delay nodes and Unscaled Delta Time are deliberately unaffected. Limited to 0…5.\nC++ Engine::Core::Time::setTimeScale · Lua/Python Engine.Core.Time.setTimeScale(scale) · HorizonCode Set Time Scale · action timeScale() scale: float The time scale that was asked for — what Set Time Scale last wrote, even while a pause or a hit stop is holding the clock at zero. Effective Time Scale is the one actually in effect.\nC++ Engine::Core::Time::timeScale · Lua/Python Engine.Core.Time.timeScale() · HorizonCode Get Time Scale · query effectiveScale() scale: float What actually multiplies Delta Time this frame: the time scale, or zero while a pause or a hit stop is on. The number to put on a debug HUD.\nC++ Engine::Core::Time::effectiveScale · Lua/Python Engine.Core.Time.effectiveScale() · HorizonCode Effective Time Scale · query pause() — Pauses the game: Delta Time goes to zero and the player's input stops being delivered, which is what makes a pause menu a pause menu. The time scale is left alone, so resuming returns to the slow motion it came from. Input actions stop arriving unless they have Fires while the game is paused ticked.\nC++ Engine::Core::Time::pause · Lua/Python Engine.Core.Time.pause() · HorizonCode Pause Game · action resume() — Lifts the pause this script asked for. It cannot lift the one the window put in place when the game lost focus — those are separate reasons, and the game runs again only once none of them is left.\nC++ Engine::Core::Time::resume · Lua/Python Engine.Core.Time.resume() · HorizonCode Resume Game · action isPaused() paused: bool True while the game is paused. Note it stays FALSE during a hit stop: a freeze stops the world, it does not stop the player being heard.\nC++ Engine::Core::Time::isPaused · Lua/Python Engine.Core.Time.isPaused() · HorizonCode Is Paused · query hitStop(seconds: float) — Freezes the game for a moment of real time — 0.08 to 0.12 seconds is the usual weight for a landed hit. It returns to exactly the speed it came from, slow motion included, and input is never swallowed. Triggering it again takes the longer of the two windows rather than adding them up. 0 or less does nothing, and does not end a hit stop that is running.\nC++ Engine::Core::Time::hitStop · Lua/Python Engine.Core.Time.hitStop(seconds) · HorizonCode Hit Stop · action isFrozen() frozen: bool True while a Hit Stop is still running. For the effect that spawned it, not for gameplay logic.\nC++ Engine::Core::Time::isFrozen · Lua/Python Engine.Core.Time.isFrozen() · HorizonCode Is Frozen · query",
+     "text": "C++: Engine::Core::Time::<function> · Lua / Python: Engine.Core.Time.<function> The game clock. It advances once per frame, and every query gives the same answer for the rest of that frame. In the editor it runs only during Play and starts from 0 each time. For the time of day use Core.DateTime; to be called back later, use a Core.Timer. deltaTime and elapsed are scaled: they follow the time scale and stand still while the game is paused or in a hit stop. unscaledDeltaTime and unscaledElapsed follow real time, which is what a pause menu or a UI animation needs. The two elapsed times are doubles, so a session that runs for days keeps its precision. Three separate controls stop or slow the clock, and effectiveScale is their result: Time scale (setTimeScale), limited to 0…5. A larger value becomes 5, a negative one 0. Pause (pause / resume). It also silences input actions, except the ones with Fires while the game is paused ticked in the Input asset. Tick it on the key that opens the pause menu, or that key cannot close it again. All scripts and graphs share one pause, so a resume anywhere lifts a pause from anywhere. The pause the window sets when it loses focus is separate; resume cannot lift it. While a multiplayer session runs, losing focus does not pause. Hit stop (hitStop): a freeze for a stretch of real time. Input keeps arriving, isFrozen is true and isPaused stays false. A second hit stop while one runs keeps the longer of the two. Pause and hit stop leave the time scale alone, so the game resumes at the speed it had. When a game loads another level, the scale goes back to 1 and the script pause and any hit stop are lifted; elapsed and frameCount keep counting. Example: Core.Time.pause pause_menu.lua local M = {}\nlocal T = Engine.Core.Time\n\n-- \"Pause\" is an input action with \"Fires while the game is paused\"\n-- ticked; without it the second press would never arrive.\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Pause\" then return end\n    if T.isPaused() then\n        T.resume()\n    else\n        T.pause()\n    end\nend\n\nfunction M.onCollisionEnter(self, other, contact)\n    T.hitStop(0.1)   -- a landed hit freezes for a tenth of a second\nend\n\nreturn M pause_menu.py import Engine\n\nT = Engine.Core.Time\n\nclass PauseMenu(Engine.Scripting.Behavior):\n    # \"Pause\" is an input action with \"Fires while the game is paused\"\n    # ticked; without it the second press would never arrive.\n    def onInputPressed(self, player, action):\n        if action != \"Pause\":\n            return\n        if T.isPaused():\n            T.resume()\n        else:\n            T.pause()\n\n    def onCollisionEnter(self, other, contact):\n        T.hitStop(0.1)   # a landed hit freezes for a tenth of a second Function Returns Description deltaTime() dt: float Seconds since the previous frame, scaled by the time scale. Multiply anything per-second by it and the motion stays the same on a fast machine and a slow one.\nC++ Engine::Core::Time::deltaTime · Lua/Python Engine.Core.Time.deltaTime() · HorizonCode Delta Time · query unscaledDeltaTime() dt: float The same, but ignoring Set Time Scale — so a UI animation keeps running at normal speed while the game is in slow motion or paused.\nC++ Engine::Core::Time::unscaledDeltaTime · Lua/Python Engine.Core.Time.unscaledDeltaTime() · HorizonCode Unscaled Delta Time · query elapsed() seconds: double Seconds since the game started, scaled.\nC++ Engine::Core::Time::elapsed · Lua/Python Engine.Core.Time.elapsed() · HorizonCode Elapsed Time · query unscaledElapsed() seconds: double Real seconds since the game started — it keeps counting through slow motion, a pause and a hit stop, which is what a pause menu needs to time anything at all.\nC++ Engine::Core::Time::unscaledElapsed · Lua/Python Engine.Core.Time.unscaledElapsed() · HorizonCode Unscaled Elapsed Time · query frameCount() frame: int How many frames have been drawn. For \"every Nth frame\" work; frames are not a unit of time, so do not pace anything with it.\nC++ Engine::Core::Time::frameCount · Lua/Python Engine.Core.Time.frameCount() · HorizonCode Frame Count · query setTimeScale(scale: float) — Slows down or speeds up game time: 0.5 is half speed, 0 is slow motion down to a standstill, 1 is normal. This is the scale you asked for; a Pause Game or a Hit Stop overrides it without erasing it. Real-time Delay nodes and Unscaled Delta Time are deliberately unaffected. Limited to 0…5.\nC++ Engine::Core::Time::setTimeScale · Lua/Python Engine.Core.Time.setTimeScale(scale) · HorizonCode Set Time Scale · action timeScale() scale: float The time scale that was asked for — what Set Time Scale last wrote, even while a pause or a hit stop is holding the clock at zero. Effective Time Scale is the one actually in effect.\nC++ Engine::Core::Time::timeScale · Lua/Python Engine.Core.Time.timeScale() · HorizonCode Get Time Scale · query effectiveScale() scale: float What actually multiplies Delta Time this frame: the time scale, or zero while a pause or a hit stop is on. The number to put on a debug HUD.\nC++ Engine::Core::Time::effectiveScale · Lua/Python Engine.Core.Time.effectiveScale() · HorizonCode Effective Time Scale · query pause() — Pauses the game: Delta Time goes to zero and the player's input stops being delivered, which is what makes a pause menu a pause menu. The time scale is left alone, so resuming returns to the slow motion it came from. Input actions stop arriving unless they have Fires while the game is paused ticked.\nC++ Engine::Core::Time::pause · Lua/Python Engine.Core.Time.pause() · HorizonCode Pause Game · action resume() — Lifts the pause this script asked for. It cannot lift the one the window put in place when the game lost focus — those are separate reasons, and the game runs again only once none of them is left.\nC++ Engine::Core::Time::resume · Lua/Python Engine.Core.Time.resume() · HorizonCode Resume Game · action isPaused() paused: bool True while the game is paused. Note it stays FALSE during a hit stop: a freeze stops the world, it does not stop the player being heard.\nC++ Engine::Core::Time::isPaused · Lua/Python Engine.Core.Time.isPaused() · HorizonCode Is Paused · query hitStop(seconds: float) — Freezes the game for a moment of real time — 0.08 to 0.12 seconds is the usual weight for a landed hit. It returns to exactly the speed it came from, slow motion included, and input is never swallowed. Triggering it again takes the longer of the two windows rather than adding them up. 0 or less does nothing, and does not end a hit stop that is running.\nC++ Engine::Core::Time::hitStop · Lua/Python Engine.Core.Time.hitStop(seconds) · HorizonCode Hit Stop · action isFrozen() frozen: bool True while a Hit Stop is still running. For the effect that spawned it, not for gameplay logic.\nC++ Engine::Core::Time::isFrozen · Lua/Python Engine.Core.Time.isFrozen() · HorizonCode Is Frozen · query",
      "title": "Core.Time"
     },
     {
@@ -72936,7 +72936,7 @@
          },
          {
           "s": "c",
-          "t": "host(port, name)"
+          "t": "host(port, name, code)"
          },
          {
           "s": "",
@@ -72957,6 +72957,106 @@
          {
           "s": "",
           "t": ". Port 0 takes the project's Default port (Project Settings, Game, Multiplayer, 47824 in a new project). If that is 0 as well the system picks one, and nothing reads it back, so a game that tells joiners its port hosts on a fixed one. Hosting again while a session runs ends it first."
+         }
+        ],
+        [
+         {
+          "s": "b",
+          "t": "The join code."
+         },
+         {
+          "s": "",
+          "t": " Left off, every session gets a new one. A code the players keep, so that a friend enters it once, is the third argument: make it with "
+         },
+         {
+          "s": "c",
+          "t": "joinCode()"
+         },
+         {
+          "s": "",
+          "t": " the first time and store it. The engine refuses one that can be guessed ("
+         },
+         {
+          "s": "c",
+          "t": "false"
+         },
+         {
+          "s": "",
+          "t": " and "
+         },
+         {
+          "s": "c",
+          "t": "lastError()"
+         },
+         {
+          "s": "",
+          "t": "): it needs at least 20 characters, only digits and capital letters without I, L, O and U."
+         }
+        ],
+        [
+         {
+          "s": "b",
+          "t": "Relay server or local network."
+         },
+         {
+          "s": "",
+          "t": " With a relay server in the project (Project Settings, Game, Multiplayer) the join code alone finds the host, over the internet, and address and port are ignored. "
+         },
+         {
+          "s": "c",
+          "t": "host"
+         },
+         {
+          "s": "",
+          "t": " answers before the relay has taken the session: until then, and whenever the relay is lost, "
+         },
+         {
+          "s": "c",
+          "t": "lastError()"
+         },
+         {
+          "s": "",
+          "t": " says why nobody can join, so show the code once it is "
+         },
+         {
+          "s": "c",
+          "t": "\"\""
+         },
+         {
+          "s": "",
+          "t": ". Such a session is not on the LAN list. "
+         },
+         {
+          "s": "c",
+          "t": "setUseRelay(false)"
+         },
+         {
+          "s": "",
+          "t": " makes the next "
+         },
+         {
+          "s": "c",
+          "t": "host"
+         },
+         {
+          "s": "",
+          "t": ", "
+         },
+         {
+          "s": "c",
+          "t": "joinDirect"
+         },
+         {
+          "s": "",
+          "t": " and "
+         },
+         {
+          "s": "c",
+          "t": "joinLan"
+         },
+         {
+          "s": "",
+          "t": " go direct instead, without internet."
          }
         ],
         [
@@ -73014,16 +73114,23 @@
          },
          {
           "s": "",
-          "t": ". Time an attempt out yourself, as "
+          "t": ". An attempt nobody answers ends after the project's Timeout, one with a wrong code at once: status Failed, "
          },
          {
-          "h": "#ex-Net-Session-joinDirect",
-          "s": "l",
-          "t": "the lobby example"
+          "s": "c",
+          "t": "onDisconnected(Timeout)"
          },
          {
           "s": "",
-          "t": " does."
+          "t": " and the reason in "
+         },
+         {
+          "s": "c",
+          "t": "lastError()"
+         },
+         {
+          "s": "",
+          "t": "."
          }
         ],
         [
@@ -73092,6 +73199,16 @@
          {
           "s": "",
           "t": ", by which time the player's name is already empty."
+         }
+        ],
+        [
+         {
+          "s": "b",
+          "t": "Pause."
+         },
+         {
+          "s": "",
+          "t": " A session runs on real time: a pause or slow motion on one machine does not hold back what it sends and receives, and while a session runs the game does not pause when its window loses focus."
          }
         ]
        ],
@@ -73320,7 +73437,15 @@
          [
           {
            "s": "",
-           "t": "8 / 26 characters"
+           "t": "8 characters / the code given to "
+          },
+          {
+           "s": "c",
+           "t": "host"
+          },
+          {
+           "s": "",
+           "t": ", else 26 characters"
           }
          ],
          [
@@ -73355,13 +73480,13 @@
         {
          "label": "Lua",
          "lang": "lua",
-         "text": "local M = {}\nlocal PORT = 47824   -- the project's Default port. Fixed on purpose: nothing reads back a port the OS picked.\n\nfunction M.onInputPressed(self, player, action)\n    local S = Engine.Net.Session\n    if action == \"Host\" and S.status() == S.SessionStatus.Idle then\n        if S.host(PORT, \"Host\") then\n            Engine.Core.Log.info(\"Hosting. Join code: \" .. S.joinCode())\n        else\n            Engine.Core.Log.warning(\"Could not host: \" .. S.lastError())\n        end\n    end\nend\n\n-- Called by the join screen with what the player typed in.\nfunction M.join(self, address, code)\n    local S = Engine.Net.Session\n    S.leave()                                 -- a new attempt replaces an old one\n    if S.joinDirect(address, PORT, code, \"Guest\") then\n        self.waited = 0\n    end\nend\n\nfunction M.onTick(self, dt)\n    if self.waited == nil then return end\n    -- A wrong address or join code can keep the attempt at Connecting: give up after 10 s.\n    local S = Engine.Net.Session\n    self.waited = self.waited + dt\n    if S.status() == S.SessionStatus.Connecting and self.waited > 10 then\n        S.leave()\n        self.waited = nil\n        Engine.Core.Log.warning(\"No answer from the host. Check the address and the join code.\")\n    end\nend\n\nfunction M.onConnected(self)\n    self.waited = nil\n    Engine.Core.Log.info(\"Joined as \" .. Engine.Net.Session.localPlayer():name())\nend\n\nfunction M.onDisconnected(self, reason)\n    self.waited = nil\n    local kicked = reason == Engine.Net.Session.DisconnectReason.Kicked\n    Engine.Core.Log.warning((kicked and \"Kicked: \" or \"Out of the session: \") .. Engine.Net.Session.lastError())\nend\n\nfunction M.onPlayerJoined(self, player)   -- on the host\n    Engine.Core.Log.info(player:name() .. \" joined\")\nend\n\nreturn M",
+         "text": "local M = {}\nlocal PORT = 47824   -- the project's Default port. Fixed on purpose: nothing reads back a port the OS picked.\n\nfunction M.onInputPressed(self, player, action)\n    local S = Engine.Net.Session\n    if action == \"Host\" and S.status() == S.SessionStatus.Idle then\n        if S.host(PORT, \"Host\") then\n            Engine.Core.Log.info(\"Hosting. Join code: \" .. S.joinCode())\n        else\n            Engine.Core.Log.warning(\"Could not host: \" .. S.lastError())\n        end\n    end\nend\n\n-- Called by the join screen with what the player typed in.\nfunction M.join(self, address, code)\n    local S = Engine.Net.Session\n    S.leave()                                 -- a new attempt replaces an old one\n    if not S.joinDirect(address, PORT, code, \"Guest\") then\n        Engine.Core.Log.warning(\"Could not join: \" .. S.lastError())\n    end\nend\n\nfunction M.onConnected(self)\n    Engine.Core.Log.info(\"Joined as \" .. Engine.Net.Session.localPlayer():name())\nend\n\n-- Also when nobody answered or the code was wrong: lastError() says which.\nfunction M.onDisconnected(self, reason)\n    local kicked = reason == Engine.Net.Session.DisconnectReason.Kicked\n    Engine.Core.Log.warning((kicked and \"Kicked: \" or \"Out of the session: \") .. Engine.Net.Session.lastError())\nend\n\nfunction M.onPlayerJoined(self, player)   -- on the host\n    Engine.Core.Log.info(player:name() .. \" joined\")\nend\n\nreturn M",
          "title": "lobby.lua"
         },
         {
          "label": "Python",
          "lang": "python",
-         "text": "import Engine\n\nPORT = 47824   # the project's Default port. Fixed on purpose: nothing reads back a port the OS picked.\n\nclass Lobby(Engine.Scripting.Behavior):\n    waited = None\n\n    def onInputPressed(self, player, action):\n        S = Engine.Net.Session\n        if action == \"Host\" and S.status() == S.SessionStatus.Idle:\n            if S.host(PORT, \"Host\"):\n                Engine.Core.Log.info(\"Hosting. Join code: \" + S.joinCode())\n            else:\n                Engine.Core.Log.warning(\"Could not host: \" + S.lastError())\n\n    def join(self, address, code):\n        \"\"\"Called by the join screen with what the player typed in.\"\"\"\n        S = Engine.Net.Session\n        S.leave()                             # a new attempt replaces an old one\n        if S.joinDirect(address, PORT, code, \"Guest\"):\n            self.waited = 0.0\n\n    def onTick(self, dt):\n        if self.waited is None:\n            return\n        # A wrong address or join code can keep the attempt at Connecting: give up after 10 s.\n        S = Engine.Net.Session\n        self.waited += dt\n        if S.status() == S.SessionStatus.Connecting and self.waited > 10:\n            S.leave()\n            self.waited = None\n            Engine.Core.Log.warning(\"No answer from the host. Check the address and the join code.\")\n\n    def onConnected(self):\n        self.waited = None\n        Engine.Core.Log.info(\"Joined as \" + Engine.Net.Session.localPlayer().name())\n\n    def onDisconnected(self, reason):\n        self.waited = None\n        kicked = reason == Engine.Net.Session.DisconnectReason.Kicked\n        Engine.Core.Log.warning((\"Kicked: \" if kicked else \"Out of the session: \") + Engine.Net.Session.lastError())\n\n    def onPlayerJoined(self, player):   # on the host\n        Engine.Core.Log.info(player.name() + \" joined\")",
+         "text": "import Engine\n\nPORT = 47824   # the project's Default port. Fixed on purpose: nothing reads back a port the OS picked.\n\nclass Lobby(Engine.Scripting.Behavior):\n    def onInputPressed(self, player, action):\n        S = Engine.Net.Session\n        if action == \"Host\" and S.status() == S.SessionStatus.Idle:\n            if S.host(PORT, \"Host\"):\n                Engine.Core.Log.info(\"Hosting. Join code: \" + S.joinCode())\n            else:\n                Engine.Core.Log.warning(\"Could not host: \" + S.lastError())\n\n    def join(self, address, code):\n        \"\"\"Called by the join screen with what the player typed in.\"\"\"\n        S = Engine.Net.Session\n        S.leave()                             # a new attempt replaces an old one\n        if not S.joinDirect(address, PORT, code, \"Guest\"):\n            Engine.Core.Log.warning(\"Could not join: \" + S.lastError())\n\n    def onConnected(self):\n        Engine.Core.Log.info(\"Joined as \" + Engine.Net.Session.localPlayer().name())\n\n    def onDisconnected(self, reason):\n        # Also when nobody answered or the code was wrong: lastError() says which.\n        kicked = reason == Engine.Net.Session.DisconnectReason.Kicked\n        Engine.Core.Log.warning((\"Kicked: \" if kicked else \"Out of the session: \") + Engine.Net.Session.lastError())\n\n    def onPlayerJoined(self, player):   # on the host\n        Engine.Core.Log.info(player.name() + \" joined\")",
          "title": "lobby.py"
         }
        ]
@@ -73393,7 +73518,7 @@
          [
           {
            "s": "c",
-           "t": "host(port: int, displayName: string)"
+           "t": "host(port: int, displayName: string, joinCode: string)"
           }
          ],
          [
@@ -73414,7 +73539,41 @@
           },
           {
            "s": "",
-           "t": " too. Hosting again ends the running session first. Everyone who joins plays in YOUR world: the host decides what really happened.\nC++ "
+           "t": " too. Leave "
+          },
+          {
+           "h": "#Net-Session-joinCode",
+           "s": "l",
+           "t": "Join Code"
+          },
+          {
+           "s": "",
+           "t": " empty for a new one each time, or give one the players keep, so that a friend enters it once: at least 20 characters, only digits and capital letters without I, L, O and U, or hosting fails and "
+          },
+          {
+           "h": "#Net-Session-lastError",
+           "s": "l",
+           "t": "Session Error"
+          },
+          {
+           "s": "",
+           "t": " says so. Hosting again ends the running session first. Everyone who joins plays in YOUR world: the host decides what really happened. "
+          },
+          {
+           "s": "c",
+           "t": "joinCode"
+          },
+          {
+           "s": "",
+           "t": " may be left off. Store "
+          },
+          {
+           "s": "c",
+           "t": "Engine.Net.Session.joinCode()"
+          },
+          {
+           "s": "",
+           "t": " once and pass it from then on: the players enter it a single time.\nC++ "
           },
           {
            "s": "c",
@@ -73426,7 +73585,7 @@
           },
           {
            "s": "c",
-           "t": "Engine.Net.Session.host(port, displayName)"
+           "t": "Engine.Net.Session.host(port, displayName, joinCode)"
           },
           {
            "s": "",
@@ -73435,6 +73594,94 @@
           {
            "s": "i",
            "t": "Host Session"
+          },
+          {
+           "s": "",
+           "t": " · action"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "s": "c",
+           "t": "setUseRelay(use: bool)"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "—"
+          }
+         ],
+         [
+          {
+           "s": "",
+           "t": "Whether the next "
+          },
+          {
+           "h": "#Net-Session-host",
+           "s": "l",
+           "t": "Host Session"
+          },
+          {
+           "s": "",
+           "t": ", "
+          },
+          {
+           "h": "#Net-Session-joinDirect",
+           "s": "l",
+           "t": "Join By Address"
+          },
+          {
+           "s": "",
+           "t": " and "
+          },
+          {
+           "h": "#Net-Session-joinLan",
+           "s": "l",
+           "t": "Join LAN Session"
+          },
+          {
+           "s": "",
+           "t": " go through the project's relay server (Project Settings, Game, Multiplayer). On is the start value. Off connects directly: the session has a port on this machine and is announced on the local network, so "
+          },
+          {
+           "h": "#Net-Session-refreshLan",
+           "s": "l",
+           "t": "Refresh LAN Sessions"
+          },
+          {
+           "s": "",
+           "t": " finds it and no internet is needed. Stays until it is set again. Changes nothing in a project without a relay server. Read when a session is opened: call it before "
+          },
+          {
+           "s": "c",
+           "t": "host"
+          },
+          {
+           "s": "",
+           "t": " or a join. Kept until the game ends.\nC++ "
+          },
+          {
+           "s": "c",
+           "t": "Engine::Net::Session::setUseRelay"
+          },
+          {
+           "s": "",
+           "t": " · Lua/Python "
+          },
+          {
+           "s": "c",
+           "t": "Engine.Net.Session.setUseRelay(use)"
+          },
+          {
+           "s": "",
+           "t": " · HorizonCode "
+          },
+          {
+           "s": "i",
+           "t": "Set Use Relay"
           },
           {
            "s": "",
@@ -73467,7 +73714,16 @@
           },
           {
            "s": "",
-           "t": ". The code is not a password you can guess past: without the right one the connection never completes at all. Answers "
+           "t": ". The code is not a password you can guess past: without the right one the connection never completes. An attempt nobody answers, or one with a wrong code, ends in Failed, and "
+          },
+          {
+           "h": "#Net-Session-lastError",
+           "s": "l",
+           "t": "Session Error"
+          },
+          {
+           "s": "",
+           "t": " says which. Through a relay server only the code counts. Answers "
           },
           {
            "s": "c",
@@ -73483,7 +73739,23 @@
           },
           {
            "s": "",
-           "t": " for port 0 or above 65535. Time the attempt out yourself, as the example does.\nC++ "
+           "t": " for port 0 or above 65535, also when a relay server ignores the port. How it went comes with "
+          },
+          {
+           "s": "c",
+           "t": "onConnected"
+          },
+          {
+           "s": "",
+           "t": " or "
+          },
+          {
+           "s": "c",
+           "t": "onDisconnected"
+          },
+          {
+           "s": "",
+           "t": ".\nC++ "
           },
           {
            "s": "c",
@@ -73701,7 +73973,7 @@
          [
           {
            "s": "",
-           "t": "Why the last host or join attempt failed, in words meant for a player. Empty when nothing has failed. After a removal: “Removed from the session.” (anti-cheat on) or “Lost the connection to the host.”.\nC++ "
+           "t": "Why the last host or join attempt failed, in words meant for a player. Empty when nothing has failed. While you host through a relay server it says why nobody can join yet (the relay does not answer, or still holds a session with your code) and turns empty once they can. After a removal: “Removed from the session.” (anti-cheat on) or “Lost the connection to the host.”.\nC++ "
           },
           {
            "s": "c",
@@ -73789,7 +74061,15 @@
          [
           {
            "s": "",
-           "t": "The secret a joiner needs. Only the HOST gets it — on a client this is deliberately empty, so a client's own UI cannot hand out seats to a session it does not own. 26 characters.\nC++ "
+           "t": "The secret a joiner needs. Only the HOST gets it — on a client this is deliberately empty, so a client's own UI cannot hand out seats to a session it does not own. 26 characters, or the code given to "
+          },
+          {
+           "s": "c",
+           "t": "host"
+          },
+          {
+           "s": "",
+           "t": ".\nC++ "
           },
           {
            "s": "c",
@@ -74492,9 +74772,9 @@
        ]
       }
      ],
-     "eyebrow": "Net · 21 functions",
+     "eyebrow": "Net · 22 functions",
      "id": "Net-Session",
-     "text": "C++: Engine::Net::Session::<function> · Lua / Python: Engine.Net.Session.<function> Multiplayer: one machine hosts and is the authority, the others join as clients and play in the host's world. The session is here; who owns an entity and the replicated variables are Net.Replication, remote calls Net.Rpc. Players are Engine.Player handles, the same object the Gameplay functions and the input events hand out: player:name(), player:ping(), player:kick(reasonCode). The session's events reach every script: onSessionStarted(self), onSessionEnded(self), onConnected(self), onDisconnected(self, reason) (an Engine.Net.Session.DisconnectReason), onPlayerJoined(self, player), onPlayerLeft(self, player) and onLanSessionsChanged(self). Hosting. host(port, name) answers true once the socket is open; the status is Hosting at once and the host's scripts get onSessionStarted. Port 0 takes the project's Default port (Project Settings, Game, Multiplayer, 47824 in a new project). If that is 0 as well the system picks one, and nothing reads it back, so a game that tells joiners its port hosts on a fixed one. Hosting again while a session runs ends it first. Joining. joinDirect(address, port, code, name) answers true when the attempt has started (status Connecting); false for port 0 or above 65535, and joinLan for an index with no LAN entry. The client's scripts get onConnected once the whole world has arrived (status Joined), the host's get onPlayerJoined(player). Time an attempt out yourself, as the lobby example does. LAN browsing needs the system's permission to use the local network. Without it (macOS asks per application) every list stays empty; joinDirect keeps working. Leaving and being removed. leave() ends the session on this machine, sends onSessionEnded and puts the status back to Idle. A client that is removed or loses the host gets onDisconnected(reason) and status Failed, and no onSessionEnded. A kick with anti-cheat off only closes the connection, so the client sees a lost connection; with anti-cheat on it is told first and sees Kicked and “Removed from the session.”. The host's scripts get onPlayerLeft(player), by which time the player's name is already empty. Function Offline Host Client status Idle Hosting Connecting, then Joined; Failed after losing the host isAuthority / isClient true / false true / false false / true playerCount / playerAt 1 / this machine's player everybody, in join order 1: a client knows only itself playerName \"\" every player's only its own ping 0 round trip to each client, ms always 0 sessionId / joinCode \"\" 8 / 26 characters \"\" / \"\" Example: Net.Session.joinDirect lobby.lua local M = {}\nlocal PORT = 47824   -- the project's Default port. Fixed on purpose: nothing reads back a port the OS picked.\n\nfunction M.onInputPressed(self, player, action)\n    local S = Engine.Net.Session\n    if action == \"Host\" and S.status() == S.SessionStatus.Idle then\n        if S.host(PORT, \"Host\") then\n            Engine.Core.Log.info(\"Hosting. Join code: \" .. S.joinCode())\n        else\n            Engine.Core.Log.warning(\"Could not host: \" .. S.lastError())\n        end\n    end\nend\n\n-- Called by the join screen with what the player typed in.\nfunction M.join(self, address, code)\n    local S = Engine.Net.Session\n    S.leave()                                 -- a new attempt replaces an old one\n    if S.joinDirect(address, PORT, code, \"Guest\") then\n        self.waited = 0\n    end\nend\n\nfunction M.onTick(self, dt)\n    if self.waited == nil then return end\n    -- A wrong address or join code can keep the attempt at Connecting: give up after 10 s.\n    local S = Engine.Net.Session\n    self.waited = self.waited + dt\n    if S.status() == S.SessionStatus.Connecting and self.waited > 10 then\n        S.leave()\n        self.waited = nil\n        Engine.Core.Log.warning(\"No answer from the host. Check the address and the join code.\")\n    end\nend\n\nfunction M.onConnected(self)\n    self.waited = nil\n    Engine.Core.Log.info(\"Joined as \" .. Engine.Net.Session.localPlayer():name())\nend\n\nfunction M.onDisconnected(self, reason)\n    self.waited = nil\n    local kicked = reason == Engine.Net.Session.DisconnectReason.Kicked\n    Engine.Core.Log.warning((kicked and \"Kicked: \" or \"Out of the session: \") .. Engine.Net.Session.lastError())\nend\n\nfunction M.onPlayerJoined(self, player)   -- on the host\n    Engine.Core.Log.info(player:name() .. \" joined\")\nend\n\nreturn M lobby.py import Engine\n\nPORT = 47824   # the project's Default port. Fixed on purpose: nothing reads back a port the OS picked.\n\nclass Lobby(Engine.Scripting.Behavior):\n    waited = None\n\n    def onInputPressed(self, player, action):\n        S = Engine.Net.Session\n        if action == \"Host\" and S.status() == S.SessionStatus.Idle:\n            if S.host(PORT, \"Host\"):\n                Engine.Core.Log.info(\"Hosting. Join code: \" + S.joinCode())\n            else:\n                Engine.Core.Log.warning(\"Could not host: \" + S.lastError())\n\n    def join(self, address, code):\n        \"\"\"Called by the join screen with what the player typed in.\"\"\"\n        S = Engine.Net.Session\n        S.leave()                             # a new attempt replaces an old one\n        if S.joinDirect(address, PORT, code, \"Guest\"):\n            self.waited = 0.0\n\n    def onTick(self, dt):\n        if self.waited is None:\n            return\n        # A wrong address or join code can keep the attempt at Connecting: give up after 10 s.\n        S = Engine.Net.Session\n        self.waited += dt\n        if S.status() == S.SessionStatus.Connecting and self.waited > 10:\n            S.leave()\n            self.waited = None\n            Engine.Core.Log.warning(\"No answer from the host. Check the address and the join code.\")\n\n    def onConnected(self):\n        self.waited = None\n        Engine.Core.Log.info(\"Joined as \" + Engine.Net.Session.localPlayer().name())\n\n    def onDisconnected(self, reason):\n        self.waited = None\n        kicked = reason == Engine.Net.Session.DisconnectReason.Kicked\n        Engine.Core.Log.warning((\"Kicked: \" if kicked else \"Out of the session: \") + Engine.Net.Session.lastError())\n\n    def onPlayerJoined(self, player):   # on the host\n        Engine.Core.Log.info(player.name() + \" joined\") Function Returns Description host(port: int, displayName: string) ok: bool Opens a multiplayer session on this machine and makes it joinable. Port 0 takes the project's Default port (Project Settings, Game, Multiplayer), which is where the seats, the tick rate and the rest come from too. If that is 0 as well the system picks one, and no node reads it back, so a game that tells joiners its port hosts on a fixed one; hand them the Join Code too. Hosting again ends the running session first. Everyone who joins plays in YOUR world: the host decides what really happened.\nC++ Engine::Net::Session::host · Lua/Python Engine.Net.Session.host(port, displayName) · HorizonCode Host Session · action joinDirect(address: string, port: int, code: string, displayName: string) ok: bool Joins a session by address and port, with the host's Join Code. The code is not a password you can guess past: without the right one the connection never completes at all. Answers true when the attempt has started (status Connecting), false for port 0 or above 65535. Time the attempt out yourself, as the example does.\nC++ Engine::Net::Session::joinDirect · Lua/Python Engine.Net.Session.joinDirect(address, port, code, displayName) · HorizonCode Join By Address · action joinLan(index: int, code: string, displayName: string) ok: bool Joins the session at this index in the LAN list (Refresh LAN Sessions first). Same Join Code as a direct join. false when there is no entry at that index, which without the system's Local Network permission is always.\nC++ Engine::Net::Session::joinLan · Lua/Python Engine.Net.Session.joinLan(index, code, displayName) · HorizonCode Join LAN Session · action leave() — Leaves the session, or closes it if you are the host. Says goodbye rather than vanishing, so the others learn the seat is free now instead of in thirty seconds. Sends onSessionEnded on this machine. Offline it does nothing.\nC++ Engine::Net::Session::leave · Lua/Python Engine.Net.Session.leave() · HorizonCode Leave Session · action status() status: SessionStatus Idle, Hosting, Connecting, Joined or Failed. Joined means the whole world has arrived, not just the connection — a lobby screen may wait for it before it hands over to the game. After a kick or a lost host it stays Failed until the next leave or join.\nC++ Engine::Net::Session::status · Lua/Python Engine.Net.Session.status() · HorizonCode Session Status · query lastError() error: string Why the last host or join attempt failed, in words meant for a player. Empty when nothing has failed. After a removal: “Removed from the session.” (anti-cheat on) or “Lost the connection to the host.”.\nC++ Engine::Net::Session::lastError · Lua/Python Engine.Net.Session.lastError() · HorizonCode Session Error · query sessionId() sessionId: string This session's short id, for showing to somebody who is about to join. Only the host has it: empty on a client and outside a session.\nC++ Engine::Net::Session::sessionId · Lua/Python Engine.Net.Session.sessionId() · HorizonCode Session Id · query joinCode() code: string The secret a joiner needs. Only the HOST gets it — on a client this is deliberately empty, so a client's own UI cannot hand out seats to a session it does not own. 26 characters.\nC++ Engine::Net::Session::joinCode · Lua/Python Engine.Net.Session.joinCode() · HorizonCode Join Code · query refreshLan() — Starts listening for sessions announced on the local network, or starts over. Only game sessions are listed; an editor collaboration session on the same network is not one you can join. On LAN Sessions Changed fires when the list changes. Needs the system's Local Network permission, see Net.Session.\nC++ Engine::Net::Session::refreshLan · Lua/Python Engine.Net.Session.refreshLan() · HorizonCode Refresh LAN Sessions · action lanSessions() sessions: LanSession[] The sessions the LAN browser is hearing now, one LAN Session each. On LAN Sessions Changed says when to read it again.\nC++ Engine::Net::Session::lanSessions · Lua/Python Engine.Net.Session.lanSessions() · HorizonCode LAN Sessions · query lanSessionCount() count: int How many sessions the LAN browser is currently hearing. Zero right after Refresh is normal: announcements arrive a moment later.\nC++ Engine::Net::Session::lanSessionCount · Lua/Python Engine.Net.Session.lanSessionCount() · HorizonCode LAN Session Count · query lanSessionName(index: int) name: string The host's display name for the session at this index.\nC++ Engine::Net::Session::lanSessionName · Lua/Python Engine.Net.Session.lanSessionName(index) · HorizonCode LAN Session Name · query lanSessionPlayers(index: int) players: int How many players are in the session at this index, as it last announced itself.\nC++ Engine::Net::Session::lanSessionPlayers · Lua/Python Engine.Net.Session.lanSessionPlayers(index) · HorizonCode LAN Session Players · query isAuthority() isAuthority: bool Is THIS machine the one that decides? True on the host and true with no session at all — a single-player game is its own authority. Ask this before anything that changes the world: simulation only with Is Authority, display everywhere, intentions through the server.\nC++ Engine::Net::Session::isAuthority · Lua/Python Engine.Net.Session.isAuthority() · HorizonCode Is Authority · query isClient() isClient: bool Are we a client in somebody else's session? False offline, unlike Is Authority, because offline there is no host to be a client of.\nC++ Engine::Net::Session::isClient · Lua/Python Engine.Net.Session.isClient() · HorizonCode Is Client · query localPlayer() player: Player Our own player: the engine's Player object on this machine, on the host, on a client and offline alike. A remote player is a Player too, and a player is never reused, so a score kept under it stays the right one's.\nC++ Engine::Net::Session::localPlayer · Lua/Python Engine.Net.Session.localPlayer() · HorizonCode Local Player · query playerCount() count: int How many players the session are known HERE. On the host that is all of them; on a client it is 1 — itself — because nothing sends a client the list yet. 1 offline as well.\nC++ Engine::Net::Session::playerCount · Lua/Python Engine.Net.Session.playerCount() · HorizonCode Player Count · query playerAt(index: int) player: Player The index'th player, in join order. Not valid past the end, so a loop can stop on it. Only the host sees more than itself (see Player Count). On a client playerAt(0) is its own player.\nC++ Engine::Net::Session::playerAt · Lua/Python Engine.Net.Session.playerAt(index) · HorizonCode Player At · query playerName(player: Player) name: string The display name that player joined with. Empty for a player this machine does not know about — on a client that is everybody but itself. Inside onPlayerLeft the name is already gone.\nC++ Engine::Net::Session::playerName · Lua player:name(), Python player.name() · HorizonCode Player Name · query ping(player: Player) ms: float Round trip to that player in milliseconds, as the host measures it. 0 when there is nothing to measure: ourselves, a player nobody has timed yet, and every player on a client, which knows only itself.\nC++ Engine::Net::Session::ping · Lua player:ping(), Python player.ping() · HorizonCode Player Ping · query kick(player: Player, reasonCode: int) — Host only: remove a player from the session. Reason Code is your own number (0 when unwired). With anti-cheat on it takes the anti-cheat's path: the player is told, sees Kicked, and the code reaches the report's reason. Without, the connection is simply closed and the player sees a lost connection. With anti-cheat on, the kicked client's onCheatDetected report has level Confirmed, an empty rule and reasonCode as its reason.\nC++ Engine::Net::Session::kick · Lua player:kick(reasonCode), Python player.kick(reasonCode) · HorizonCode Kick From Session · action",
+     "text": "C++: Engine::Net::Session::<function> · Lua / Python: Engine.Net.Session.<function> Multiplayer: one machine hosts and is the authority, the others join as clients and play in the host's world. The session is here; who owns an entity and the replicated variables are Net.Replication, remote calls Net.Rpc. Players are Engine.Player handles, the same object the Gameplay functions and the input events hand out: player:name(), player:ping(), player:kick(reasonCode). The session's events reach every script: onSessionStarted(self), onSessionEnded(self), onConnected(self), onDisconnected(self, reason) (an Engine.Net.Session.DisconnectReason), onPlayerJoined(self, player), onPlayerLeft(self, player) and onLanSessionsChanged(self). Hosting. host(port, name, code) answers true once the socket is open; the status is Hosting at once and the host's scripts get onSessionStarted. Port 0 takes the project's Default port (Project Settings, Game, Multiplayer, 47824 in a new project). If that is 0 as well the system picks one, and nothing reads it back, so a game that tells joiners its port hosts on a fixed one. Hosting again while a session runs ends it first. The join code. Left off, every session gets a new one. A code the players keep, so that a friend enters it once, is the third argument: make it with joinCode() the first time and store it. The engine refuses one that can be guessed (false and lastError()): it needs at least 20 characters, only digits and capital letters without I, L, O and U. Relay server or local network. With a relay server in the project (Project Settings, Game, Multiplayer) the join code alone finds the host, over the internet, and address and port are ignored. host answers before the relay has taken the session: until then, and whenever the relay is lost, lastError() says why nobody can join, so show the code once it is \"\". Such a session is not on the LAN list. setUseRelay(false) makes the next host, joinDirect and joinLan go direct instead, without internet. Joining. joinDirect(address, port, code, name) answers true when the attempt has started (status Connecting); false for port 0 or above 65535, and joinLan for an index with no LAN entry. The client's scripts get onConnected once the whole world has arrived (status Joined), the host's get onPlayerJoined(player). An attempt nobody answers ends after the project's Timeout, one with a wrong code at once: status Failed, onDisconnected(Timeout) and the reason in lastError(). LAN browsing needs the system's permission to use the local network. Without it (macOS asks per application) every list stays empty; joinDirect keeps working. Leaving and being removed. leave() ends the session on this machine, sends onSessionEnded and puts the status back to Idle. A client that is removed or loses the host gets onDisconnected(reason) and status Failed, and no onSessionEnded. A kick with anti-cheat off only closes the connection, so the client sees a lost connection; with anti-cheat on it is told first and sees Kicked and “Removed from the session.”. The host's scripts get onPlayerLeft(player), by which time the player's name is already empty. Pause. A session runs on real time: a pause or slow motion on one machine does not hold back what it sends and receives, and while a session runs the game does not pause when its window loses focus. Function Offline Host Client status Idle Hosting Connecting, then Joined; Failed after losing the host isAuthority / isClient true / false true / false false / true playerCount / playerAt 1 / this machine's player everybody, in join order 1: a client knows only itself playerName \"\" every player's only its own ping 0 round trip to each client, ms always 0 sessionId / joinCode \"\" 8 characters / the code given to host, else 26 characters \"\" / \"\" Example: Net.Session.joinDirect lobby.lua local M = {}\nlocal PORT = 47824   -- the project's Default port. Fixed on purpose: nothing reads back a port the OS picked.\n\nfunction M.onInputPressed(self, player, action)\n    local S = Engine.Net.Session\n    if action == \"Host\" and S.status() == S.SessionStatus.Idle then\n        if S.host(PORT, \"Host\") then\n            Engine.Core.Log.info(\"Hosting. Join code: \" .. S.joinCode())\n        else\n            Engine.Core.Log.warning(\"Could not host: \" .. S.lastError())\n        end\n    end\nend\n\n-- Called by the join screen with what the player typed in.\nfunction M.join(self, address, code)\n    local S = Engine.Net.Session\n    S.leave()                                 -- a new attempt replaces an old one\n    if not S.joinDirect(address, PORT, code, \"Guest\") then\n        Engine.Core.Log.warning(\"Could not join: \" .. S.lastError())\n    end\nend\n\nfunction M.onConnected(self)\n    Engine.Core.Log.info(\"Joined as \" .. Engine.Net.Session.localPlayer():name())\nend\n\n-- Also when nobody answered or the code was wrong: lastError() says which.\nfunction M.onDisconnected(self, reason)\n    local kicked = reason == Engine.Net.Session.DisconnectReason.Kicked\n    Engine.Core.Log.warning((kicked and \"Kicked: \" or \"Out of the session: \") .. Engine.Net.Session.lastError())\nend\n\nfunction M.onPlayerJoined(self, player)   -- on the host\n    Engine.Core.Log.info(player:name() .. \" joined\")\nend\n\nreturn M lobby.py import Engine\n\nPORT = 47824   # the project's Default port. Fixed on purpose: nothing reads back a port the OS picked.\n\nclass Lobby(Engine.Scripting.Behavior):\n    def onInputPressed(self, player, action):\n        S = Engine.Net.Session\n        if action == \"Host\" and S.status() == S.SessionStatus.Idle:\n            if S.host(PORT, \"Host\"):\n                Engine.Core.Log.info(\"Hosting. Join code: \" + S.joinCode())\n            else:\n                Engine.Core.Log.warning(\"Could not host: \" + S.lastError())\n\n    def join(self, address, code):\n        \"\"\"Called by the join screen with what the player typed in.\"\"\"\n        S = Engine.Net.Session\n        S.leave()                             # a new attempt replaces an old one\n        if not S.joinDirect(address, PORT, code, \"Guest\"):\n            Engine.Core.Log.warning(\"Could not join: \" + S.lastError())\n\n    def onConnected(self):\n        Engine.Core.Log.info(\"Joined as \" + Engine.Net.Session.localPlayer().name())\n\n    def onDisconnected(self, reason):\n        # Also when nobody answered or the code was wrong: lastError() says which.\n        kicked = reason == Engine.Net.Session.DisconnectReason.Kicked\n        Engine.Core.Log.warning((\"Kicked: \" if kicked else \"Out of the session: \") + Engine.Net.Session.lastError())\n\n    def onPlayerJoined(self, player):   # on the host\n        Engine.Core.Log.info(player.name() + \" joined\") Function Returns Description host(port: int, displayName: string, joinCode: string) ok: bool Opens a multiplayer session on this machine and makes it joinable. Port 0 takes the project's Default port (Project Settings, Game, Multiplayer), which is where the seats, the tick rate and the rest come from too. If that is 0 as well the system picks one, and no node reads it back, so a game that tells joiners its port hosts on a fixed one; hand them the Join Code too. Leave Join Code empty for a new one each time, or give one the players keep, so that a friend enters it once: at least 20 characters, only digits and capital letters without I, L, O and U, or hosting fails and Session Error says so. Hosting again ends the running session first. Everyone who joins plays in YOUR world: the host decides what really happened. joinCode may be left off. Store Engine.Net.Session.joinCode() once and pass it from then on: the players enter it a single time.\nC++ Engine::Net::Session::host · Lua/Python Engine.Net.Session.host(port, displayName, joinCode) · HorizonCode Host Session · action setUseRelay(use: bool) — Whether the next Host Session, Join By Address and Join LAN Session go through the project's relay server (Project Settings, Game, Multiplayer). On is the start value. Off connects directly: the session has a port on this machine and is announced on the local network, so Refresh LAN Sessions finds it and no internet is needed. Stays until it is set again. Changes nothing in a project without a relay server. Read when a session is opened: call it before host or a join. Kept until the game ends.\nC++ Engine::Net::Session::setUseRelay · Lua/Python Engine.Net.Session.setUseRelay(use) · HorizonCode Set Use Relay · action joinDirect(address: string, port: int, code: string, displayName: string) ok: bool Joins a session by address and port, with the host's Join Code. The code is not a password you can guess past: without the right one the connection never completes. An attempt nobody answers, or one with a wrong code, ends in Failed, and Session Error says which. Through a relay server only the code counts. Answers true when the attempt has started (status Connecting), false for port 0 or above 65535, also when a relay server ignores the port. How it went comes with onConnected or onDisconnected.\nC++ Engine::Net::Session::joinDirect · Lua/Python Engine.Net.Session.joinDirect(address, port, code, displayName) · HorizonCode Join By Address · action joinLan(index: int, code: string, displayName: string) ok: bool Joins the session at this index in the LAN list (Refresh LAN Sessions first). Same Join Code as a direct join. false when there is no entry at that index, which without the system's Local Network permission is always.\nC++ Engine::Net::Session::joinLan · Lua/Python Engine.Net.Session.joinLan(index, code, displayName) · HorizonCode Join LAN Session · action leave() — Leaves the session, or closes it if you are the host. Says goodbye rather than vanishing, so the others learn the seat is free now instead of in thirty seconds. Sends onSessionEnded on this machine. Offline it does nothing.\nC++ Engine::Net::Session::leave · Lua/Python Engine.Net.Session.leave() · HorizonCode Leave Session · action status() status: SessionStatus Idle, Hosting, Connecting, Joined or Failed. Joined means the whole world has arrived, not just the connection — a lobby screen may wait for it before it hands over to the game. After a kick or a lost host it stays Failed until the next leave or join.\nC++ Engine::Net::Session::status · Lua/Python Engine.Net.Session.status() · HorizonCode Session Status · query lastError() error: string Why the last host or join attempt failed, in words meant for a player. Empty when nothing has failed. While you host through a relay server it says why nobody can join yet (the relay does not answer, or still holds a session with your code) and turns empty once they can. After a removal: “Removed from the session.” (anti-cheat on) or “Lost the connection to the host.”.\nC++ Engine::Net::Session::lastError · Lua/Python Engine.Net.Session.lastError() · HorizonCode Session Error · query sessionId() sessionId: string This session's short id, for showing to somebody who is about to join. Only the host has it: empty on a client and outside a session.\nC++ Engine::Net::Session::sessionId · Lua/Python Engine.Net.Session.sessionId() · HorizonCode Session Id · query joinCode() code: string The secret a joiner needs. Only the HOST gets it — on a client this is deliberately empty, so a client's own UI cannot hand out seats to a session it does not own. 26 characters, or the code given to host.\nC++ Engine::Net::Session::joinCode · Lua/Python Engine.Net.Session.joinCode() · HorizonCode Join Code · query refreshLan() — Starts listening for sessions announced on the local network, or starts over. Only game sessions are listed; an editor collaboration session on the same network is not one you can join. On LAN Sessions Changed fires when the list changes. Needs the system's Local Network permission, see Net.Session.\nC++ Engine::Net::Session::refreshLan · Lua/Python Engine.Net.Session.refreshLan() · HorizonCode Refresh LAN Sessions · action lanSessions() sessions: LanSession[] The sessions the LAN browser is hearing now, one LAN Session each. On LAN Sessions Changed says when to read it again.\nC++ Engine::Net::Session::lanSessions · Lua/Python Engine.Net.Session.lanSessions() · HorizonCode LAN Sessions · query lanSessionCount() count: int How many sessions the LAN browser is currently hearing. Zero right after Refresh is normal: announcements arrive a moment later.\nC++ Engine::Net::Session::lanSessionCount · Lua/Python Engine.Net.Session.lanSessionCount() · HorizonCode LAN Session Count · query lanSessionName(index: int) name: string The host's display name for the session at this index.\nC++ Engine::Net::Session::lanSessionName · Lua/Python Engine.Net.Session.lanSessionName(index) · HorizonCode LAN Session Name · query lanSessionPlayers(index: int) players: int How many players are in the session at this index, as it last announced itself.\nC++ Engine::Net::Session::lanSessionPlayers · Lua/Python Engine.Net.Session.lanSessionPlayers(index) · HorizonCode LAN Session Players · query isAuthority() isAuthority: bool Is THIS machine the one that decides? True on the host and true with no session at all — a single-player game is its own authority. Ask this before anything that changes the world: simulation only with Is Authority, display everywhere, intentions through the server.\nC++ Engine::Net::Session::isAuthority · Lua/Python Engine.Net.Session.isAuthority() · HorizonCode Is Authority · query isClient() isClient: bool Are we a client in somebody else's session? False offline, unlike Is Authority, because offline there is no host to be a client of.\nC++ Engine::Net::Session::isClient · Lua/Python Engine.Net.Session.isClient() · HorizonCode Is Client · query localPlayer() player: Player Our own player: the engine's Player object on this machine, on the host, on a client and offline alike. A remote player is a Player too, and a player is never reused, so a score kept under it stays the right one's.\nC++ Engine::Net::Session::localPlayer · Lua/Python Engine.Net.Session.localPlayer() · HorizonCode Local Player · query playerCount() count: int How many players the session are known HERE. On the host that is all of them; on a client it is 1 — itself — because nothing sends a client the list yet. 1 offline as well.\nC++ Engine::Net::Session::playerCount · Lua/Python Engine.Net.Session.playerCount() · HorizonCode Player Count · query playerAt(index: int) player: Player The index'th player, in join order. Not valid past the end, so a loop can stop on it. Only the host sees more than itself (see Player Count). On a client playerAt(0) is its own player.\nC++ Engine::Net::Session::playerAt · Lua/Python Engine.Net.Session.playerAt(index) · HorizonCode Player At · query playerName(player: Player) name: string The display name that player joined with. Empty for a player this machine does not know about — on a client that is everybody but itself. Inside onPlayerLeft the name is already gone.\nC++ Engine::Net::Session::playerName · Lua player:name(), Python player.name() · HorizonCode Player Name · query ping(player: Player) ms: float Round trip to that player in milliseconds, as the host measures it. 0 when there is nothing to measure: ourselves, a player nobody has timed yet, and every player on a client, which knows only itself.\nC++ Engine::Net::Session::ping · Lua player:ping(), Python player.ping() · HorizonCode Player Ping · query kick(player: Player, reasonCode: int) — Host only: remove a player from the session. Reason Code is your own number (0 when unwired). With anti-cheat on it takes the anti-cheat's path: the player is told, sees Kicked, and the code reaches the report's reason. Without, the connection is simply closed and the player sees a lost connection. With anti-cheat on, the kicked client's onCheatDetected report has level Confirmed, an empty rule and reasonCode as its reason.\nC++ Engine::Net::Session::kick · Lua player:kick(reasonCode), Python player.kick(reasonCode) · HorizonCode Kick From Session · action",
      "title": "Net.Session"
     },
     {
@@ -76284,7 +76564,23 @@
         },
         {
          "s": "",
-         "t": ", entities and players cross. Inside a delivered call "
+         "t": ", entities and players cross, and lists of one kind of them. A Lua string crosses byte for byte (up to 65535, so "
+        },
+        {
+         "s": "c",
+         "t": "string.pack"
+        },
+        {
+         "s": "",
+         "t": " works) and stays a string even when it reads "
+        },
+        {
+         "s": "c",
+         "t": "\"1337\""
+        },
+        {
+         "s": "",
+         "t": "; whole and broken numbers in one Lua list all arrive as floats. A function that takes a number refuses a string of digits. Inside a delivered call "
         },
         {
          "s": "c",
@@ -76849,7 +77145,7 @@
      ],
      "eyebrow": "Net · 5 functions",
      "id": "Net-Rpc",
-     "text": "C++: Engine::Net::Rpc::<function> · Lua / Python: Engine.Net.Rpc.<function> Run a function of the class on an entity on another machine. Fire and forget: nothing comes back. The receiver is the first frontend on that entity that has the function: its class (HorizonCode, or a native class through EntityObject::onRemoteCall), then its Lua or Python script. From a script the calls are also the entity's net() view, and take the remote function's arguments after its name, as many as it takes: self.entity:net():callServer(\"open\", 5, Engine.Vec3(1, 2, 3)). Numbers, booleans, strings, Engine.Vec3, entities and players cross. Inside a delivered call sender() is the Player who asked. Nothing runs locally in a script. Offline and on the host, callServer, callClient to the host's own player and the host's own share of callAllClients run on the entity's class only. A Lua or Python method is not called and the function answers false, for callAllClients even though the clients were sent the call. On the host, call your own method directly (lever example). Who may call. A client may call the entities it owns, plus functions opened with setAllowAnyClient (or Any Client on a HorizonCode function header). Anything else the host drops, while the client's callServer still answered true; with anti-cheat on it is a Hard report and the caller is removed at once. setAllowAnyClient lasts for one session and answers false offline, so call it in onSessionStarted. The host accepts up to 60 calls per second from one client, averaged over 2 seconds; more are dropped (the default, the Multiplayer page of Project Settings changes it). Example: Net.Rpc.setAllowAnyClient lever.lua local M = {}\n\nfunction M.onBeginPlay(self)\n    self.entity:net():declareVariableBool(\"open\", false, true)\nend\n\n-- Per session: the functions any client may call start empty with every session.\nfunction M.onSessionStarted(self)\n    -- The lever belongs to nobody. Without this only its owner could pull it,\n    -- and a refused call counts against the caller as cheating.\n    self.entity:net():setAllowAnyClient(\"pull\")\nend\n\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Interact\" then return end\n    if Engine.Net.Session.isAuthority() then\n        self:pull()        -- host or offline: callServer would reach only a class here, not this script\n    else\n        self.entity:net():callServer(\"pull\")\n    end\nend\n\n-- Runs on the host, whoever asked.\nfunction M.pull(self)\n    local who = Engine.Net.Rpc.sender()       -- id 0: the host pulled it itself\n    local net = self.entity:net()\n    local open = not net:variableBool(\"open\")\n    net:setVariableBool(\"open\", open)\n    local name = who.id ~= 0 and who:name() or \"The host\"\n    Engine.Core.Log.info(name .. (open and \" opened\" or \" closed\") .. \" the gate\")\nend\n\nfunction M.onRep_open(self, old)\n    Engine.Core.Log.info(self.entity:net():variableBool(\"open\") and \"gate opens\" or \"gate closes\")\nend\n\nreturn M lever.py import Engine\n\nclass Lever(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.entity.net().declareVariableBool(\"open\", False, True)\n\n    def onSessionStarted(self):\n        # Per session: the functions any client may call start empty with every session.\n        # The lever belongs to nobody. Without this only its owner could pull it,\n        # and a refused call counts against the caller as cheating.\n        self.entity.net().setAllowAnyClient(\"pull\")\n\n    def onInputPressed(self, player, action):\n        if action != \"Interact\":\n            return\n        if Engine.Net.Session.isAuthority():\n            self.pull()        # host or offline: callServer would reach only a class here, not this script\n        else:\n            self.entity.net().callServer(\"pull\")\n\n    def pull(self):\n        \"\"\"Runs on the host, whoever asked.\"\"\"\n        who = Engine.Net.Rpc.sender()          # 0: the host pulled it itself\n        net = self.entity.net()\n        is_open = not net.variableBool(\"open\")\n        net.setVariableBool(\"open\", is_open)\n        name = who.name() if who else \"The host\"\n        Engine.Core.Log.info(name + (\" opened\" if is_open else \" closed\") + \" the gate\")\n\n    def onRep_open(self, old):\n        Engine.Core.Log.info(\"gate opens\" if self.entity.net().variableBool(\"open\") else \"gate closes\") Function Returns Description callServer(entity, function, …) ok: Bool Ask the HOST to run a function on this entity. The ordinary way to say \"I pulled the lever\": a client may not change the world, so it asks. Nothing comes back — a remote call has no return value. Allowed for the entity you own, or for a function whose header has Any Client ticked; anything else the host drops, and with anti-cheat on it is a Hard report that removes the caller. Offline and on the host it runs here, on the entity's HorizonCode class, so a graph works in single player; a Lua or Python method is not reached that way. In Lua and Python the arguments after function are passed on as the remote function's arguments, as many as it takes (see Net.Rpc). On a client true means sent, also for a call the host then refuses.\nC++ Engine::Net::Rpc::callServer · Lua entity:net():callServer(function), Python entity.net().callServer(function) · HorizonCode Call Server · action · entity is Self in HorizonCode callClient(player, entity, function, …) ok: Bool Host only: run a function on ONE player's machine — the hit marker, the message only they should see. Addressed by Player. Nothing comes back. In Lua and Python the arguments after function are passed on as the remote function's arguments, as many as it takes. On a client, and for the host's own player, it runs here, on the entity's class only: a Lua or Python method is not reached and the answer is false.\nC++ Engine::Net::Rpc::callClient · Lua/Python Engine.Net.Rpc.callClient(player, entity, function) · HorizonCode Call Client · action callAllClients(entity, function, …) ok: Bool Host only: run a function on EVERY machine, including this one — the round-over horn, the explosion everybody sees. Nothing comes back. Here on the host only the entity's HorizonCode class runs it (a Lua or Python method is not reached, and the result is then false although the clients were sent the call). In Lua and Python the arguments after function are passed on as the remote function's arguments, as many as it takes. On a client nothing is sent: it runs here, on the entity's class only.\nC++ Engine::Net::Rpc::callAllClients · Lua entity:net():callAllClients(function), Python entity.net().callAllClients(function) · HorizonCode Call All Clients · action · entity is Self in HorizonCode setAllowAnyClient(entity: Entity, function: string) ok: bool Let any client call that function on this entity, not just its owner. For Lua, Python and C++ classes, which have no function header to tick. A door belongs to nobody, so without this nobody could open it. Lasts one session: call it in onSessionStarted. false offline and for an empty name. See Net.Rpc.\nC++ Engine::Net::Rpc::setAllowAnyClient · Lua entity:net():setAllowAnyClient(function), Python entity.net().setAllowAnyClient(function) · HorizonCode Allow Any Client · action · entity is Self in HorizonCode sender() player: Player Which player asked for the call being handled right now, as Player Name and Kick From Session take it. Not valid at any other moment.\nC++ Engine::Net::Rpc::sender · Lua/Python Engine.Net.Rpc.sender() · HorizonCode Call Sender · query",
+     "text": "C++: Engine::Net::Rpc::<function> · Lua / Python: Engine.Net.Rpc.<function> Run a function of the class on an entity on another machine. Fire and forget: nothing comes back. The receiver is the first frontend on that entity that has the function: its class (HorizonCode, or a native class through EntityObject::onRemoteCall), then its Lua or Python script. From a script the calls are also the entity's net() view, and take the remote function's arguments after its name, as many as it takes: self.entity:net():callServer(\"open\", 5, Engine.Vec3(1, 2, 3)). Numbers, booleans, strings, Engine.Vec3, entities and players cross, and lists of one kind of them. A Lua string crosses byte for byte (up to 65535, so string.pack works) and stays a string even when it reads \"1337\"; whole and broken numbers in one Lua list all arrive as floats. A function that takes a number refuses a string of digits. Inside a delivered call sender() is the Player who asked. Nothing runs locally in a script. Offline and on the host, callServer, callClient to the host's own player and the host's own share of callAllClients run on the entity's class only. A Lua or Python method is not called and the function answers false, for callAllClients even though the clients were sent the call. On the host, call your own method directly (lever example). Who may call. A client may call the entities it owns, plus functions opened with setAllowAnyClient (or Any Client on a HorizonCode function header). Anything else the host drops, while the client's callServer still answered true; with anti-cheat on it is a Hard report and the caller is removed at once. setAllowAnyClient lasts for one session and answers false offline, so call it in onSessionStarted. The host accepts up to 60 calls per second from one client, averaged over 2 seconds; more are dropped (the default, the Multiplayer page of Project Settings changes it). Example: Net.Rpc.setAllowAnyClient lever.lua local M = {}\n\nfunction M.onBeginPlay(self)\n    self.entity:net():declareVariableBool(\"open\", false, true)\nend\n\n-- Per session: the functions any client may call start empty with every session.\nfunction M.onSessionStarted(self)\n    -- The lever belongs to nobody. Without this only its owner could pull it,\n    -- and a refused call counts against the caller as cheating.\n    self.entity:net():setAllowAnyClient(\"pull\")\nend\n\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Interact\" then return end\n    if Engine.Net.Session.isAuthority() then\n        self:pull()        -- host or offline: callServer would reach only a class here, not this script\n    else\n        self.entity:net():callServer(\"pull\")\n    end\nend\n\n-- Runs on the host, whoever asked.\nfunction M.pull(self)\n    local who = Engine.Net.Rpc.sender()       -- id 0: the host pulled it itself\n    local net = self.entity:net()\n    local open = not net:variableBool(\"open\")\n    net:setVariableBool(\"open\", open)\n    local name = who.id ~= 0 and who:name() or \"The host\"\n    Engine.Core.Log.info(name .. (open and \" opened\" or \" closed\") .. \" the gate\")\nend\n\nfunction M.onRep_open(self, old)\n    Engine.Core.Log.info(self.entity:net():variableBool(\"open\") and \"gate opens\" or \"gate closes\")\nend\n\nreturn M lever.py import Engine\n\nclass Lever(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.entity.net().declareVariableBool(\"open\", False, True)\n\n    def onSessionStarted(self):\n        # Per session: the functions any client may call start empty with every session.\n        # The lever belongs to nobody. Without this only its owner could pull it,\n        # and a refused call counts against the caller as cheating.\n        self.entity.net().setAllowAnyClient(\"pull\")\n\n    def onInputPressed(self, player, action):\n        if action != \"Interact\":\n            return\n        if Engine.Net.Session.isAuthority():\n            self.pull()        # host or offline: callServer would reach only a class here, not this script\n        else:\n            self.entity.net().callServer(\"pull\")\n\n    def pull(self):\n        \"\"\"Runs on the host, whoever asked.\"\"\"\n        who = Engine.Net.Rpc.sender()          # 0: the host pulled it itself\n        net = self.entity.net()\n        is_open = not net.variableBool(\"open\")\n        net.setVariableBool(\"open\", is_open)\n        name = who.name() if who else \"The host\"\n        Engine.Core.Log.info(name + (\" opened\" if is_open else \" closed\") + \" the gate\")\n\n    def onRep_open(self, old):\n        Engine.Core.Log.info(\"gate opens\" if self.entity.net().variableBool(\"open\") else \"gate closes\") Function Returns Description callServer(entity, function, …) ok: Bool Ask the HOST to run a function on this entity. The ordinary way to say \"I pulled the lever\": a client may not change the world, so it asks. Nothing comes back — a remote call has no return value. Allowed for the entity you own, or for a function whose header has Any Client ticked; anything else the host drops, and with anti-cheat on it is a Hard report that removes the caller. Offline and on the host it runs here, on the entity's HorizonCode class, so a graph works in single player; a Lua or Python method is not reached that way. In Lua and Python the arguments after function are passed on as the remote function's arguments, as many as it takes (see Net.Rpc). On a client true means sent, also for a call the host then refuses.\nC++ Engine::Net::Rpc::callServer · Lua entity:net():callServer(function), Python entity.net().callServer(function) · HorizonCode Call Server · action · entity is Self in HorizonCode callClient(player, entity, function, …) ok: Bool Host only: run a function on ONE player's machine — the hit marker, the message only they should see. Addressed by Player. Nothing comes back. In Lua and Python the arguments after function are passed on as the remote function's arguments, as many as it takes. On a client, and for the host's own player, it runs here, on the entity's class only: a Lua or Python method is not reached and the answer is false.\nC++ Engine::Net::Rpc::callClient · Lua/Python Engine.Net.Rpc.callClient(player, entity, function) · HorizonCode Call Client · action callAllClients(entity, function, …) ok: Bool Host only: run a function on EVERY machine, including this one — the round-over horn, the explosion everybody sees. Nothing comes back. Here on the host only the entity's HorizonCode class runs it (a Lua or Python method is not reached, and the result is then false although the clients were sent the call). In Lua and Python the arguments after function are passed on as the remote function's arguments, as many as it takes. On a client nothing is sent: it runs here, on the entity's class only.\nC++ Engine::Net::Rpc::callAllClients · Lua entity:net():callAllClients(function), Python entity.net().callAllClients(function) · HorizonCode Call All Clients · action · entity is Self in HorizonCode setAllowAnyClient(entity: Entity, function: string) ok: bool Let any client call that function on this entity, not just its owner. For Lua, Python and C++ classes, which have no function header to tick. A door belongs to nobody, so without this nobody could open it. Lasts one session: call it in onSessionStarted. false offline and for an empty name. See Net.Rpc.\nC++ Engine::Net::Rpc::setAllowAnyClient · Lua entity:net():setAllowAnyClient(function), Python entity.net().setAllowAnyClient(function) · HorizonCode Allow Any Client · action · entity is Self in HorizonCode sender() player: Player Which player asked for the call being handled right now, as Player Name and Kick From Session take it. Not valid at any other moment.\nC++ Engine::Net::Rpc::sender · Lua/Python Engine.Net.Rpc.sender() · HorizonCode Call Sender · query",
      "title": "Net.Rpc"
     },
     {

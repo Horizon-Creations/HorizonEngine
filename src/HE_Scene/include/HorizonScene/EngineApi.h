@@ -1911,8 +1911,12 @@ namespace net {
     // be 0 and then means "let the OS choose"). Everything else — seats, tick
     // rate, prediction bounds, LAN announce — comes from the project's
     // Multiplayer page through NetGameSession::defaultHostOptions; displayName
-    // is what the others see.
-    bool        host(Ctx&, int port, const std::string& displayName);
+    // is what the others see. `joinCode` empty = a generated one; one the players
+    // keep must be as strong (SecureTransport::isUsableJoinSecret), or hosting
+    // fails with lastError.
+    bool        host(Ctx&, int port, const std::string& displayName, const std::string& joinCode = {});
+    // Whether the project's relay server is used from the next host / join on.
+    void        setUseRelay(Ctx&, bool use);
     // Join by address. `code` is the host's join secret — without it the crypto
     // handshake never completes, so a wrong one is a failure to connect and not
     // a refusal anybody can read.

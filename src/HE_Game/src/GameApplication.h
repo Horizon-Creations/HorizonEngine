@@ -318,6 +318,7 @@ private:
     // editor window loses focus constantly, and a PIE session that froze every
     // time you clicked the Details panel would be unusable.
     bool m_pauseOnFocusLoss = true;
+    bool m_focusLost        = false;   // since the last SDL focus event
 
     std::unique_ptr<ScriptContext> m_scriptContext; // ECS Lua/Python scripts (null until OnInit)
     std::unordered_map<uint32_t, ScriptEngine::InstanceId> m_scriptInstances; // entity → instance

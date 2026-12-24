@@ -1505,6 +1505,14 @@ void GameApplication::OnInit()
 	m_world->setScriptRuntime(&m_gameInstance.runtime());
 	m_world->setWidgetManager(&m_widgets);   // borrow the app-level UI
 
+	// What a session needs, before the first script runs: one that hosts in its
+	// onBeginPlay replicates this world and goes by the project's Multiplayer page
+	// (plan §8.4: port, seats, relay), read out of the same
+	// Config/ProjectSettings.json as the window title and the physics rate.
+	m_netSession.setWorld(m_world.get());
+	m_netSession.setProjectDefaults(m_projectSettings.multiplayer);
+	m_netSession.setProjectAntiCheat(m_projectSettings.antiCheat);   // the Anti-Cheat page's switch
+
 	// GameInstance OnInit fires before any scene. Its UI (m_widgets) and objects
 	// are app-level, so they're up from frame one and survive scene loads.
 	splashStatus("Loading the scene", 0.40f);
@@ -1651,13 +1659,6 @@ void GameApplication::OnInit()
 	// LAST in OnInit: --host / --join open a session, and a session's registry
 	// walk registers the scene's replicated entities — which needs the scene to
 	// exist and its classes to be running. Everything above is that scene.
-	m_netSession.setWorld(m_world.get());
-	// The project's Multiplayer page (plan §8.4), read out of the same
-	// Config/ProjectSettings.json the window title and the physics rate come
-	// from — so a packaged game hosts on the port its author chose without a
-	// command line saying so.
-	m_netSession.setProjectDefaults(m_projectSettings.multiplayer);
-	m_netSession.setProjectAntiCheat(m_projectSettings.antiCheat);   // the Anti-Cheat page's switch
 	applyNetLaunchArguments();
 }
 
@@ -1926,34 +1927,12 @@ void GameApplication::dispatchNetEvents()
 		NetEvents::dispatch(ev, &m_gameInstance.runtime(), m_world.get(),
 		                    m_scriptContext.get(), &m_scriptInstances);
 
-	// OnRep, after the session events and still before the script tick (plan
-	// §6.4). Only a client ever has any: the replicator queues nothing on the
-	// authority, which set the value itself.
-	if (PropertyReplicator* props = m_netSession.properties())
-	{
-		PropertyReplicator::Notification rep;
-		while (props->takeNotification(rep))
-			NetEvents::dispatchRep(rep, &m_gameInstance.runtime(),
-			                       m_entityHost.instanceOf(rep.entity),
-			                       m_scriptContext.get(), &m_scriptInstances);
-	}
-
-	// ── Remote calls, after OnRep and still before the script tick ──
-	// The router only QUEUES what arrived (plan §7.2); this is the loop that
-	// runs it. Without it every call would pass all four of the host's checks,
-	// be accepted, and then sit in the queue forever — the one failure the
-	// tests cannot see, because their harness drains it themselves.
-	//
-	// After OnRep deliberately: a handler triggered from another machine should
-	// see the values that arrived in the same frame, not the previous frame's.
-	if (RpcRouter* rpc = m_netSession.rpc())
-	{
-		RpcRouter::Call call;
-		while (rpc->takeCall(call))
-			NetEvents::dispatchRpc(call, &m_gameInstance.runtime(),
-			                       m_entityHost.instanceOf(call.entity),
-			                       m_scriptContext.get(), &m_scriptInstances);
-	}
+	// OnRep and the remote calls, after the session events and still before the
+	// script tick (plan §6.4, §7.2). Without this line every call would pass all
+	// four of the host's checks, be accepted, and then sit in the queue forever.
+	NetEvents::drain(m_netSession, &m_gameInstance.runtime(),
+	                 [this](Entity e) { return m_entityHost.instanceOf(e); },
+	                 m_scriptContext.get(), &m_scriptInstances);
 }
 
 void GameApplication::applyNetLaunchArguments()
@@ -2089,17 +2068,22 @@ void GameApplication::swapToWorld(std::unique_ptr<HorizonWorld> newWorld, const 
 	// can alias a different entity in the new one. So the session is ended
 	// rather than carried across — a visible, explainable outcome instead of
 	// two peers quietly disagreeing about what net id 12 is.
-	if (m_netSession.isActive())
+	//
+	// A FAILED one too: until somebody leaves it, it is still there with its
+	// pointers into the old world, and update() keeps following them.
+	if (m_netSession.status() != NetGameSession::Status::Idle)
 	{
-		HE_LOG_WARN(Replication, "%s",
-		            "Scene switch during a session: the session is ended. Carrying one "
-		            "across a scene change is not built yet (plan §5.5).");
+		if (m_netSession.isActive())
+			HE_LOG_WARN(Replication, "%s",
+			            "Scene switch during a session: the session is ended. Carrying one "
+			            "across a scene change is not built yet (plan §5.5).");
 		m_netSession.leave();
 		dispatchNetEvents();
 	}
 
 	// Swap + bring the new scene up exactly like OnInit does for the startup scene.
 	m_world = std::move(newWorld);
+	m_netSession.setWorld(m_world.get());    // before the scripts below: one may host in its onBeginPlay
 	m_camSweep = {};
 	m_world->setWidgetManager(&m_widgets);   // keep the app-level UI on the new world
 	m_world->setScriptRuntime(&m_gameInstance.runtime());
@@ -3002,20 +2986,18 @@ bool GameApplication::OnEvent(const SDL_Event& event)
 	// (open its own menu, mute the mixer). The reason is its own channel, so a
 	// script that resumes while the window is still in the background does not
 	// accidentally lift this one, and this one does not lift the script's.
+	// The reason itself is set in OnRender, from m_focusLost.
 	if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
 	{
+		m_focusLost = false;
 		if (m_gameInstance.setWindowFocus(true))
 			PlatformEvents::focusChanged(true, m_scriptContext.get(), &m_scriptInstances);
-		// Resumed unconditionally, not only when m_pauseOnFocusLoss is set:
-		// resuming a reason nobody set is a no-op, and the alternative is a game
-		// stuck paused forever if the switch is ever flipped off mid-flight.
-		HE::impl::time::resume(HE::impl::time::PauseReason::FocusLost);
 	}
 	else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
 	{
+		m_focusLost = true;
 		if (m_gameInstance.setWindowFocus(false))
 			PlatformEvents::focusChanged(false, m_scriptContext.get(), &m_scriptInstances);
-		if (m_pauseOnFocusLoss) HE::impl::time::pause(HE::impl::time::PauseReason::FocusLost);
 	}
 
 	// The desktop switched between light and dark while we were running. An
@@ -3446,6 +3428,14 @@ void GameApplication::OnRender(float deltaTime)
 	}
 #endif
 
+	// The FocusLost pause. Not in a session: the others play on, and a host that
+	// Alt+Tabs to send its join code would stop the world for all of them. Asked
+	// every frame because a session can also end with the window in the background.
+	if (m_focusLost && m_pauseOnFocusLoss && !m_netSession.isActive())
+		HE::impl::time::pause(HE::impl::time::PauseReason::FocusLost);
+	else
+		HE::impl::time::resume(HE::impl::time::PauseReason::FocusLost);
+
 	// Feed the per-frame engine clock + input snapshot so time.*/input.* nodes and
 	// scripts read fresh values this frame (before the ECS/script updates below).
 	HE::impl::time::advance(deltaTime);
@@ -3671,8 +3661,11 @@ void GameApplication::OnRender(float deltaTime)
 	// and a host's incoming input are both INPUTS to this frame, so they belong
 	// in front of everything that reads world state. Inert and nearly free while
 	// no session is open, which is every single-player frame ever run.
+	// Real time: the others' clocks do not stop with ours. On gameDt a pause or
+	// slow motion here held back the snapshots and the calls-per-second window,
+	// so a host in a pause refused every client's calls after two seconds' worth.
 	m_netSession.setWorld(m_world.get());
-	m_netSession.update(gameDt);
+	m_netSession.update(deltaTime);
 
 	MouseFrame playerMouse = input().mouse();
 	// …except while a rebind listens: a settings menu is UI-only by nature and

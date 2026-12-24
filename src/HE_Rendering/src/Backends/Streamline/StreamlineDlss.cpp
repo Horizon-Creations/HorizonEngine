@@ -19,7 +19,11 @@
 #include <sl_security.h>
 #endif
 
+#include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_stdinc.h>
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +35,57 @@ StreamlineDlss& StreamlineDlss::instance()
 {
     static StreamlineDlss s;
     return s;
+}
+
+// ── The start (DlssStart.h) ─────────────────────────────────────────────────────────────────────────────────────────────
+struct StreamlineDlss::Late
+{
+    dlssstart::Job        job;
+    StreamlineDlss        next;     // what the thread works on: nobody else touches it until takeOver()
+    dlssstart::Key        key;
+    dlssstart::Memo       memo;     // the remembered answer (known) or an empty one; the main thread's
+    bool                  known = false;
+    dlssstart::Memo       result;   // ... as the thread leaves it
+    std::filesystem::path file;
+};
+StreamlineDlss::Late& StreamlineDlss::late()
+{
+    static Late* l = new Late;   // never destroyed: a process that ends without shutdown() may still have the thread
+    return *l;
+}
+
+StreamlineDlss::StopOnFailure::~StopOnFailure() { if (on) late().job.stop(); }
+
+bool StreamlineDlss::starting() const { return late().job.running(); }
+void StreamlineDlss::cancelStart() { late().job.cancel(); }
+
+bool StreamlineDlss::supported() const { return starting() ? late().memo.supported : m_available; }
+bool StreamlineDlss::supportsReflex() const { return starting() ? late().memo.reflex : m_reflex; }
+int  StreamlineDlss::maxFrameGen() const { return starting() ? late().memo.frameGenMax : m_available && m_fgAvailable ? m_fgMax : 1; }
+bool StreamlineDlss::supportsFrameGenDynamic() const
+{
+    return maxFrameGen() > 1 && (starting() ? late().memo.frameGenDynamic : m_fgDynamic);
+}
+
+bool StreamlineDlss::takeOver()
+{
+    Late& l = late();
+    if (!l.job.take()) return false;
+    const int  wanted    = m_reflexWanted;   // what the game asked for meanwhile
+    const bool suspended = m_latencySuspended;
+    *this = l.next;
+    m_reflexWanted     = wanted;
+    m_latencySuspended = suspended;
+    l.memo = l.result;
+    return true;
+}
+
+void StreamlineDlss::fillMemo(dlssstart::Memo& m) const
+{
+    m.supported       = m_available;
+    m.reflex          = m_reflex;
+    m.frameGenMax     = m_available && m_fgAvailable ? m_fgMax : 1;
+    m.frameGenDynamic = m.frameGenMax > 1 && m_fgDynamic;
 }
 
 #ifdef HE_HAVE_STREAMLINE
@@ -119,31 +174,195 @@ const char* resultName(sl::Result r)
 } // namespace
 #endif
 
+#ifdef HE_HAVE_STREAMLINE
+namespace
+{
+// Beside the module this code is in (editor: beside the exe; game: beside HorizonEngine.dll), as FSR's loader.
+std::wstring moduleDir()
+{
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&StreamlineDlss::instance), &self);
+    wchar_t mod[MAX_PATH] = {};
+    GetModuleFileNameW(self, mod, MAX_PATH);
+    const std::wstring dir(mod);
+    return dir.substr(0, dir.find_last_of(L"\\/"));
+}
+// Why Streamline is not to be loaded at all; nullptr when it may be.
+const char* leftOut()
+{
+    if (const char* e = std::getenv("HE_DLSS"); e && *e == '0') return "HE_DLSS=0, DLSS off";
+    if (GetFileAttributesW((moduleDir() + L"\\sl.interposer.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
+        return "DLSS unavailable (sl.interposer.dll not beside the engine)";
+    return nullptr;
+}
+bool frameGenAsked(StreamlineDlss::Api api)
+{
+    // D3D11: DLSS only (Streamline's DLSS-G is D3D12 / Vulkan; Reflex there is left out with it).
+    const char* e = std::getenv("HE_DLSS_FG");
+    return api != StreamlineDlss::Api::D3D11 && !(e && *e == '0');
+}
+const char* apiName(StreamlineDlss::Api api)
+{
+    return api == StreamlineDlss::Api::Vulkan ? "Vulkan" : api == StreamlineDlss::Api::D3D11 ? "D3D11" : "D3D12";
+}
+// Beside the pipeline and shader caches. HE_DLSS_START_DIR moves it (tests, like HE_VK_PIPELINE_CACHE_DIR).
+std::filesystem::path memoDir()
+{
+    if (const char* d = std::getenv("HE_DLSS_START_DIR"); d && *d) return d;
+    if (char* pref = SDL_GetPrefPath("HorizonCreations", "HorizonEngine"))
+    {
+        std::filesystem::path p = std::filesystem::path(reinterpret_cast<const char8_t*>(pref)) / "dlssstart";
+        SDL_free(pref);
+        return p;
+    }
+    return std::filesystem::temp_directory_path() / "HorizonEngine" / "dlssstart";
+}
+bool contains(const std::vector<std::string>& have, const std::vector<std::string>& want)
+{
+    return std::all_of(want.begin(), want.end(), [&](const std::string& w) { return std::find(have.begin(), have.end(), w) != have.end(); });
+}
+// A device made for `have` carries what `want` asks for.
+bool covers(const dlssstart::Needs& have, const dlssstart::Needs& want)
+{
+    return contains(have.instance, want.instance) && contains(have.device, want.device) && contains(have.features12, want.features12)
+        && contains(have.features13, want.features13) && have.graphicsQueues == want.graphicsQueues && have.computeQueues == want.computeQueues;
+}
+} // namespace
+#endif
+
+void StreamlineDlss::prepareVkInstance()
+{
+#ifdef HE_HAVE_STREAMLINE
+    // sl.dlss_g sets this in slInit, "required by the Vulkan driver" (its log). The driver may read it only once, as it is
+    // loaded, which is with the instance: set here, it finds what it always found, whichever comes first.
+    if (!leftOut() && frameGenAsked(Api::Vulkan)) SetEnvironmentVariableW(L"GL_DDISPLAY_COMPATIBILITY", L"1");
+#endif
+}
+
+dlssstart::Plan StreamlineDlss::plan(Api api, uint32_t vendor, uint32_t device, const std::string& driver)
+{
+    using dlssstart::Plan;
+#ifdef HE_HAVE_STREAMLINE
+    if (m_tried) return Plan::Off;
+    if (const char* out = leftOut())
+    {
+        HE_LOG_INFO(RHI, "Streamline: %s", out);
+        return Plan::Off;
+    }
+    m_api = api;
+    m_fgRequested = frameGenAsked(api);
+    Late& l = late();
+    l.key = { api == Api::Vulkan ? "vulkan" : "d3d12", vendor, device, driver,
+              std::to_string(SL_VERSION_MAJOR) + "." + std::to_string(SL_VERSION_MINOR) + "." + std::to_string(SL_VERSION_PATCH), m_fgRequested };
+    l.file = dlssstart::fileFor(memoDir(), l.key);
+    l.known = dlssstart::load(l.file, l.key, l.memo);
+    const char* why = nullptr;
+    const bool picture = dlssstart::pictureRun([](const char* n) -> const char* { return std::getenv(n); });
+    const Plan p = dlssstart::choose(l.known ? &l.memo : nullptr, picture, std::getenv("HE_DLSS_START"), why);
+    if (p == Plan::Late) HE_LOG_INFO(RHI, "%s", "[startup] Streamline: starts on a thread of its own, the frames go on meanwhile");
+    else                 HE_LOG_INFO(RHI, "[startup] Streamline: started first, everything waits (%s)", why);
+    return p;
+#else
+    (void)api; (void)vendor; (void)device; (void)driver;
+    return Plan::Off;
+#endif
+}
+
+void StreamlineDlss::startLate(std::function<bool(StreamlineDlss&)> setDevice)
+{
+#ifndef HE_HAVE_STREAMLINE
+    (void)setDevice;   // plan() never says Late here
+#else
+    Late& l = late();
+    m_tried = true;
+    l.next = StreamlineDlss{};
+    // By value: the main thread answers the menus from l.memo meanwhile.
+    l.job.run([&n = l.next, &result = l.result, api = m_api, frameGen = m_fgRequested, memo = l.memo, file = l.file, setDevice = std::move(setDevice)]
+              (const std::atomic<bool>& cancelled) mutable
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto ms = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+        // Counted before the first call into NVIDIA's code: a start that takes the process with it is seen by the next one.
+        const dlssstart::Memo before = memo;
+        ++memo.unfinished;
+        dlssstart::save(file, memo);
+        memo.unfinished = 0;
+        bool ok = n.init(api);
+        const double initMs = ms();
+        if (ok && !cancelled)
+        {
+            if (!frameGen) n.dropFrameGen();
+            // The device was made from the remembered lists. NVIDIA asks for something else now: keep that for the next
+            // start, and do without what this device lacks.
+            dlssstart::Needs dlss, all;
+            if (api == Api::Vulkan && n.askNeeds(dlss, false) && n.askNeeds(all, true))
+            {
+                if (!covers(memo.all, all) && n.frameGenRequested())
+                {
+                    HE_LOG_WARN(RHI, "%s", "Streamline: frame generation needs a different device than remembered — off until the next start");
+                    n.dropFrameGen();
+                }
+                if (!contains(memo.dlss.device, dlss.device) || !contains(memo.dlss.features12, dlss.features12))
+                {
+                    HE_LOG_WARN(RHI, "%s", "Streamline: DLSS needs a different device than remembered — off until the next start");
+                    ok = false;
+                }
+                memo.dlss = std::move(dlss);
+                memo.all = std::move(all);
+            }
+            if (ok)
+            {
+                if (!setDevice(n) && memo.supported)
+                {
+                    memo.unfinished = dlssstart::kGiveUp;   // it did run here when asked first
+                    ok = false;
+                }
+                n.fillMemo(memo);
+            }
+        }
+        else if (!ok)
+            memo.unfinished = dlssstart::kGiveUp;
+        if (!n.m_available) n.shutdownNow();
+        result = cancelled ? before : memo;
+        dlssstart::save(file, result);
+        HE_LOG_INFO(RHI, "[startup] Streamline: late start %s after %.1f ms (slInit %.1f)", cancelled ? "cancelled" : ok ? "through" : "failed",
+                    ms(), initMs);
+    });
+#endif
+}
+
+void StreamlineDlss::remember()
+{
+    Late& l = late();
+    dlssstart::Memo m;
+    m.key = l.key;
+    if (l.known)
+    {
+        m.unfinished = l.memo.unfinished;   // a late start that fails here stays off until the driver changes
+        m.frameGenUsed = l.memo.frameGenUsed;
+    }
+    fillMemo(m);
+    if (!m_initialized || (m_api == Api::Vulkan && (!askNeeds(m.dlss, false) || !askNeeds(m.all, true)))) return;
+    if (l.known && m == l.memo) return;
+    l.memo = m;
+    l.known = true;
+    if (!dlssstart::save(l.file, m)) HE_LOG_WARN(RHI, "%s", "Streamline: its answer could not be kept (folder dlssstart), the next start waits again");
+}
+
 bool StreamlineDlss::init(Api api)
 {
     if (m_tried) return m_initialized && m_api == api;
     m_tried = true;
     m_api = api;
 #ifdef HE_HAVE_STREAMLINE
-    if (const char* e = std::getenv("HE_DLSS"); e && *e == '0')
+    if (const char* out = leftOut())
     {
-        HE_LOG_INFO(RHI, "%s", "Streamline: HE_DLSS=0, DLSS off");
+        HE_LOG_INFO(RHI, "Streamline: %s", out);
         return false;
     }
-    // Beside the module this code is in (editor: beside the exe; game: beside HorizonEngine.dll), as FSR's loader.
-    HMODULE self = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(&StreamlineDlss::instance), &self);
-    wchar_t mod[MAX_PATH] = {};
-    GetModuleFileNameW(self, mod, MAX_PATH);
-    std::wstring dir(mod);
-    dir = dir.substr(0, dir.find_last_of(L"\\/"));
+    const std::wstring dir = moduleDir();
     const std::wstring path = dir + L"\\sl.interposer.dll";
-    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
-    {
-        HE_LOG_INFO(RHI, "%s", "Streamline: DLSS unavailable (sl.interposer.dll not beside the engine)");
-        return false;
-    }
     // NVIDIA's own check (sl_security.h): a DLL that is not NVIDIA-signed is never loaded.
     if (!sl::security::verifyEmbeddedSignature(path.c_str()))
     {
@@ -180,9 +399,7 @@ bool StreamlineDlss::init(Api api)
     s_paths[0] = s_dir.c_str();
     // DLSS Frame Generation and the Reflex + PC Latency markers it requires come with DLSS (HE_DLSS_FG=0: DLSS only).
     static const sl::Feature s_features[] = { sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL };
-    // D3D11: DLSS only (Streamline's DLSS-G is D3D12 / Vulkan; Reflex there is left out with it).
-    const char* fgEnv = std::getenv("HE_DLSS_FG");
-    const uint32_t numFeatures = (api != Api::D3D11 && !(fgEnv && *fgEnv == '0')) ? 4u : 1u;
+    const uint32_t numFeatures = frameGenAsked(api) ? 4u : 1u;
     m_fgRequested = m_fgLoadedAtInit = numFeatures == 4;
     sl::Preferences pref{};
     pref.showConsole = false;
@@ -216,7 +433,7 @@ bool StreamlineDlss::init(Api api)
     m_fns = f;
     m_initialized = true;
     HE_LOG_INFO(RHI, "Streamline %d.%d.%d initialised (%s, manual hooking)", SL_VERSION_MAJOR, SL_VERSION_MINOR, SL_VERSION_PATCH,
-                api == Api::Vulkan ? "Vulkan" : api == Api::D3D11 ? "D3D11" : "D3D12");
+                apiName(api));
     return true;
 #else
     return false;
@@ -224,6 +441,18 @@ bool StreamlineDlss::init(Api api)
 }
 
 void StreamlineDlss::shutdown()
+{
+    Late& l = late();
+    if (l.job.stop()) *this = l.next;   // a start under way: what it started is shut down here like any other
+    else if (m_available && l.known && l.memo.frameGenUsed != m_fgUsed)
+    {
+        l.memo.frameGenUsed = m_fgUsed;
+        dlssstart::save(l.file, l.memo);
+    }
+    shutdownNow();
+}
+
+void StreamlineDlss::shutdownNow()
 {
 #ifdef HE_HAVE_STREAMLINE
     if (m_initialized)
@@ -424,6 +653,7 @@ bool StreamlineDlss::setFrameGenLoaded(bool loaded)
         return false;
     }
     m_fgLoaded = loaded;
+    m_fgUsed = m_fgUsed || loaded;
     m_fgMode = 1;
     m_fgModeDynamic = false;
     m_fgUiTagged = m_fgUiOpt = false;
@@ -569,50 +799,65 @@ void* StreamlineDlss::nativeInterface(void* proxy)
 bool StreamlineDlss::vkRequirements(VkRequirements& out, bool frameGen)
 {
 #ifdef HE_HAVE_STREAMLINE
-    if (!m_initialized || !fns(m_fns).getFeatureRequirements) return false;
-    // The strings are Streamline's (valid while it is loaded); the lists the union over the features asked about, the
-    // queues their sum.
-    static std::vector<const char*> s_inst, s_dev, s_f12, s_f13;
-    s_inst.clear(); s_dev.clear(); s_f12.clear(); s_f13.clear();
-    auto add = [](std::vector<const char*>& v, const char* const* list, uint32_t n) {
-        for (uint32_t i = 0; i < n; ++i)
-            if (std::none_of(v.begin(), v.end(), [&](const char* s) { return std::strcmp(s, list[i]) == 0; }))
-                v.push_back(list[i]);
+    frameGen = frameGen && m_fgRequested;
+    static dlssstart::Needs s_needs[2];   // DLSS alone, all
+    static std::vector<const char*> s_ptr[2][4];
+    dlssstart::Needs& n = s_needs[frameGen];
+    if (m_initialized) { if (!askNeeds(n, frameGen)) return false; }
+    else if (late().known) n = frameGen ? late().memo.all : late().memo.dlss;   // Plan::Late: the remembered lists
+    else return false;
+    auto ptrs = [&](int k, const std::vector<std::string>& v) {
+        std::vector<const char*>& p = s_ptr[frameGen][k];
+        p.clear();
+        for (const std::string& s : v) p.push_back(s.c_str());
+        return p.data();
     };
-    static const sl::Feature feats[] = { sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL };
-    const uint32_t count = frameGen && m_fgRequested ? 4u : 1u;
-    out.graphicsQueues = out.computeQueues = 0;
-    for (uint32_t k = 0; k < count; ++k)
+    out.instanceExtensions = ptrs(0, n.instance); out.numInstanceExtensions = uint32_t(n.instance.size());
+    out.deviceExtensions = ptrs(1, n.device);     out.numDeviceExtensions = uint32_t(n.device.size());
+    out.features12 = ptrs(2, n.features12);       out.numFeatures12 = uint32_t(n.features12.size());
+    out.features13 = ptrs(3, n.features13);       out.numFeatures13 = uint32_t(n.features13.size());
+    out.graphicsQueues = n.graphicsQueues; out.computeQueues = n.computeQueues;
+    if (frameGen)
     {
-        sl::FeatureRequirements req{};
-        if (fns(m_fns).getFeatureRequirements(feats[k], req) != sl::Result::eOk) return false;
-        add(s_inst, req.vkInstanceExtensions, req.vkNumInstanceExtensions);
-        add(s_dev, req.vkDeviceExtensions, req.vkNumDeviceExtensions);
-        add(s_f12, req.vkFeatures12, req.vkNumFeatures12);
-        add(s_f13, req.vkFeatures13, req.vkNumFeatures13);
-        out.graphicsQueues += req.vkNumGraphicsQueuesRequired;
-        out.computeQueues += req.vkNumComputeQueuesRequired;
-    }
-    out.instanceExtensions = s_inst.data(); out.numInstanceExtensions = uint32_t(s_inst.size());
-    out.deviceExtensions = s_dev.data();    out.numDeviceExtensions = uint32_t(s_dev.size());
-    out.features12 = s_f12.data();          out.numFeatures12 = uint32_t(s_f12.size());
-    out.features13 = s_f13.data();          out.numFeatures13 = uint32_t(s_f13.size());
-    if (frameGen && m_fgRequested)
-    {
-        static bool s_logged = false;
-        if (!s_logged)
-        {
-            s_logged = true;
-            auto join = [](const std::vector<const char*>& v) { std::string s; for (const char* e : v) s += std::string(" ") + e; return s.empty() ? std::string(" -") : s; };
-            HE_LOG_INFO(RHI, "Streamline (Vulkan, DLSS + DLSS-G + Reflex + PCL) instance:%s", join(s_inst).c_str());
-            HE_LOG_INFO(RHI, "Streamline (Vulkan, DLSS + DLSS-G + Reflex + PCL) device:%s", join(s_dev).c_str());
-            HE_LOG_INFO(RHI, "Streamline (Vulkan, DLSS + DLSS-G + Reflex + PCL) 1.2:%s; 1.3:%s; +%u graphics +%u compute queues",
-                        join(s_f12).c_str(), join(s_f13).c_str(), out.graphicsQueues, out.computeQueues);
-        }
+        auto join = [](const std::vector<std::string>& v) { std::string s; for (const std::string& e : v) s += " " + e; return s.empty() ? std::string(" -") : s; };
+        HE_LOG_INFO(RHI, "Streamline (Vulkan, DLSS + DLSS-G + Reflex + PCL) instance:%s", join(n.instance).c_str());
+        HE_LOG_INFO(RHI, "Streamline (Vulkan, DLSS + DLSS-G + Reflex + PCL) device:%s", join(n.device).c_str());
+        HE_LOG_INFO(RHI, "Streamline (Vulkan, DLSS + DLSS-G + Reflex + PCL) 1.2:%s; 1.3:%s; +%u graphics +%u compute queues",
+                    join(n.features12).c_str(), join(n.features13).c_str(), out.graphicsQueues, out.computeQueues);
     }
     return true;
 #else
     (void)out; (void)frameGen;
+    return false;
+#endif
+}
+
+bool StreamlineDlss::askNeeds(dlssstart::Needs& out, bool frameGen)
+{
+    out = {};
+#ifdef HE_HAVE_STREAMLINE
+    if (!m_initialized || !fns(m_fns).getFeatureRequirements) return false;
+    // The lists are the union over the features asked about, the queues their sum.
+    auto add = [](std::vector<std::string>& v, const char* const* list, uint32_t n) {
+        for (uint32_t i = 0; i < n; ++i)
+            if (std::find(v.begin(), v.end(), list[i]) == v.end()) v.push_back(list[i]);
+    };
+    static const sl::Feature feats[] = { sl::kFeatureDLSS, sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL };
+    const uint32_t count = frameGen && m_fgLoadedAtInit ? 4u : 1u;
+    for (uint32_t k = 0; k < count; ++k)
+    {
+        sl::FeatureRequirements req{};
+        if (fns(m_fns).getFeatureRequirements(feats[k], req) != sl::Result::eOk) return false;
+        add(out.instance, req.vkInstanceExtensions, req.vkNumInstanceExtensions);
+        add(out.device, req.vkDeviceExtensions, req.vkNumDeviceExtensions);
+        add(out.features12, req.vkFeatures12, req.vkNumFeatures12);
+        add(out.features13, req.vkFeatures13, req.vkNumFeatures13);
+        out.graphicsQueues += req.vkNumGraphicsQueuesRequired;
+        out.computeQueues += req.vkNumComputeQueuesRequired;
+    }
+    return true;
+#else
+    (void)frameGen;
     return false;
 #endif
 }

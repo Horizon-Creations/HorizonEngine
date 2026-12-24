@@ -2,8 +2,10 @@
 
 #include "../src/HE_Editor/CollabController.h"
 
+#include <HorizonScene/Components/NetworkComponent.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Net/NetGameSession.h>
+#include <HorizonScene/Net/RpcRouter.h>
 
 #include <Net/BitStream.h>
 #include <Net/NetSession.h>
@@ -20,6 +22,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -174,6 +177,10 @@ struct FakeRelay {
         switch (c.role) {
             case 1:   // listen
                 CHECK(c.target.empty());
+                if (listeners.count(key)) {
+                    refuse(id, RelayTransport::StatusCode::IdTaken, c.self + " is listening already");
+                    return;
+                }
                 listeners[key] = id;
                 status(id, RelayTransport::StatusCode::Listening);
                 break;
@@ -816,6 +823,218 @@ TEST_CASE("Relay: a game join nobody hosts fails with the relay's reason instead
     }
     CHECK(client.status() == NetGameSession::Status::Failed);
     CHECK(client.lastError().find("no-such-peer") != std::string::npos);
+}
+
+namespace {
+
+// Pump the relay (null = it is gone) and some game sessions until `done`.
+template <typename Fn>
+bool pumpGames(FakeRelay* relay, std::vector<NetGameSession*> sessions, Fn done,
+               std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!done()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        if (relay) relay->pump();
+        for (NetGameSession* s : sessions) s->update(1.0f / 60.0f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return true;
+}
+
+constexpr char kKeptCode[] = "KEPTC0DE0123456789AB";   // 20 characters, the least allowed
+
+} // namespace
+
+TEST_CASE("Relay: a game host says in lastError while the relay does not hold the session")
+{
+    auto relay = std::make_unique<FakeRelay>();
+    NetGameSession::HostOptions opts;
+    opts.announceLan  = false;
+    opts.relayAddress = addressText(*relay);
+    HorizonWorld   world;
+    NetGameSession host;
+    host.setWorld(&world);
+
+    // It listens on the port and says nothing: hosting has begun, nobody can join.
+    REQUIRE(host.host(opts));
+    CHECK(host.status() == NetGameSession::Status::Hosting);
+    CHECK(host.lastError().find("Nobody can join yet") != std::string::npos);
+    for (int i = 0; i < 20; ++i) host.update(1.0f / 60.0f);
+    CHECK_FALSE(host.lastError().empty());
+
+    REQUIRE(pumpGames(relay.get(), { &host }, [&] { return host.lastError().empty(); }));
+    CHECK(relay->listeners.size() == 1u);
+
+    // The relay goes away: said again, and the session is not ended over it.
+    relay.reset();
+    REQUIRE(pumpGames(nullptr, { &host }, [&] { return !host.lastError().empty(); }));
+    CHECK(host.status() == NetGameSession::Status::Hosting);
+
+    host.leave();
+    CHECK(host.lastError().empty());
+}
+
+TEST_CASE("Relay: a kept join code still taken there is reported, retried, and then joined with")
+{
+    FakeRelay relay;
+    NetGameSession::HostOptions opts;
+    opts.announceLan  = false;
+    opts.relayAddress = addressText(relay);
+    opts.joinCode     = kKeptCode;
+    HorizonWorld   oldWorld, newWorld, clientWorld;
+    NetGameSession old, host, client;
+    old.setWorld(&oldWorld);
+    host.setWorld(&newWorld);
+    client.setWorld(&clientWorld);
+    REQUIRE(old.host(opts));
+    REQUIRE(pumpGames(&relay, { &old }, [&] { return old.lastError().empty(); }));
+
+    // The same code again, as a host has it whose game crashed a moment ago.
+    REQUIRE(host.host(opts));
+    CHECK(host.joinCode() == kKeptCode);
+    REQUIRE(pumpGames(&relay, { &old, &host }, [&] {
+        return host.lastError().find("id-taken") != std::string::npos;
+    }));
+    CHECK(host.status() == NetGameSession::Status::Hosting);
+
+    old.leave();
+    REQUIRE(pumpGames(&relay, { &host }, [&] { return host.lastError().empty(); }));
+
+    NetGameSession::JoinOptions join;
+    join.joinCode     = kKeptCode;
+    join.relayAddress = addressText(relay);
+    REQUIRE(client.joinDirect("127.0.0.1", 1, join));
+    CHECK(pumpGames(&relay, { &host, &client }, [&] {
+        return client.status() == NetGameSession::Status::Joined;
+    }));
+    CHECK(host.roster().size() == 2u);
+}
+
+TEST_CASE("Relay: a game join the relay never answers fails in the end, and stays failed")
+{
+    FakeRelay relay;
+    NetGameSession::HostOptions opts;
+    opts.announceLan  = false;
+    opts.relayAddress = addressText(relay);
+    HorizonWorld   hostWorld, clientWorld;
+    NetGameSession host, client;
+    host.setWorld(&hostWorld);
+    client.setWorld(&clientWorld);
+    REQUIRE(host.host(opts));
+    REQUIRE(pumpGames(&relay, { &host }, [&] { return host.lastError().empty(); }));
+
+    // The port is open and the connection stands, but nobody speaks (a relay that
+    // hangs): no close and no refusal, so only the clock can end this.
+    NetGameSession::JoinOptions join;
+    join.joinCode     = host.joinCode();
+    join.relayAddress = addressText(relay);
+    REQUIRE(client.joinDirect("127.0.0.1", 1, join));
+    for (int i = 0; i < 60 && client.status() == NetGameSession::Status::Connecting; ++i) {
+        client.update(1.0f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(client.status() == NetGameSession::Status::Failed);
+    CHECK(client.lastError().find("Could not join the session") != std::string::npos);
+
+    // It wakes up. The script was told "failed" and may be doing something else by
+    // now, so neither side gets a player out of it.
+    pumpGames(&relay, { &host, &client }, [] { return false; }, std::chrono::milliseconds(600));
+    CHECK(client.status() == NetGameSession::Status::Failed);
+    CHECK(host.roster().size() == 1u);
+}
+
+TEST_CASE("Relay: setUseRelay(false) hosts and joins directly although a relay is set")
+{
+    FakeRelay relay;
+    setEnv("HE_NET_RELAY", addressText(relay).c_str());   // the script's choice beats this too
+    NetGameSession::HostOptions opts;
+    opts.announceLan  = false;
+    opts.relayAddress = addressText(relay);
+    HorizonWorld   hostWorld, clientWorld;
+    NetGameSession host, client;
+    host.setWorld(&hostWorld);
+    client.setWorld(&clientWorld);
+    host.setUseRelay(false);
+    client.setUseRelay(false);
+    const bool hosted = host.host(opts);
+    setEnv("HE_NET_RELAY", nullptr);
+    if (!hosted) {
+        MESSAGE("no local UDP socket available: " << host.lastError());
+        return;
+    }
+    CHECK_FALSE(host.viaRelay());
+    CHECK(host.boundPort() != 0);
+    CHECK(host.lastError().empty());
+
+    NetGameSession::JoinOptions join;
+    join.joinCode     = host.joinCode();
+    join.relayAddress = addressText(relay);
+    REQUIRE(client.joinDirect("127.0.0.1", host.boundPort(), join));
+    CHECK_FALSE(client.viaRelay());
+    CHECK(pumpGames(&relay, { &host, &client }, [&] {
+        return client.status() == NetGameSession::Status::Joined;
+    }));
+    CHECK(relay.conns.empty());
+    client.leave();
+
+    // Kept across leave(), and back on when asked.
+    host.leave();
+    REQUIRE(host.host(opts));
+    CHECK_FALSE(host.viaRelay());
+    host.setUseRelay(true);
+    REQUIRE(host.host(opts));
+    CHECK(host.viaRelay());
+}
+
+TEST_CASE("Relay: a game host and three clients, the fourth is turned away, a call reaches all three")
+{
+    FakeRelay relay;
+    NetGameSession::HostOptions opts;
+    opts.announceLan  = false;
+    opts.maxPlayers   = 4;
+    opts.relayAddress = addressText(relay);
+    HorizonWorld   hostWorld;
+    NetGameSession host;
+    host.setWorld(&hostWorld);
+    const Entity door = hostWorld.createEntity("Door");
+    hostWorld.registry().emplace<NetworkComponent>(door);
+    REQUIRE(host.host(opts));
+    REQUIRE(pumpGames(&relay, { &host }, [&] { return host.lastError().empty(); }));
+
+    NetGameSession::JoinOptions join;
+    join.joinCode     = host.joinCode();
+    join.relayAddress = addressText(relay);
+    std::vector<std::unique_ptr<HorizonWorld>>   worlds;
+    std::vector<std::unique_ptr<NetGameSession>> clients;
+    std::vector<NetGameSession*>                 all{ &host };
+    for (int i = 0; i < 4; ++i) {
+        worlds.push_back(std::make_unique<HorizonWorld>());
+        worlds.back()->setEntityId(worlds.back()->createEntity("Door"), hostWorld.entityId(door));
+        clients.push_back(std::make_unique<NetGameSession>());
+        NetGameSession* c = clients.back().get();
+        c->setWorld(worlds.back().get());
+        all.push_back(c);
+        REQUIRE(c->joinDirect("127.0.0.1", 1, join));
+        REQUIRE(pumpGames(&relay, all, [&] { return c->status() != NetGameSession::Status::Connecting; }));
+        CHECK(c->status() == (i < 3 ? NetGameSession::Status::Joined : NetGameSession::Status::Failed));
+    }
+    CHECK(clients.back()->lastError() == "The session is full.");
+    CHECK(host.roster().size() == 4u);
+
+    // One frame to the relay once all three are subscribed, not one per client.
+    REQUIRE(pumpGames(&relay, all, [&] {
+        return relay.subscribers.size() == 1u && relay.subscribers.begin()->second.size() == 3u;
+    }));
+    std::vector<int> got(3, 0);
+    REQUIRE(host.rpc()->callAllClients(door, "Ring", {}));
+    CHECK(pumpGames(&relay, all, [&] {
+        for (int i = 0; i < 3; ++i) {
+            RpcRouter::Call call;
+            while (clients[i]->rpc()->takeCall(call)) got[i] += call.name == "Ring";
+        }
+        return got == std::vector<int>{ 1, 1, 1 };
+    }));
+    CHECK(relay.broadcastFrames > 0);
 }
 
 TEST_CASE("Relay: against a real collab_server (HE_TEST_RELAY=host:port)")

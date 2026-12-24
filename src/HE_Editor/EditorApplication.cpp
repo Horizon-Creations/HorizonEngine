@@ -5693,52 +5693,19 @@ void EditorApplication::dispatchNetEvents()
 		NetEvents::dispatchHttp(ticket, &m_gameInstance.runtime(), m_editorWorld.get(),
 		                        m_scriptContext.get(), &m_scriptInstances);
 
-	// The same OnRep drain the packaged game has, in the same place — a handler
-	// that works in the preview has to work in the shipped build (plan §6.4).
-	if (PropertyReplicator* props = m_netSession.properties())
-	{
-		PropertyReplicator::Notification rep;
-		while (props->takeNotification(rep))
-			NetEvents::dispatchRep(rep, &m_gameInstance.runtime(),
-			                       m_entityHost.instanceOf(rep.entity),
-			                       m_scriptContext.get(), &m_scriptInstances);
-	}
-
-	// ── Remote calls, after OnRep and still before the script tick ──
-	// The router only QUEUES what arrived (plan §7.2); this is the loop that
-	// runs it. Without it every call would pass all four of the host's checks,
-	// be accepted, and then sit in the queue forever — the one failure the
-	// tests cannot see, because their harness drains it themselves.
-	//
-	// After OnRep deliberately: a handler triggered from another machine should
-	// see the values that arrived in the same frame, not the previous frame's.
-	if (RpcRouter* rpc = m_netSession.rpc())
-	{
-		RpcRouter::Call call;
-		while (rpc->takeCall(call))
-			NetEvents::dispatchRpc(call, &m_gameInstance.runtime(),
-			                       m_entityHost.instanceOf(call.entity),
-			                       m_scriptContext.get(), &m_scriptInstances);
-	}
+	// The same OnRep and remote call drain the packaged game has, in the same
+	// place — a handler that works in the preview has to work in the shipped
+	// build (plan §6.4, §7.2).
+	NetEvents::drain(m_netSession, &m_gameInstance.runtime(),
+	                 [this](Entity e) { return m_entityHost.instanceOf(e); },
+	                 m_scriptContext.get(), &m_scriptInstances);
 }
 
 void EditorApplication::startPlayNetSession()
 {
-	// Read HERE and not once at project load: the Multiplayer and Anti-Cheat
-	// pages save the moment an edit ends, and the next session started is the
-	// one that should carry them. A session already running keeps what it began
-	// with. Before the plain-Play return: a script's Host Session in a plain
-	// Play hosts with the same numbers and the same anti-cheat as Play as Host.
-	if (!m_projectManager.currentProject().path.empty())
-	{
-		m_netSession.setProjectDefaults(m_projectManager.currentProject().settings.multiplayer);
-		m_netSession.setProjectAntiCheat(m_projectManager.currentProject().settings.antiCheat);
-	}
 	if (m_playNetIntent == PlayNetIntent::None) return;
 	const PlayNetIntent intent = m_playNetIntent;
 	m_playNetIntent = PlayNetIntent::None;   // one click, one attempt
-
-	m_netSession.setWorld(m_editorWorld.get());
 
 	if (intent == PlayNetIntent::Host)
 	{
@@ -13239,6 +13206,20 @@ void EditorApplication::setPlayMode(bool play)
 		// GameInstance just below, the entity and player hosts and the level script
 		// look their class up once (the packaged game loads them first too).
 		startGameLogic();
+
+		// What a session needs, before the first script runs, as in the packaged
+		// game: one may host in its onBeginPlay. The settings are read HERE and not
+		// once at project load: the Multiplayer and Anti-Cheat pages save the moment
+		// an edit ends, and the next session started is the one that should carry
+		// them. A session already running keeps what it began with.
+		m_netSession.setWorld(m_editorWorld.get());
+		if (!m_projectManager.currentProject().path.empty())
+		{
+			m_netSession.setProjectDefaults(m_projectManager.currentProject().settings.multiplayer);
+			m_netSession.setProjectAntiCheat(m_projectManager.currentProject().settings.antiCheat);
+		}
+		// The session outlives a Play run; a script's choice must not reach the next one.
+		m_netSession.setUseRelay(true);
 
 		// GameInstance OnInit fires first — before scripts, the level and any
 		// widgets — mirroring the packaged game's "before anything loads".

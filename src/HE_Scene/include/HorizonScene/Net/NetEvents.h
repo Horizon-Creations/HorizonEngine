@@ -214,4 +214,27 @@ public:
                     "function; nothing ran", call.name.c_str(), (unsigned)call.netId);
     }
 
+    // ── The frame's OnRep notifications, then its remote calls ───────────────
+    // The router and the replicator only QUEUE what arrived (plan §6.4, §7.2);
+    // this runs it. OnRep first: a handler triggered from another machine should
+    // see the values that arrived in the same frame, not the previous frame's.
+    //
+    // Both are asked for again on every round: a handler may leave the session
+    // (or host the next one), which destroys them.
+    //
+    // `instanceOf`: Entity → the class instance on it, 0 = none.
+    template <class InstanceOf>
+    static void drain(NetGameSession& session, HorizonCode::Runtime* runtime,
+                      const InstanceOf& instanceOf,
+                      ScriptContext* scripts, const InstanceMap* instances)
+    {
+        PropertyReplicator::Notification rep;
+        while (session.properties() && session.properties()->takeNotification(rep))
+            dispatchRep(rep, runtime, instanceOf(rep.entity), scripts, instances);
+
+        RpcRouter::Call call;
+        while (session.rpc() && session.rpc()->takeCall(call))
+            dispatchRpc(call, runtime, instanceOf(call.entity), scripts, instances);
+    }
+
 };

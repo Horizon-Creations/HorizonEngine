@@ -216,8 +216,7 @@ void VulkanRenderer::Initialize(HE::Window* window)
     HE_LOG_INFO(RHI, "%s", "VulkanRenderer: initializing");
     const auto initT0 = std::chrono::steady_clock::now();
     m_sdlWindow = window->GetNativeWindow();
-    // The fractions are measured (NVIDIA, Streamline): these two calls into the driver
-    // are nine tenths of this function, and nothing can move the loading bar inside them.
+    HE::StreamlineDlss::StopOnFailure stopDlssOnThrow;
     createInstance();       HE_LOG_INFO(RHI, "%s", "VulkanRenderer: instance created");
     HE::startupPulse(0.42f);
     createSurface();        HE_LOG_INFO(RHI, "%s", "VulkanRenderer: surface created");
@@ -263,6 +262,7 @@ void VulkanRenderer::Initialize(HE::Window* window)
             m_viewMode = static_cast<HE::ViewMode>(
                 static_cast<int>(HE::ViewMode::GBufferBaseColor) + n - 1);
 	m_shaderManager = VulkanShaderManager();
+    stopDlssOnThrow.dismiss();
     // The built-in pipelines are all made by now; graph materials follow at their
     // first draw (or in the warm-up) and only show up in the shutdown line.
     HE_LOG_INFO(RHI, "[startup] Vulkan Initialize: ms=%.1f pipelines=%u pipelineMs=%.1f cache=%s",
@@ -272,6 +272,7 @@ void VulkanRenderer::Initialize(HE::Window* window)
 
 void VulkanRenderer::Shutdown()
 {
+    HE::StreamlineDlss::instance().cancelStart();   // still starting: no further step, its thread is waited for below
     HE_LOG_INFO(RHI, "%s", "VulkanRenderer: shutdown — waiting for GPU");
     if (m_device) deviceWaitIdle();
     DestroyRvtPool();
@@ -622,6 +623,7 @@ void VulkanRenderer::Render()
     // ignored meanwhile, and the capture reads this very image. An sRGB
     // swapchain is left on the old path: the present pass would encode the
     // already gamma-encoded image a second time.
+    joinStreamline();   // DLSS that started beside the first frames is taken over here, between two frames
     // FSR frame generation on the game's swapchain: the first frame that wants it makes the window's swapchain FSR's
     // proxy (recreateSwapchain: one wait, once per run; on failure a plain swapchain again). FG then switches per frame.
     const bool fgWant = m_fgWanted >= 2 && m_swapchainPostFx && m_postFxReady && fsrFrame() && m_fgQueues.present.queue
@@ -1904,18 +1906,19 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
     c.supportsTemporalAA = taaReady();
     // FSR rides on TAA's jitter and velocity; render scale through it or FSR 1 (sceneSizeFor).
     c.supportsFSR         = c.supportsTemporalAA && m_fsr.available();
-    c.supportsDLSS        = c.supportsTemporalAA && HE::StreamlineDlss::instance().available();
-    c.supportsXeSS        = c.supportsTemporalAA && HE::XessSr::instance().available();
+    const HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();   // while it starts: the remembered answers
+    c.supportsDLSS        = c.supportsTemporalAA && sl.supported();
+    c.dlssStarting        = c.supportsDLSS && sl.starting();
+    c.supportsXeSS       = c.supportsTemporalAA && HE::XessSr::instance().available();
     // Without one of them (or when it falls back) FSR 1 upscales spatially (fsr1Ready, DrawViewportFrame).
     c.supportsRenderScale = c.supportsFSR || c.supportsDLSS || c.supportsXeSS || (m_postFxReady && fsr1Ready());
     // FSR 3.1 frame generation makes one frame per rendered one (the packaged game's swapchain; SetFrameGeneration),
     // given the proxy's own queues (createDevice).
     c.maxFrameGeneration = (c.supportsFSR && m_fgQueues.present.queue && m_fsr.frameGenAvailable(m_physDevice, m_device)) ? 2 : 1;
     // NVIDIA DLSS Frame Generation through Streamline (with DLSS as the upscaler; the device took its needs, createDevice).
-    c.maxFrameGenerationDLSS = (c.supportsDLSS && HE::StreamlineDlss::instance().frameGenAvailable())
-                             ? HE::StreamlineDlss::instance().frameGenMax() : 1;
-    c.dynamicFrameGenerationDLSS = c.maxFrameGenerationDLSS > 1 && HE::StreamlineDlss::instance().frameGenDynamicAvailable();
-    c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();
+    c.maxFrameGenerationDLSS = c.supportsDLSS ? sl.maxFrameGen() : 1;
+    c.dynamicFrameGenerationDLSS = c.supportsDLSS && sl.supportsFrameGenDynamic();
+    c.supportsReflex = sl.supportsReflex();
     c.supportsAntiLag = m_antiLag.available();   // AMD Anti-Lag 2 (VK_AMD_anti_lag)
     // Deferred (Thema 150): G-buffer pass + resolve built at Initialize. Like
     // SSR/TAA it lives on the HDR viewport frame (DrawViewportFrame's useHDR
@@ -1986,6 +1989,10 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL vkDebugCallback(
         Logger::LogTo(HE::Log::Cat::RHI, lvl, (std::string("Vulkan validation: ") + data->pMessage).c_str());
     return VK_FALSE;
 }
+
+// What Streamline 2.14 (cmake/HeStreamline.cmake pins the version) lists for the instance, for DLSS and everything beside it.
+[[maybe_unused]] static constexpr const char* kStreamlineInstanceExtensions[] = {
+    "VK_KHR_external_semaphore_capabilities", "VK_KHR_get_physical_device_properties2", "VK_KHR_external_memory_capabilities" };
 
 void VulkanRenderer::createInstance()
 {
@@ -2079,30 +2086,21 @@ void VulkanRenderer::createInstance()
                                                                : VK_API_VERSION_1_0;
 
 #ifdef _WIN32
-    // NVIDIA DLSS through Streamline (StreamlineDlss.h): its Vulkan rule is slInit before the instance, and the instance
-    // (then the device, createDevice) carrying what slGetFeatureRequirements lists. A machine without an NVIDIA GPU learns
-    // that at the device (setVulkanInfo) and Streamline is shut down again there.
+    // NVIDIA DLSS through Streamline (StreamlineDlss.h) is not touched before the GPU is known to be NVIDIA's (createDevice).
+    // What it asks of the instance is always the same three, all part of Vulkan 1.1: given to every instance here, checked
+    // against its own list there.
     if (m_instanceApiVersion >= VK_API_VERSION_1_2)
     {
-        HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
-        HE::StreamlineDlss::VkRequirements req;
-        // DLSS-G's needs too: an instance extension the device then does not get costs nothing.
-        if (sl.init(HE::StreamlineDlss::Api::Vulkan) && sl.vkRequirements(req, true))
+        HE::StreamlineDlss::prepareVkInstance();
+        uint32_t en = 0;
+        vkEnumerateInstanceExtensionProperties(nullptr, &en, nullptr);
+        std::vector<VkExtensionProperties> eprops(en);
+        if (en) vkEnumerateInstanceExtensionProperties(nullptr, &en, eprops.data());
+        for (const char* want : kStreamlineInstanceExtensions)
         {
-            uint32_t en = 0;
-            vkEnumerateInstanceExtensionProperties(nullptr, &en, nullptr);
-            std::vector<VkExtensionProperties> eprops(en);
-            if (en) vkEnumerateInstanceExtensionProperties(nullptr, &en, eprops.data());
-            std::string line;
-            for (uint32_t i = 0; i < req.numInstanceExtensions; ++i)
-            {
-                const char* want = req.instanceExtensions[i];
-                const bool have = std::any_of(eprops.begin(), eprops.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, want) == 0; });
-                const bool listed = std::any_of(exts.begin(), exts.end(), [&](const char* n) { return std::strcmp(n, want) == 0; });
-                if (have && !listed) exts.push_back(want);
-                line += std::string(" ") + want + (have ? "" : "(missing)");
-            }
-            HE_LOG_INFO(RHI, "VulkanRenderer: Streamline wants instance extensions:%s", line.empty() ? " none" : line.c_str());
+            const bool have = std::any_of(eprops.begin(), eprops.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, want) == 0; });
+            const bool listed = std::any_of(exts.begin(), exts.end(), [&](const char* n) { return std::strcmp(n, want) == 0; });
+            if (have && !listed) exts.push_back(want);
         }
     }
     // Intel XeSS (XessSr.h): its instance extensions, when this instance is new enough for it; the device decides the rest.
@@ -2567,8 +2565,9 @@ void VulkanRenderer::createDevice()
     }
 #endif
 
-    // NVIDIA DLSS through Streamline (initialised in createInstance): its device extensions and Vulkan 1.2 features, on an
-    // NVIDIA device that has them all; otherwise Streamline is shut down again here. Its features come as names of
+    // NVIDIA DLSS through Streamline: its device extensions and Vulkan 1.2 features, on an NVIDIA device that has them all.
+    // The lists come from Streamline, started right here (NVIDIA's order: before the device), or are the ones it gave the
+    // last time on this driver, and it starts beside the first frames (StreamlineDlss::plan). Its features come as names of
     // VkPhysicalDeviceVulkan12Features members, and with that struct in the chain the separate 1.2 structs (timeline,
     // buffer address) must not be: it then carries all of them. DLSS Frame Generation (with Reflex + PC Latency) asks for
     // more on top — extensions (optical flow, low latency, external memory / semaphores), synchronization2 (a 1.3 feature:
@@ -2580,11 +2579,16 @@ void VulkanRenderer::createDevice()
     uint32_t slComputeFamily = m_graphicsFamily, slGraphicsQueues = 0, slComputeQueues = 0;
     for (uint32_t f = 0; f < qCount; ++f)
         if ((qProps[f].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(qProps[f].queueFlags & VK_QUEUE_GRAPHICS_BIT)) { slComputeFamily = f; break; }
-    if (HE::StreamlineDlss::instance().initialized())
+    VkPhysicalDeviceProperties gpu{};
+    vkGetPhysicalDeviceProperties(m_physDevice, &gpu);
+    const bool slGpu = gpu.vendorID == 0x10DE && gpu.apiVersion >= VK_API_VERSION_1_2 && m_instanceApiVersion >= VK_API_VERSION_1_2;
+    const HE::dlssstart::Plan slPlan = slGpu ? HE::StreamlineDlss::instance().plan(HE::StreamlineDlss::Api::Vulkan, gpu.vendorID,
+                                                                                   gpu.deviceID, std::to_string(gpu.driverVersion))
+                                             : HE::dlssstart::Plan::Off;
+    const bool slLate = slPlan == HE::dlssstart::Plan::Late;
+    if (slLate || (slPlan == HE::dlssstart::Plan::Ask && HE::StreamlineDlss::instance().init(HE::StreamlineDlss::Api::Vulkan)))
     {
         HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
-        VkPhysicalDeviceProperties props{};
-        vkGetPhysicalDeviceProperties(m_physDevice, &props);
         VkPhysicalDeviceSynchronization2FeaturesKHR haveSync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR };
         VkPhysicalDeviceVulkan12Features have12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
         have12.pNext = &haveSync2;
@@ -2600,6 +2604,10 @@ void VulkanRenderer::createDevice()
         // then wanted in `exts`, `want12`, `wantSync2`), else why not.
         auto check = [&](const HE::StreamlineDlss::VkRequirements& req, std::vector<const char*>& exts,
                          VkPhysicalDeviceVulkan12Features& want12, bool& wantSync2) -> std::string {
+            for (uint32_t i = 0; i < req.numInstanceExtensions; ++i)
+                if (std::none_of(std::begin(kStreamlineInstanceExtensions), std::end(kStreamlineInstanceExtensions),
+                                 [&](const char* e) { return std::strcmp(e, req.instanceExtensions[i]) == 0; }))
+                    return std::string("instance extension ") + req.instanceExtensions[i] + " missing";
             for (uint32_t i = 0; i < req.numFeatures12; ++i)
             {
                 const std::string_view f(req.features12[i]);
@@ -2634,9 +2642,7 @@ void VulkanRenderer::createDevice()
         std::vector<const char*> slExts;
         bool srSync2 = false;
         std::string why;
-        if (props.vendorID != 0x10DE) why = "not an NVIDIA GPU";
-        else if (props.apiVersion < VK_API_VERSION_1_2) why = "device below Vulkan 1.2";
-        else if (!sl.vkRequirements(req)) why = "no requirements from Streamline";
+        if (!sl.vkRequirements(req)) why = "no requirements from Streamline";
         else why = check(req, slExts, v12, srSync2);
         if (why.empty() && srSync2) why = "synchronization2 asked for by DLSS itself";
         if (why.empty())
@@ -2681,6 +2687,7 @@ void VulkanRenderer::createDevice()
         else
         {
             HE_LOG_INFO(RHI, "VulkanRenderer: DLSS unavailable (%s)", why.c_str());
+            if (!slLate) sl.remember();   // with these lists the next start knows it without Streamline
             sl.shutdown();
         }
     }
@@ -2856,28 +2863,20 @@ void VulkanRenderer::createDevice()
     vkGetPhysicalDeviceMemoryProperties(m_physDevice, &m_memoryProperties);
     if (dlssDevice)
     {
-        if (!HE::StreamlineDlss::instance().setVulkanInfo(m_instance, m_physDevice, m_device, m_graphicsFamily, slGraphicsIndex,
-                                                         slComputeFamily, slComputeIndex))
-            HE::StreamlineDlss::instance().shutdown();
+        HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+        auto setDevice = [inst = m_instance, phys = m_physDevice, dev = m_device, gf = m_graphicsFamily, slGraphicsIndex, slComputeFamily,
+                          slComputeIndex](HE::StreamlineDlss& s) {
+            return s.setVulkanInfo(inst, phys, dev, gf, slGraphicsIndex, slComputeFamily, slComputeIndex);
+        };
+        if (slLate)
+            sl.startLate(setDevice);   // Render() takes it over (joinStreamline)
         else
-            bindStreamlineSwapchainHooks();
-#ifdef _WIN32
-        // DLSS Frame Generation finds a swapchain's window through the surface it saw made (sl_hooks.h), and that proxy
-        // works only once Streamline knows the device: the main window's surface made again through it, before the first
-        // swapchain (the same window: the present support checked above holds). Destroyed like SDL's at the end.
-        if (HE::StreamlineDlss::instance().frameGenAvailable())
         {
-            void* hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(m_sdlWindow), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
-            void* s = nullptr;
-            if (HE::StreamlineDlss::instance().vkCreateWin32Surface(m_instance, hwnd, &s))
-            {
-                vkDestroySurfaceKHR(m_instance, m_surface, nullptr);
-                m_surface = static_cast<VkSurfaceKHR>(s);
-            }
-            else
-                HE_LOG_WARN(RHI, "%s", "VulkanRenderer: the window's surface could not be made through Streamline — no DLSS Frame Generation on it");
+            const bool ok = setDevice(sl);
+            sl.remember();
+            if (ok) attachStreamline();
+            else sl.shutdown();
         }
-#endif
     }
     if (timeline && fgPresent.family != UINT32_MAX && fgCompute.family != UINT32_MAX && fgAcquire.family != UINT32_MAX)
     {
@@ -3193,6 +3192,7 @@ void VulkanRenderer::recreateSwapchain(int dlssgLoad)
 
     deviceWaitIdle();                                    // Streamline's proxy: its present queue too
     destroySwapchain();                                  // also frees depth + framebuffers (and a proxy's FG context)
+    if (m_slAttach) { m_slAttach = false; attachStreamline(); }   // the old one went without Streamline, the new one is its own
     m_fgWasOn = false;                                   // a new FG context: its first prepare resets
     // DLSS Frame Generation attaches to the swapchain made while it is loaded: switched between the old one and the new.
     // Any other remake (a resize, vsync) runs without it — NVIDIA: off before window changes — and the next frame that
@@ -11563,6 +11563,47 @@ VkResult VulkanRenderer::submitGraphics(const VkSubmitInfo& si, VkFence fence)
 {
     flushUploads();
     return vkQueueSubmit(m_graphicsQueue, 1, &si, fence);
+}
+
+// Streamline knows the device: the swapchain made next is its own. Before the first one, or between two (recreateSwapchain).
+void VulkanRenderer::attachStreamline()
+{
+    bindStreamlineSwapchainHooks();
+#ifdef _WIN32
+    // DLSS Frame Generation finds a swapchain's window through the surface it saw made (sl_hooks.h), and that proxy works only
+    // once Streamline knows the device: the main window's surface made again through it, while no swapchain is on it (the same
+    // window: the present support createDevice checked holds). Destroyed like SDL's at the end.
+    if (HE::StreamlineDlss::instance().frameGenAvailable())
+    {
+        void* hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(m_sdlWindow), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+        void* s = nullptr;
+        if (HE::StreamlineDlss::instance().vkCreateWin32Surface(m_instance, hwnd, &s))
+        {
+            vkDestroySurfaceKHR(m_instance, m_surface, nullptr);
+            m_surface = static_cast<VkSurfaceKHR>(s);
+            VkBool32 present = VK_FALSE;   // asked for every surface before a swapchain (validation)
+            vkGetPhysicalDeviceSurfaceSupportKHR(m_physDevice, m_graphicsFamily, m_surface, &present);
+        }
+        else
+            HE_LOG_WARN(RHI, "%s", "VulkanRenderer: the window's surface could not be made through Streamline — no DLSS Frame Generation on it");
+    }
+#endif
+}
+
+void VulkanRenderer::joinStreamline()
+{
+    HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+    if (!sl.starting()) return;
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(m_sdlWindow, &w, &h);
+    if (w <= 0 || h <= 0 || !sl.takeOver() || !sl.available()) return;   // minimised: no swapchain can be made, the next frame asks again
+    // One swapchain made again: its presents are Streamline's from the first one on, and Reflex and Frame Generation know it.
+    const uint64_t t0 = uploadClockNs();
+    m_slAttach = true;
+    recreateSwapchain();
+    m_fsrReset = true;
+    HE_LOG_INFO(RHI, "[startup] VulkanRenderer: DLSS joins at frame %llu, swapchain made again in %.1f ms", static_cast<unsigned long long>(m_frameStamp),
+                double(uploadClockNs() - t0) * 1e-6);
 }
 
 void VulkanRenderer::bindStreamlineSwapchainHooks()

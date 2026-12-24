@@ -52,6 +52,10 @@ namespace
 		return cfg;
 	}
 
+	// How long a join through a relay may wait for its link to the host. Longer
+	// than the 15 s the relay gives the host to accept, whose refusal says more.
+	constexpr float kRelayJoinTimeoutSec = 20.0f;
+
 	const char* reasonName(NetGameSession::RejectReason r)
 	{
 		switch (r)
@@ -134,10 +138,26 @@ bool NetGameSession::host(const HostOptions& options)
 {
 	leave();
 
+	// Machine-generated unless the host brings one of the same strength: an
+	// observer who captured the handshake could brute-force a weak passphrase
+	// offline.
+	if (!options.joinCode.empty() && !SecureTransport::isUsableJoinSecret(options.joinCode))
+	{
+		m_error  = "The join code is too easy to guess: it needs at least " +
+		           std::to_string(SecureTransport::kMinJoinSecret) +
+		           " characters, only digits and capital letters, without I, L, O and U, "
+		           "and not the same few again and again.";
+		m_status = Status::Failed;
+		HE_LOG_ERROR(Replication, "%s", m_error.c_str());
+		return false;
+	}
+	m_joinCode = options.joinCode.empty() ? SecureTransport::generateJoinSecret() : options.joinCode;
+
 	// ── Through a relay server ──
 	// Checked first and returning on its own, so the direct path below is the
 	// code it was before the relay existed.
-	if (const std::string relayText = effectiveRelayAddress(options.relayAddress); !relayText.empty())
+	if (const std::string relayText = m_useRelay ? effectiveRelayAddress(options.relayAddress)
+	                                             : std::string(); !relayText.empty())
 	{
 		RelayAddress relay;
 		std::string  why;
@@ -148,7 +168,6 @@ bool NetGameSession::host(const HostOptions& options)
 			HE_LOG_ERROR(Replication, "%s", m_error.c_str());
 			return false;
 		}
-		m_joinCode = SecureTransport::generateJoinSecret();
 		// The session's name on the relay comes from the join code, so a
 		// joiner who has the code has everything it needs to find us.
 		auto link = RelayTransport::host(relay, RelayTransport::sessionIdForJoinCode(m_joinCode));
@@ -177,7 +196,9 @@ bool NetGameSession::host(const HostOptions& options)
 		RelayFanout::Config fan;
 		fan.role = NetRole::Host;
 		if (!hostOn(RelayFanout::wrap(std::move(secure), relayLink, fan), options)) return false;
-		m_viaRelay = true;
+		m_viaRelay  = true;
+		m_relayLink = relayLink;
+		noteRelayState();
 		// No port of our own and no LAN announcement: an address nobody listens
 		// on would only send people into a wall. The join code is the invitation.
 		HE_LOG_INFO(Replication, "Hosting through the relay server at %s:%u",
@@ -201,10 +222,6 @@ bool NetGameSession::host(const HostOptions& options)
 	// round-trip estimate lives one layer below that. Non-owning — the crypto
 	// layer owns it from the next line on.
 	UdpTransport* const udp = listener.get();
-
-	// Machine-generated, never user-chosen: an observer who captured the
-	// handshake could brute-force a weak passphrase offline.
-	m_joinCode = SecureTransport::generateJoinSecret();
 
 	SecureTransport::Config sec;
 	sec.joinSecret        = m_joinCode;
@@ -256,7 +273,8 @@ bool NetGameSession::joinDirect(const std::string& address, std::uint16_t port,
 	leave();
 
 	// ── Through a relay server ── (see host())
-	if (const std::string relayText = effectiveRelayAddress(options.relayAddress); !relayText.empty())
+	if (const std::string relayText = m_useRelay ? effectiveRelayAddress(options.relayAddress)
+	                                             : std::string(); !relayText.empty())
 	{
 		RelayAddress relay;
 		std::string  why;
@@ -295,11 +313,13 @@ bool NetGameSession::joinDirect(const std::string& address, std::uint16_t port,
 			HE_LOG_ERROR(Replication, "%s", m_error.c_str());
 			return false;
 		}
+		SecureTransport* const secureLink = secure.get();   // see m_secureLink
 		RelayFanout::Config fan;
 		fan.role = NetRole::Client;
 		if (!joinOn(RelayFanout::wrap(std::move(secure), relayLink, fan), options)) return false;
-		m_viaRelay  = true;
-		m_relayLink = relayLink;
+		m_viaRelay   = true;
+		m_relayLink  = relayLink;
+		m_secureLink = secureLink;
 		// Said, because a typed address that is silently not dialled looks
 		// like a bug to whoever typed it.
 		HE_LOG_INFO(Replication, "Joining through the relay server at %s:%u (the address "
@@ -334,8 +354,10 @@ bool NetGameSession::joinDirect(const std::string& address, std::uint16_t port,
 		return false;
 	}
 
+	SecureTransport* const secureLink = secure.get();   // see m_secureLink
 	if (!joinOn(std::move(secure), options)) return false;
-	m_udp = udp;   // after joinOn: it resets the session's state
+	m_udp        = udp;   // after joinOn: it resets the session's state
+	m_secureLink = secureLink;
 	return true;
 }
 
@@ -451,6 +473,16 @@ bool NetGameSession::startCommon(std::unique_ptr<ITransport> transport, NetRole 
                                  const GameReplication::Config& repCfg)
 {
 	if (!transport) return false;
+
+	// Ids and owners are a session's own. What an earlier one in this process
+	// (hosted or joined) left on the components would hide an entity from the
+	// registry walk, or stand for another one in this session.
+	if (m_world)
+		for (auto [e, nc] : m_world->registry().view<NetworkComponent>().each())
+		{
+			nc.netId = 0;
+			nc.owner = 0;
+		}
 
 	m_transport = std::move(transport);
 	m_role      = role;
@@ -589,6 +621,7 @@ bool NetGameSession::joinOn(std::unique_ptr<ITransport> transport, const JoinOpt
 	m_roster.clear();
 	m_localPlayer = kNoPlayer;   // the host assigns it in the Welcome
 	m_disconnectExplained = false;
+	m_joinWaitSec = 0.0f;
 
 	m_status = Status::Connecting;
 	m_error.clear();
@@ -647,8 +680,10 @@ void NetGameSession::leave()
 	m_net.reset();
 	m_transport.reset();
 	m_udp = nullptr;   // it lived inside the chain that just went away
+	if (m_relayLink && m_status == Status::Hosting) m_error.clear();   // noteRelayState's: no failure
 	m_viaRelay  = false;
 	m_relayLink = nullptr;   // so did this
+	m_secureLink = nullptr;  // and this
 
 	m_roster.clear();
 	m_pending.clear();
@@ -686,7 +721,12 @@ void NetGameSession::installHandlers()
 	}
 	else
 	{
-		m_net->onConnect([this](ConnectionId) { sendHello(); });
+		m_net->onConnect([this](ConnectionId conn) {
+			// Too late: this join was given up (update()), and without a Hello the
+			// host seats nobody.
+			if (m_status != Status::Connecting) { m_net->disconnect(conn); return; }
+			sendHello();
+		});
 		m_net->onDisconnect([this](ConnectionId) {
 			if (m_disconnectExplained) return;
 			m_disconnectExplained = true;
@@ -1035,6 +1075,22 @@ void NetGameSession::handleJoinComplete()
 
 // ── Frame ────────────────────────────────────────────────────────────────────
 
+void NetGameSession::noteRelayState()
+{
+	if (!m_relayLink || m_status != Status::Hosting) return;
+	m_error.clear();
+	if (m_relayLink->listening()) return;
+
+	// The link keeps trying on its own (RelayTransport::host), so this is a
+	// state and not a failure: Hosting stays, and players in the session play on.
+	const std::string& why = m_relayLink->lastError();
+	m_error = "Nobody can join yet: the relay server has not taken the session" +
+	          (why.empty() ? std::string(".") : " (" + why + ").");
+	if (why.rfind("id-taken", 0) == 0)
+		m_error += " A session with this join code is still open there, perhaps from a "
+		           "game that crashed. Trying again.";
+}
+
 void NetGameSession::update(float dt)
 {
 	// BEFORE the guard below, not after: browsing is what a main menu does while
@@ -1055,22 +1111,39 @@ void NetGameSession::update(float dt)
 
 	m_transport->update();
 
+	noteRelayState();
+
 	// A join the relay refused (nobody hosts that join code there, or the host
-	// did not take it in time). The link died inside the secure layer before it
-	// was a connection, so nothing below would ever notice.
-	if (m_relayLink && m_status == Status::Connecting &&
-	    m_relayLink->connectionCount() == 0 && !m_relayLink->lastError().empty())
+	// did not take it in time), one nobody answered, or one with a wrong code.
+	// The link died inside the secure layer before it was a connection, so
+	// nothing below would ever notice.
+	std::string joinFailed;
+	if (m_status == Status::Connecting)
 	{
-		const std::string& why = m_relayLink->lastError();
-		m_error = "The relay server could not connect you (" + why + ")." +
-		          (why.rfind("no-such-peer", 0) == 0
-		               ? std::string(" Nobody hosts a session with that join code on this "
-		                             "relay: check the code, and that the host uses the "
-		                             "same relay server.")
-		               : std::string());
+		if (m_relayLink && m_relayLink->connectionCount() == 0 && !m_relayLink->lastError().empty())
+		{
+			const std::string& why = m_relayLink->lastError();
+			joinFailed = "The relay server could not connect you (" + why + ")." +
+			             (why.rfind("no-such-peer", 0) == 0
+			                  ? std::string(" Nobody hosts a session with that join code on this "
+			                                "relay: check the code, and that the host uses the "
+			                                "same relay server.")
+			                  : std::string());
+		}
+		else if (m_secureLink && !m_secureLink->failure().empty())
+			joinFailed = "Could not join the session: " + m_secureLink->failure() + ".";
+		// TCP says nothing about a relay that took the connection and hangs, or a
+		// host that does after the pairing. Direct, the UDP timeout covers both.
+		// A frame counts as a second at most: a level load is not waiting.
+		else if (m_relayLink && m_net->connections().empty() &&
+		         (m_joinWaitSec += std::min(dt, 1.0f)) > kRelayJoinTimeoutSec)
+			joinFailed = "Could not join the session: no answer through the relay server.";
+	}
+	if (!joinFailed.empty())
+	{
+		m_error               = std::move(joinFailed);
 		m_status              = Status::Failed;
 		m_disconnectExplained = true;
-		m_relayLink           = nullptr;   // reported once
 		push(Event::Kind::Disconnected, m_localPlayer,
 		     static_cast<int>(DisconnectReason::Timeout));
 		HE_LOG_WARN(Replication, "%s", m_error.c_str());

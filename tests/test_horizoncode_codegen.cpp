@@ -612,6 +612,38 @@ TEST_CASE("codegen: Divide lowers its zero branch onto hc::divideByZero, never a
 	CHECK(all.find(": 0.0f; }())") == std::string::npos);
 }
 
+TEST_CASE("codegen: an engine call saved before its row gained a parameter keeps its wires")
+{
+	// Net.Session.host gained `joinCode`. A node saved before that mirrors two
+	// inputs, so its `ok` was wired at the pin that is the new input today.
+	using NT = HorizonCode::NodeType;
+	using PT = HorizonCode::PinType;
+	auto generated = [](bool oldNode)
+	{
+		hcfix::Fx f;
+		f.var("ok", PT::Bool);
+		const int ev = f.event("Go");
+		const int host = f.engineCall("Net.Session.host");
+		if (oldNode) f.g.findNode(host)->params.pop_back();
+		f.data(f.constI(4711), 0, host, 0);
+		f.data(f.constS("Anna"), 0, host, 1);
+		const int s = f.setVar("ok", PT::Bool);
+		f.data(host, 0, s, 0);
+		f.exec(ev, host);
+		f.exec(host, s);
+		HE::hccg::Options opt;
+		HE::hccg::Result r = HE::hccg::generate({ f.done("host_call") }, opt);
+		REQUIRE(r.ok);
+		REQUIRE(r.fallbacks.empty());
+		std::string all;
+		for (const auto& file : r.files) all += file.contents;
+		return all;
+	};
+	const std::string now = generated(false);
+	CHECK(now.find("Net::Session::host(") != std::string::npos);
+	CHECK(generated(true) == now);
+}
+
 TEST_CASE("HE::impl::math::mod: a zero divisor is an error, a non-zero one is silent")
 {
 	// One row behind the Modulo node (both backends), Engine.Core.Math.mod in Lua

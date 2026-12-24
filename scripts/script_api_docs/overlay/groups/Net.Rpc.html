@@ -8,7 +8,11 @@
             it takes:
             <code>self.entity:net():callServer("open", 5, Engine.Vec3(1, 2, 3))</code>.
             Numbers, booleans, strings, <code>Engine.Vec3</code>, entities and players
-            cross. Inside a delivered call <code>sender()</code> is the Player who
+            cross, and lists of one kind of them. A Lua string crosses byte for byte
+            (up to 65535, so <code>string.pack</code> works) and stays a string even
+            when it reads <code>"1337"</code>; whole and broken numbers in one Lua list
+            all arrive as floats. A function that takes a number refuses a string of
+            digits. Inside a delivered call <code>sender()</code> is the Player who
             asked.
           </p>
           <ul>

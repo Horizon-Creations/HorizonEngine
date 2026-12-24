@@ -5798,7 +5798,9 @@ namespace
 	  "code alone; the address and port of the Join dialog are not used. The "
 	  "session then runs over TCP, so it arrives a little later under packet "
 	  "loss than direct UDP. Everyone needs the same relay, which only passes "
-	  "encrypted bytes along. Port 7777 if none is given.",
+	  "encrypted bytes along. Port 7777 if none is given.\n\n"
+	  "A script can leave the relay out for one session, for playing in the home "
+	  "network: Engine.Net.Session.setUseRelay(false).",
 	  "", "collaboration#gameplay" },
 	{ "Multiplayer/Max remote calls per second", "Max remote calls per second",
 	  "What one client may ask the host to run per second before the excess "

@@ -94,6 +94,18 @@ if(MSVC)
 	target_link_libraries(HorizonGame PRIVATE delayimp)
 endif()
 
+# The POST_BUILD steps below, which fill DEPLOY_GAME, run only when the
+# executable links. On Windows it links the engine's import library, and that
+# stays the same when only code inside the DLL changed: the deploy, the editor's
+# copy of it and every export then kept the old engine. macOS and Linux link the
+# library file itself and always had this dependency.
+if(WIN32)
+	set_property(TARGET HorizonGame APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:HorizonEngine>")
+	if(HE_HAVE_PYTHON)
+		set_property(TARGET HorizonGame APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:HorizonPythonEngine>")
+	endif()
+endif()
+
 # @executable_path/HorizonEngine: the engine, SDL3 and the bundled deps.
 # @executable_path: libpython, which stays beside the executable (its stdlib
 # bootstrap, HorizonGame._pth, is executable-relative). Linux: the same through

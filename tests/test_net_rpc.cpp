@@ -6,6 +6,7 @@
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/GameReplication.h>
 #include <HorizonScene/HorizonWorld.h>
+#include <HorizonScene/Net/NetEvents.h>
 #include <HorizonScene/Net/NetGameSession.h>
 #include <HorizonScene/Net/NetMessages.h>
 #include <HorizonScene/Net/RpcRouter.h>
@@ -200,13 +201,16 @@ void startHost(Rig& rig, NetGameSession::HostOptions options = defaultHost()) {
     REQUIRE(rig.host.session->hostOn(std::move(lossy), options));
 }
 
-Peer& addClient(Rig& rig, std::uint32_t seed, NetGameSession::JoinOptions options = defaultJoin()) {
+// `world`: one that was in a session before; null = a new one.
+Peer& addClient(Rig& rig, std::uint32_t seed, NetGameSession::JoinOptions options = defaultJoin(),
+                std::unique_ptr<HorizonWorld> world = nullptr) {
     const ConnectionId id = rig.fabric->next++;
     rig.fabric->up[id] = true;
     rig.fabric->hostIn.push_back(NetEvent{ NetEventType::Connected, id, {} });
     rig.fabric->clientIn[id].push_back(NetEvent{ NetEventType::Connected, 1, {} });
 
     auto peer  = std::make_unique<Peer>();
+    if (world) peer->world = std::move(world);
     auto ep    = std::make_unique<HubEndpoint>(rig.fabric, /*host*/ false, id);
     auto lossy = LossyTransport::wrap(std::move(ep), hostileNet(seed));
     peer->lossy = lossy.get();
@@ -1202,4 +1206,205 @@ TEST_CASE("Net.AntiCheat: a Lua script reports a Player and the report names tha
     ac->flush();
     CHECK(ac->isFlagged(static_cast<HE::Net::ConnectionId>(conn)));
     lua.setHostServices({});
+}
+
+// ─── 9. Lua to Lua, and sessions one after the other ─────────────────────────
+
+namespace {
+
+// A peer with one Lua script on one entity, drained the way both applications
+// drain it (NetEvents::drain).
+struct LuaSide {
+    Peer&                    peer;
+    ScriptContext            lua;
+    NetEvents::InstanceMap   instances;
+    ScriptEngine::InstanceId inst = 0;
+
+    LuaSide(Peer& p, Entity e, const std::string& src) : peer(p), lua(*p.world) {
+        publish();
+        REQUIRE(lua.loadScript("side", src));
+        inst = lua.createInstance("side", e);
+        REQUIRE(inst != 0);
+        instances[static_cast<std::uint32_t>(e)] = inst;
+    }
+    ~LuaSide() { lua.setHostServices({}); }
+
+    // The host services are one per PROCESS (a game has one session), and two
+    // machines share this one: each side publishes its own before it runs.
+    void publish() {
+        ScriptContext::HostServices hs;
+        hs.runtime = &peer.runtime;
+        hs.net     = peer.session.get();
+        lua.setHostServices(std::move(hs));
+    }
+    double global(const char* name) { return lua.engine().getGlobalNumber(name); }
+    void   run(const char* fn) {
+        publish();
+        REQUIRE(lua.callRpc(inst, fn, {}));
+        INFO("lua said: " << lua.lastError());
+        CHECK(lua.lastError().empty());
+    }
+    void drain() {
+        publish();
+        NetEvents::drain(*peer.session, &peer.runtime,
+                         [](Entity) { return HorizonCode::InstanceId{ 0 }; }, &lua, &instances);
+    }
+};
+
+} // namespace
+
+TEST_CASE("rpc: what a Lua script sends is what a Lua script gets, both ways") {
+    // Both machines run the SAME script, as a shipped game does. The host sends
+    // back exactly what arrived, so each value crosses twice.
+    const std::string src =
+        "local S = {}\n"
+        "local t = {}\n"
+        "for i = 0, 255 do t[#t + 1] = string.char(i) end\n"
+        "local bytes = table.concat(t)\n"
+        "local function check(s, digits, mixed, intFirst, ints, map)\n"
+        "  _G._len      = #s\n"
+        "  _G._bytes    = s == bytes and 1 or 0\n"
+        "  _G._digits   = digits == '1337' and 1 or 0\n"
+        "  _G._mixed    = #mixed == 3 and mixed[1] == 1.5 and mixed[2] == 2 and mixed[3] == 3.5 and 1 or 0\n"
+        "  _G._intFirst = #intFirst == 2 and intFirst[1] == 2 and intFirst[2] == 1.5 and 1 or 0\n"
+        "  _G._ints     = math.type(ints[1]) == 'integer' and ints[3] == 3 and 1 or 0\n"
+        "  _G._map      = map.a == 1 and map.b == 2.5 and 1 or 0\n"
+        "end\n"
+        "function S:open()\n"
+        "  _G._opened = Engine.Net.Rpc.setAllowAnyClient(self.entity, 'onServer') and 1 or 0\n"
+        "  Engine.Net.Replication.declareVariable(self.entity, 'blob', bytes, false)\n"
+        "  Engine.Net.Replication.declareVariableString(self.entity, 'typed', bytes, false)\n"
+        "end\n"
+        "function S:ask()\n"
+        "  Engine.Net.Rpc.callServer(self.entity, 'onServer', bytes, '1337', { 1.5, 2, 3.5 },\n"
+        "    { 2, 1.5 }, { 1, 2, 3 }, { a = 1, b = 2.5, __keys = { 'a', 'b' } })\n"
+        "end\n"
+        "function S:onServer(...)\n"
+        "  check(...)\n"
+        "  Engine.Net.Rpc.callClient(Engine.Net.Rpc.sender(), self.entity, 'onClient', ...)\n"
+        "end\n"
+        "function S:onClient(...) check(...) end\n"
+        "function S:readBlob()\n"
+        "  _G._blob  = Engine.Net.Replication.variable(self.entity, 'blob') == bytes and 1 or 0\n"
+        "  _G._typed = Engine.Net.Replication.variableString(self.entity, 'typed') == bytes and 1 or 0\n"
+        "end\n"
+        "return S\n";
+
+    Rig rig;
+    const Entity door = authoredEntity(*rig.host.world, "Door");
+    startHost(rig);
+    LuaSide host(rig.host, door, src);
+    host.run("open");
+    REQUIRE(host.global("_opened") == 1.0);
+
+    Peer& client = addClient(rig, 80);
+    LuaSide guest(client, mirrorOf(*rig.host.world, door, *client.world), src);
+    pump(rig);
+    REQUIRE(client.session->status() == NetGameSession::Status::Joined);
+
+    guest.run("ask");
+    for (int i = 0; i < 12; ++i) { rig.step(1); host.drain(); guest.drain(); }
+
+    for (LuaSide* side : { &host, &guest }) {
+        INFO(std::string(side == &host ? "on the host" : "back on the guest"));
+        CHECK(side->global("_len") == 256.0);
+        for (const char* name : { "_bytes", "_digits", "_mixed", "_intFirst", "_ints", "_map" }) {
+            INFO(std::string(name));
+            CHECK(side->global(name) == 1.0);
+        }
+    }
+    for (LuaSide* side : { &host, &guest }) {
+        side->run("readBlob");
+        CHECK(side->global("_blob") == 1.0);
+        CHECK(side->global("_typed") == 1.0);
+    }
+}
+
+TEST_CASE("rpc: a function called over the network may leave the session") {
+    // The drain used to hold the router across the handler, which leave() destroys.
+    Rig rig;
+    const Entity door = authoredEntity(*rig.host.world, "Door");
+    startHost(rig);
+    LuaSide host(rig.host, door,
+                 "local S = {}\n"
+                 "function S:quit()\n"
+                 "  _G._quits = (_G._quits or 0) + 1\n"
+                 "  Engine.Net.Session.leave()\n"
+                 "end\n"
+                 "return S\n");
+    rig.host.session->rpc()->allowAnyClient(door, "quit");
+    Peer& client = addClient(rig, 81);
+    const Entity clientDoor = mirrorOf(*rig.host.world, door, *client.world);
+    pump(rig);
+    REQUIRE(client.session->status() == NetGameSession::Status::Joined);
+
+    REQUIRE(client.session->rpc()->callServer(clientDoor, "quit", {}));
+    REQUIRE(client.session->rpc()->callServer(clientDoor, "quit", {}));
+    rig.step(4);
+    host.drain();   // both calls are queued by now; the first one ends the session
+    CHECK(host.global("_quits") == 1.0);
+    CHECK(rig.host.session->status() == NetGameSession::Status::Idle);
+}
+
+TEST_CASE("rpc: hosting after an earlier session in the same process replicates the scene again") {
+    Rig first;
+    const Entity door = authoredEntity(*first.host.world, "Door");
+    startHost(first);
+    Peer& guest = addClient(first, 82);
+    const Entity guestDoor = mirrorOf(*first.host.world, door, *guest.world);
+    pump(first);
+    REQUIRE(guest.session->status() == NetGameSession::Status::Joined);
+    guest.session->leave();
+    first.host.session->leave();
+
+    bool wasHost = true;
+    SUBCASE("it hosted before") {}
+    SUBCASE("it was a guest before") { wasHost = false; }
+    Peer&        used     = wasHost ? first.host : guest;
+    const Entity usedDoor = wasHost ? door : guestDoor;
+
+    Rig again;
+    again.host.world   = std::move(used.world);
+    again.host.session = std::move(used.session);
+    startHost(again);
+    const HorizonCode::InstanceId hostInst =
+        place(again.host, usedDoor, doorClass((std::uint8_t)RunOn::Server, /*anyClient*/ true));
+    Peer& client = addClient(again, 83);
+    const Entity clientDoor = mirrorOf(*again.host.world, usedDoor, *client.world);
+    const HorizonCode::InstanceId clientInst =
+        place(client, clientDoor, doorClass((std::uint8_t)RunOn::AllClients));
+    pump(again);
+    REQUIRE(client.session->status() == NetGameSession::Status::Joined);
+
+    CHECK(client.session->rpc()->callServer(clientDoor, "Open", {}));
+    CHECK(again.host.session->rpc()->callAllClients(usedDoor, "Open", {}));
+    pump(again);
+    CHECK(again.host.runtime.getVariable(hostInst, "Opened").b == true);
+    CHECK(client.runtime.getVariable(clientInst, "Opened").b == true);
+}
+
+TEST_CASE("rpc: an entity from an earlier session does not stand for another one in the next") {
+    Rig first;
+    const Entity lamp = authoredEntity(*first.host.world, "Lamp");
+    const Entity bell = authoredEntity(*first.host.world, "Bell");
+    startHost(first);
+    Peer& guest = addClient(first, 84);
+    const Entity guestLamp = mirrorOf(*first.host.world, lamp, *guest.world);
+    const Entity guestBell = mirrorOf(*first.host.world, bell, *guest.world);
+    pump(first);
+    REQUIRE(guest.session->status() == NetGameSession::Status::Joined);
+    guest.session->leave();
+
+    // Another host, with one entity of its own: it gets an id that lamp or bell had.
+    Rig second;
+    const Entity door = authoredEntity(*second.host.world, "Door");
+    startHost(second);
+    Peer& again = addClient(second, 85, defaultJoin(), std::move(guest.world));
+    const Entity guestDoor = mirrorOf(*second.host.world, door, *again.world);
+    pump(second);
+    REQUIRE(again.session->status() == NetGameSession::Status::Joined);
+
+    CHECK_FALSE(again.session->rpc()->callServer(guestLamp, "Open", {}));
+    CHECK_FALSE(again.session->rpc()->callServer(guestBell, "Open", {}));
+    CHECK(again.session->rpc()->callServer(guestDoor, "Open", {}));
 }
