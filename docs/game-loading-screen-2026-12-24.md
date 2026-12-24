@@ -90,6 +90,9 @@ The review measured five more pairs, with its fixes in: picture gone after 6517 
 | D3D12, shader cache warm | 7.1, 7.8 | 4.2, 4.4 |
 | D3D11, shader cache warm | 10.5, 10.2 | 7.4, 6.9 (4.4 of it the renderer: DLSS does not start beside the frames there) |
 
+The review's pairs, on a PC that others were using as well: D3D12 7.0 and 4.1, 12.2 and 5.9, 12.1 and 6.1; D3D11 30.0 and
+9.5, 13.2 and 7.5. The first start of a new build in a new folder is slower once (D3D12: 8.5), the driver has its own cache.
+
 OpenGL ran as well (picture gone at about 7 s, once, before the changes that are left for it below).
 
 What is left, with what it would save:
