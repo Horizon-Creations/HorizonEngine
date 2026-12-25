@@ -6,6 +6,9 @@
 #include <Localization/Localization.h>
 #include <ContentManager/ContentManager.h>
 #include <Hpak/ReachFilter.h>
+#include <Hpak/HpakWriter.h>
+#include <Hpak/ProjectExporter.h>
+#include <nlohmann/json.hpp>
 #include <HorizonScene/EngineApi.h>
 #include <HorizonScene/HorizonScene.h>
 #include <HorizonScene/SceneSerializer.h>
@@ -384,4 +387,107 @@ TEST_CASE("Localization: an asset's name can say which language it is for")
     CHECK(HE::loc::languageOfName("Content/v1.de/Logo.hasset").empty());
     CHECK(HE::loc::languageOfName("Rock.big.hasset").empty());
     CHECK(HE::loc::languageOfName("Rock.hasset").empty());
+}
+
+TEST_CASE("Localization: a picture made for a language takes the place of the one a scene names")
+{
+    Clean clean;
+    const auto dir = std::filesystem::temp_directory_path() / "he_test_localized_assets";
+    he_test::removeAllQuiet(dir);
+    std::filesystem::create_directories(dir);
+    HE::UUID logo, german, brazilian, other;
+    {
+        ContentManager cm(dir.string());
+        auto save = [&](const char* path, HE::UUID& id) {
+            TextureAsset t; t.type = HE::AssetType::Texture; t.name = path; t.path = path;
+            t.width = 1; t.height = 1; t.channels = 4; t.data = std::vector<uint8_t>(4, 0x55);
+            REQUIRE(cm.saveAsset(t)); id = t.id;
+        };
+        save("Logo.hasset", logo); save("Logo.de.hasset", german); save("Logo.pt-BR.hasset", brazilian); save("Other.hasset", other);
+    }
+    loc::setTables({ loc::Table{ { "en", "de", "pt" }, { { "k", { "Yes", "Ja", "Sim" } } } } });
+    auto check = [&](ContentManager& cm)
+    {
+        loc::chooseLanguage({ "de" });
+        CHECK(cm.localized(logo) == german);
+        CHECK(cm.getTexture(german) != nullptr);          // loaded, so what asks can draw it
+        CHECK(cm.localized(other) == other);
+        CHECK(cm.localized(german) == german);
+        loc::chooseLanguage({ "pt" });
+        CHECK(cm.localized(logo) == brazilian);           // the best there is
+        loc::chooseLanguage({ "en" });
+        CHECK(cm.localized(logo) == logo);
+    };
+    ContentManager loose(dir.string());
+    loose.scanContentDirectory();
+    check(loose);
+
+    // The export takes the variants along with what a scene names, and a font made for a language always.
+    using HE::reach::Node;
+    std::vector<Node> nodes(5);
+    nodes[0].path = "Logo.hasset"; nodes[1].path = "Logo.de.hasset"; nodes[2].path = "Other.de.hasset"; nodes[3].path = "Noto.ja.hasset"; nodes[4].path = "Noto.hasset";
+    nodes[3].type = nodes[4].type = static_cast<uint16_t>(HE::AssetType::Font);
+    HE::reach::Roots roots;
+    roots.paths = { "Logo.hasset" };
+    CHECK(HE::reach::computeReachable(nodes, roots).reachable == std::vector<uint8_t>{ 1, 1, 0, 1, 0 });
+
+    HpakWriter writer;
+    Hpak::PackSettings settings;
+    settings.codec = Hpak::Codec::Store;
+    writer.addDirectory(dir, settings);
+    nlohmann::json index = nlohmann::json::object();      // what an export writes beside them (addAssetPathIndex)
+    for (const auto& [path, id] : writer.packedPaths()) index[path] = std::to_string(id.hi) + ":" + std::to_string(id.lo);
+    const std::string text = index.dump();
+    writer.addEntry(sceneUuidForPath(kAssetPathIndexEntry), std::vector<uint8_t>(text.begin(), text.end()), settings);
+    const auto pak = dir / "game.hpak";
+    REQUIRE(writer.write(pak.string()));
+    ContentManager packed("");
+    REQUIRE(packed.mountPak(pak.string()));
+    check(packed);
+    he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("Localization: a table goes back into its .csv without losing what is not a text")
+{
+    const std::string csv = "\xEF\xBB\xBFkey;de;Comment;en\r\n;;Menu;\r\nstart;Los;\"a button; short\";Go\r\nend;Ende;;\"The \"\"End\"\"\"\r\nold;Alt;;Old\r\n";
+    auto t = loc::tableFromCsv(csv);
+    REQUIRE(t);
+    CHECK(loc::tableToCsv(*t, csv) == csv);               // nothing changed: not a byte
+
+    t->rows[0].second[1] = "Start; now\nplease";
+    t->rows.erase(t->rows.begin() + 2);
+    t->languages.push_back("fr");
+    for (auto& r : t->rows) r.second.push_back("");
+    t->rows.push_back({ "new", { "Neu", "New", "Nouveau" } });
+    const std::string out = loc::tableToCsv(*t, csv);
+    CHECK(out == "\xEF\xBB\xBFkey;de;Comment;en;fr\r\n;;Menu;;\r\nstart;Los;\"a button; short\";\"Start; now\\nplease\";\r\n"
+                 "end;Ende;;\"The \"\"End\"\"\";\r\nnew;Neu;;New;Nouveau\r\n");
+    const auto back = loc::tableFromCsv(out);
+    REQUIRE(back);
+    CHECK(back->rows == t->rows);
+    CHECK(back->languages == t->languages);
+
+    const auto fresh = loc::tableFromCsv(loc::tableToCsv(*t));
+    REQUIRE(fresh);
+    CHECK(fresh->rows == t->rows);
+}
+
+TEST_CASE("Localization: two people's changes to one table both stay")
+{
+    const loc::Table base{ { "de", "en" }, { { "a", { "A", "a" } }, { "b", { "B", "b" } }, { "c", { "C", "c" } } } };
+    loc::Table mine = base, theirs = base;
+    mine.rows[0].second[1] = "mine";
+    mine.rows.erase(mine.rows.begin() + 1);
+    mine.rows.push_back({ "m", { "M", "" } });
+    theirs.rows[0].second = { "theirs", "theirs" };
+    theirs.languages.push_back("fr");
+    for (auto& r : theirs.rows) r.second.push_back("f");
+    theirs.rows.push_back({ "t", { "T", "t", "f" } });
+    const loc::Table out = loc::mergeTables(base, mine, theirs);
+    CHECK(out.languages == std::vector<std::string>{ "de", "en", "fr" });
+    REQUIRE(out.rows.size() == 4);
+    CHECK(out.rows[0] == std::pair<std::string, std::vector<std::string>>{ "a", { "theirs", "mine", "f" } });
+    CHECK(out.rows[1].first == "c");
+    CHECK(out.rows[2].first == "t");
+    CHECK(out.rows[3] == std::pair<std::string, std::vector<std::string>>{ "m", { "M", "", "" } });
 }

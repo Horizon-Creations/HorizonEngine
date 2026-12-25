@@ -112,11 +112,16 @@ namespace
         const std::size_t a = s.find_first_not_of(" \t"), b = s.find_last_not_of(" \t");
         return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
     }
-    std::string breaks(std::string s)   // \n written in a cell
+    // The separator a table's first line uses.
+    char separatorOf(const std::string& csv)
     {
-        for (std::size_t at = 0; (at = s.find("\\n", at)) != std::string::npos; ++at) s.replace(at, 2, "\n");
-        return s;
+        const std::string head = csv.substr(0, csv.find('\n'));
+        return head.find('\t') != std::string::npos ? '\t'
+             : std::count(head.begin(), head.end(), ';') > std::count(head.begin(), head.end(), ',') ? ';' : ',';
     }
+    constexpr const char* kBom = "\xEF\xBB\xBF";
+    // What a column of a table is called when it holds no language.
+    bool isNoteColumn(const std::string& name) { return name.empty() || name == "comment" || name == "note" || name == "context"; }
 
     // ── Numbers ─────────────────────────────────────────────────────────────
     struct Separators { const char* decimal; const char* group; int minGrouping; };
@@ -277,12 +282,9 @@ namespace
 std::optional<Table> tableFromCsv(const std::string& csvIn, std::string* error)
 {
     const auto fail = [&](std::string why) { if (error) *error = std::move(why); return std::optional<Table>(); };
-    const std::string csv = csvIn.rfind("\xEF\xBB\xBF", 0) == 0 ? csvIn.substr(3) : csvIn;
-    const std::string head = csv.substr(0, csv.find('\n'));
-    const char sep = head.find('\t') != std::string::npos ? '\t'
-                   : std::count(head.begin(), head.end(), ';') > std::count(head.begin(), head.end(), ',') ? ';' : ',';
+    const std::string csv = csvIn.rfind(kBom, 0) == 0 ? csvIn.substr(3) : csvIn;
     bool closed = true;
-    const auto rows = csvRows(csv, sep, closed);
+    const auto rows = csvRows(csv, separatorOf(csv), closed);
     if (!closed) return fail("a quoted cell is never closed");
     if (rows.empty() || lowered(trimmed(rows[0][0])) != "key") return fail("the first column has to be called \"key\"");
 
@@ -291,7 +293,7 @@ std::optional<Table> tableFromCsv(const std::string& csvIn, std::string* error)
     for (std::size_t c = 1; c < rows[0].size(); ++c)
     {
         const std::string name = lowered(trimmed(rows[0][c]));
-        if (name.empty() || name == "comment" || name == "note" || name == "context") continue;
+        if (isNoteColumn(name)) continue;
         const std::string tag = canonical(name);
         if (std::find(t.languages.begin(), t.languages.end(), tag) != t.languages.end()) return fail("the language \"" + tag + "\" has two columns");
         t.languages.push_back(tag);
@@ -305,10 +307,121 @@ std::optional<Table> tableFromCsv(const std::string& csvIn, std::string* error)
         if (key.empty()) continue;   // an empty line, or one that only holds a comment
         if (!seen.insert(key).second) return fail("the key \"" + key + "\" is there twice");
         std::vector<std::string> texts;
-        for (const std::size_t c : columns) texts.push_back(c < rows[r].size() ? breaks(rows[r][c]) : std::string());
+        for (const std::size_t c : columns) texts.push_back(c < rows[r].size() ? textFromCell(rows[r][c]) : std::string());
         t.rows.emplace_back(key, std::move(texts));
     }
     return t;
+}
+
+std::string cellFromText(const std::string& text)
+{
+    std::string out;
+    for (const char c : text) { if (c == '\n') out += "\\n"; else if (c != '\r') out += c; }
+    return out;
+}
+
+std::string textFromCell(const std::string& cell)
+{
+    std::string s = cell;
+    for (std::size_t at = 0; (at = s.find("\\n", at)) != std::string::npos; ++at) s.replace(at, 2, "\n");
+    return s;
+}
+
+std::string tableToCsv(const Table& table, const std::string& existingIn)
+{
+    const bool        bom      = existingIn.empty() || existingIn.rfind(kBom, 0) == 0;   // Excel reads UTF-8 only with one
+    const std::string existing = existingIn.rfind(kBom, 0) == 0 ? existingIn.substr(3) : existingIn;
+    const char        sep      = separatorOf(existing);
+    const char*       end      = existing.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+    bool closed = true;
+    std::vector<std::vector<std::string>> rows = csvRows(existing, sep, closed);
+    if (!closed || rows.empty() || lowered(trimmed(rows[0][0])) != "key") rows = { { "key" } };
+
+    // Which column holds which language; the ones the table lost go, the ones it gained stand behind.
+    std::vector<int> languageOf;   // per column: index into table.languages, -1 = keep as it is, -2 = drop
+    for (std::size_t c = 0; c < rows[0].size(); ++c)
+    {
+        const std::string name = lowered(trimmed(rows[0][c]));
+        const auto at = std::find(table.languages.begin(), table.languages.end(), canonical(name));
+        languageOf.push_back(c == 0 || isNoteColumn(name) ? -1 : at == table.languages.end() ? -2 : static_cast<int>(at - table.languages.begin()));
+    }
+    for (int l = 0; l < static_cast<int>(table.languages.size()); ++l)
+        if (std::find(languageOf.begin(), languageOf.end(), l) == languageOf.end())
+        {
+            rows[0].resize(languageOf.size());
+            rows[0].push_back(table.languages[static_cast<std::size_t>(l)]);
+            languageOf.push_back(l);
+        }
+
+    std::unordered_map<std::string, std::size_t> rowOf;
+    for (std::size_t r = 0; r < table.rows.size(); ++r) rowOf.emplace(table.rows[r].first, r);
+    std::unordered_set<std::string> written;
+    std::string out = bom ? kBom : "";
+    auto line = [&](std::vector<std::string> cells, const std::vector<std::string>* texts)
+    {
+        cells.resize(languageOf.size());
+        bool first = true;
+        for (std::size_t c = 0; c < cells.size(); ++c)
+        {
+            if (languageOf[c] == -2) continue;
+            if (texts && languageOf[c] >= 0 && textFromCell(cells[c]) != (*texts)[static_cast<std::size_t>(languageOf[c])])
+                cells[c] = cellFromText((*texts)[static_cast<std::size_t>(languageOf[c])]);
+            if (!first) out += sep;
+            first = false;
+            const std::string& s = cells[c];
+            if (s.find_first_of("\"\r\n") == std::string::npos && s.find(sep) == std::string::npos) { out += s; continue; }
+            out += '"';
+            for (const char ch : s) { if (ch == '"') out += '"'; out += ch; }
+            out += '"';
+        }
+        out += end;
+    };
+    line(rows[0], nullptr);
+    for (std::size_t r = 1; r < rows.size(); ++r)
+    {
+        const std::string key = trimmed(rows[r][0]);
+        if (key.empty()) { line(rows[r], nullptr); continue; }
+        const auto it = rowOf.find(key);
+        if (it != rowOf.end() && written.insert(key).second) line(rows[r], &table.rows[it->second].second);
+    }
+    for (const auto& [key, texts] : table.rows) if (written.insert(key).second) line({ key }, &texts);
+    return out;
+}
+
+Table mergeTables(const Table& base, const Table& mine, const Table& theirs)
+{
+    const auto indexOf = [](const Table& t, const std::string& l) {
+        const auto it = std::find(t.languages.begin(), t.languages.end(), l);
+        return it == t.languages.end() ? -1 : static_cast<int>(it - t.languages.begin());
+    };
+    const auto rowsOf = [](const Table& t) {
+        std::unordered_map<std::string, const std::vector<std::string>*> m;
+        for (const auto& [key, texts] : t.rows) m.emplace(key, &texts);
+        return m;
+    };
+    const auto cell = [](const std::vector<std::string>* row, int l) { return row && l >= 0 ? (*row)[static_cast<std::size_t>(l)] : std::string(); };
+
+    Table out;
+    for (const std::string& l : theirs.languages) if (indexOf(mine, l) >= 0 || indexOf(base, l) < 0) out.languages.push_back(l);
+    for (const std::string& l : mine.languages)   if (indexOf(out, l) < 0 && indexOf(base, l) < 0) out.languages.push_back(l);
+    const auto b = rowsOf(base), m = rowsOf(mine), t = rowsOf(theirs);
+    const auto add = [&](const std::string& key)
+    {
+        const auto bi = b.find(key), mi = m.find(key), ti = t.find(key);
+        const std::vector<std::string>* br = bi == b.end() ? nullptr : bi->second;
+        const std::vector<std::string>* mr = mi == m.end() ? nullptr : mi->second;
+        const std::vector<std::string>* tr = ti == t.end() ? nullptr : ti->second;
+        std::vector<std::string> texts;
+        for (const std::string& l : out.languages)
+        {
+            const std::string was = cell(br, indexOf(base, l)), now = cell(mr, indexOf(mine, l));
+            texts.push_back(mr && (!tr || now != was) ? now : cell(tr, indexOf(theirs, l)));
+        }
+        out.rows.emplace_back(key, std::move(texts));
+    };
+    for (const auto& [key, texts] : theirs.rows) if (m.count(key) || !b.count(key)) add(key);           // unless I took it out
+    for (const auto& [key, texts] : mine.rows)   if (!t.count(key) && !b.count(key)) add(key);           // mine alone; theirs took out the rest
+    return out;
 }
 
 std::string tableToJson(const Table& table)
@@ -370,7 +483,8 @@ std::size_t refreshFromContent(::ContentManager& content)
         if (const StringTableAsset* a = content.getStringTable(id))
         {
             if (auto t = tableFromJson(a->json)) found.emplace_back(a->path, std::move(*t));
-            else HE_LOG_WARN(Core, "Localization: \"%s\" holds no readable string table", a->path.c_str());
+            else if (!a->json.empty())   // a table just made in the editor is empty
+                HE_LOG_WARN(Core, "Localization: \"%s\" holds no readable string table", a->path.c_str());
         }
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });   // the first names the source language
     std::vector<Table> tables;

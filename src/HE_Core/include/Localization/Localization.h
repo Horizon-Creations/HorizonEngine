@@ -37,6 +37,16 @@ struct Table
 // the translator and are left out. Separator , ; or tab, quotes as spreadsheets write them, UTF-8 with
 // or without BOM; \n in a cell is a line break. Nothing when the file is not such a table; `error` says why.
 HE_API std::optional<Table> tableFromCsv(const std::string& csv, std::string* error = nullptr);
+// The other way, for a table edited in the engine. `existing` is the file as it is now: its separator, its line
+// ends, its order, every column that is no language and every row that is only a comment stay as they are, and a
+// cell that reads the same is not touched. Empty: a new file.
+HE_API std::string tableToCsv(const Table& table, const std::string& existing = {});
+// `theirs` with everything done to it that turned `base` into `mine`: a file somebody else changed since it was
+// read keeps their changes. Where both changed one text, mine wins.
+HE_API Table mergeTables(const Table& base, const Table& mine, const Table& theirs);
+// "\n" for a line break and back, as a table's cell writes it.
+HE_API std::string cellFromText(const std::string& text);
+HE_API std::string textFromCell(const std::string& cell);
 // The payload of a StringTable asset.
 HE_API std::string          tableToJson(const Table& table);
 HE_API std::optional<Table> tableFromJson(const std::string& json);

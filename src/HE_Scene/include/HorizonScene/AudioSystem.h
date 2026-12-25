@@ -37,7 +37,7 @@ struct AudioSystem
             if (active.off(entity)) continue;   // switched off: silent, like it is unseen
             if (!content)         continue;
             content->ensureResident(src.assetId);   // one shot: a sound still streaming would never start
-            const auto* asset = content->getAudio(src.assetId);
+            const auto* asset = content->getAudio(content->localized(src.assetId));
             if (!asset || asset->audioData.empty()) continue;
 
             if (src.spatial)

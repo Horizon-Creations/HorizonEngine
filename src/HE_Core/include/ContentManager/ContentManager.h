@@ -485,6 +485,13 @@ public:
 	// never call during rendering). Returns true if the asset is resident afterwards.
 	bool ensureResident(HE::UUID id);
 
+	// The asset the running language shows or plays in place of `id`: "Logo.de.hasset"
+	// beside "Logo.hasset" while the texts are German (HE::loc::languageOfName, best
+	// match), loaded; `id` itself when there is none. Asked where a UI picture is
+	// drawn and where a sound starts, so scenes and scripts name only the first one.
+	// Main thread, like ensureResident.
+	HE::UUID localized(HE::UUID id);
+
 	// Number of currently mounted archives.
 	size_t mountedPakCount() const { return m_mounts.size(); }
 
@@ -991,6 +998,8 @@ private:
 	// resolve a pak asset that no UUID reference closure reached (e.g. a widget a
 	// HorizonCode script creates by path). Later mounts overwrite (overlay).
 	std::unordered_map<std::string, HE::UUID>     m_pakPathIndex;
+	std::unordered_map<HE::UUID, HE::UUID>        m_localized;     // localized(): asset → the running language's
+	std::uint64_t                                 m_localizedFor = 0;   // what m_localized was made from
 	// Detail level UUID → the static mesh whose file holds it (lodBaseOf).
 	std::unordered_map<HE::UUID, HE::UUID>        m_lodBase;
 	// Reverse of the above (UUID → addressed path), filled from the same

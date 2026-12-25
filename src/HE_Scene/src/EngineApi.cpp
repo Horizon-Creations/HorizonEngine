@@ -2960,7 +2960,7 @@ namespace {
 const AudioAsset* audioAsset(Ctx& c, const std::string& path)
 {
     if (!c.content || path.empty()) return nullptr;
-    const HE::UUID id = c.content->loadAsset(path);
+    const HE::UUID id = c.content->localized(c.content->loadAsset(path));
     const AudioAsset* a = c.content->getAudio(id);
     return (a && !a->audioData.empty()) ? a : nullptr;
 }

@@ -1145,7 +1145,7 @@ void GameApplication::OnInit()
 		// An element's Hover / Click / Focus Sound: flat (no position), on the
 		// asset's own bus. Silent while audio is not running.
 		if (!m_audioEngine.isInitialized() || path.empty()) return;
-		const AudioAsset* a = contentManager().getAudio(contentManager().loadAsset(path));
+		const AudioAsset* a = contentManager().getAudio(contentManager().localized(contentManager().loadAsset(path)));
 		if (a && !a->audioData.empty()) m_audioEngine.play(*a);
 	});
 	// What an InputGlyph writes on its keycap: player one's binding on the device in hand.

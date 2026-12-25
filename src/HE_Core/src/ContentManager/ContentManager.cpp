@@ -45,6 +45,7 @@ void bindRuntimeTextureIds(ContentManager& cm, MaterialAsset& m)
 #include <Types/TypeRegistry.h>          // struct/enum defs mirror into the registry on load
 #include <algorithm>
 #include <atomic>
+#include <Localization/Localization.h>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -4212,6 +4213,47 @@ const TextureAsset* ContentManager::restoreCpuPixels(HE::UUID id)
 	reader.takeChunkData(HAsset::CHUNK_PIXL, t->data);
 	m_pixelsReleased.erase(id);
 	return t;
+}
+
+HE::UUID ContentManager::localized(HE::UUID id)
+{
+	// The language, the files and the mounted packs decide; each of them only counts up.
+	const std::uint64_t now = (static_cast<std::uint64_t>(HE::loc::revision()) << 40) ^ (m_contentEpoch << 20) ^
+	                          (m_diskRegistry.size() + m_pakPathIndex.size());
+	if (m_localizedFor != now)
+	{
+		m_localizedFor = now;
+		m_localized.clear();
+		const std::string language = HE::loc::language();
+		if (language.empty()) return id;
+		struct Variant { std::string language; HE::UUID id; };
+		std::unordered_map<std::string, std::vector<Variant>> byBase;   // "UI/Logo.hasset" → its variants
+		auto look = [&](const std::string& path, HE::UUID variant)
+		{
+			const std::string l = HE::loc::languageOfName(path);
+			if (l.empty()) return;
+			std::string base = path;
+			base.erase(base.rfind("." + l), l.size() + 1);
+			byBase[base].push_back({ l, variant });
+		};
+		for (const auto& [asset, path] : m_diskRegistry) look(path, asset);
+		for (const auto& [path, asset] : m_pakPathIndex) look(path, asset);
+		if (byBase.empty()) return id;
+		auto take = [&](const std::string& path, HE::UUID base)
+		{
+			const auto it = byBase.find(path);
+			if (it == byBase.end()) return;
+			std::vector<std::string> have;
+			for (const Variant& v : it->second) have.push_back(v.language);
+			const std::string best = HE::loc::bestMatch(language, have);
+			for (const Variant& v : it->second) if (v.language == best) m_localized[base] = v.id;
+		};
+		for (const auto& [asset, path] : m_diskRegistry) take(path, asset);
+		for (const auto& [path, asset] : m_pakPathIndex) take(path, asset);
+	}
+	if (m_localized.empty()) return id;
+	const auto it = m_localized.find(id);
+	return it != m_localized.end() && ensureResident(it->second) ? it->second : id;
 }
 
 bool ContentManager::ensureResident(HE::UUID id)
