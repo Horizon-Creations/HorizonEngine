@@ -176,6 +176,8 @@ public:
     { (void)elem; Scope s(m_ctx); m_obj.onWindowClosed(::Engine::Window(static_cast<uint32_t>(window))); }
     void onWindowFocusChanged(bool focused) override
     { Scope s(m_ctx); m_obj.onWindowFocusChanged(focused); }
+    void onLanguageChanged(const std::string& language) override
+    { Scope s(m_ctx); m_obj.onLanguageChanged(language); }
 
     // Gameplay.Player's events, on a Player class.
 #define HE_NATIVE_PLAYER_HOOK(hook)                                                         \

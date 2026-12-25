@@ -572,6 +572,7 @@ bool ProjectSettings::operator==(const ProjectSettings& o) const
         && game.localPlayers == o.game.localPlayers
         && game.fixedTimestep == o.game.fixedTimestep
         && game.maxFixedSteps == o.game.maxFixedSteps
+        && game.defaultLanguage == o.game.defaultLanguage
         && nearlyEqual(shadows.distance, o.shadows.distance)
         && shadows.cascadeCount == o.shadows.cascadeCount
         && shadows.resolution == o.shadows.resolution
@@ -780,7 +781,8 @@ void ProjectSettings::toJson(json& out) const
                     { "cookStaticEntities", game.cookStaticEntities },
                     { "localPlayers",   game.localPlayers },
                     { "fixedTimestep",  game.fixedTimestep },
-                    { "maxFixedSteps",  game.maxFixedSteps } };
+                    { "maxFixedSteps",  game.maxFixedSteps },
+                    { "defaultLanguage", game.defaultLanguage } };
 
     out["shadows"] = {
         { "distance",     shadows.distance },
@@ -899,6 +901,7 @@ void ProjectSettings::fromJson(const json& in)
         readNumber(g, "localPlayers",   game.localPlayers);
         readNumber(g, "fixedTimestep",  game.fixedTimestep);
         readNumber(g, "maxFixedSteps",  game.maxFixedSteps);
+        readString(g, "defaultLanguage", game.defaultLanguage);
     }
     {
         const json& s = section(in, "shadows");

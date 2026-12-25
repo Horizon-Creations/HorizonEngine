@@ -12,6 +12,7 @@
 #include <Application/AppIcon.h>         // the generated app icon + its preview
 #include <Application/GameBackendRules.h> // the backend names a shipped build can name
 #include <Renderer/UIFont.h>             // icon names, the plate colour parser, font scripts
+#include <Localization/Localization.h>   // the languages the string tables carry
 #include <Physics/CollisionLayers.h>     // the project collision matrix
 #include <Project/ProjectSettings.h>     // Config/ProjectSettings.json
 #include <HorizonScene/RvtLandscape.h>  // the Virtual Texture page: DebugInfo, wanted
@@ -686,6 +687,31 @@ void drawGeneralPage(AppContext& ctx)
 	     "with each scene. The game then draws them from a flat block instead of walking every "
 	     "entity each frame. A script, animation or physics body added at run time, or a moved "
 	     "object, hands the entity back to normal handling by itself. The editor is not affected.");
+	ImGui::Spacing();
+
+	// ── Language ─────────────────────────────────────────────────────────────
+	ImGui::SeparatorText("Language");
+	{
+		// What the string tables carry, plus the saved one when they do not: a
+		// table that is missing today must not silently change the project.
+		std::string& chosen = p.settings.game.defaultLanguage;
+		std::vector<std::string> codes = HE::loc::languages();
+		if (!chosen.empty() && std::find(codes.begin(), codes.end(), chosen) == codes.end())
+			codes.push_back(chosen);
+		std::vector<std::string> shown{ "The player's system language" };
+		for (const std::string& c : codes) shown.push_back(HE::loc::nativeName(c) + " (" + c + ")");
+		std::vector<const char*> names;
+		for (const std::string& s : shown) names.push_back(s.c_str());
+		int current = static_cast<int>(std::find(codes.begin(), codes.end(), chosen) - codes.begin()) + 1;
+		if (chosen.empty()) current = 0;
+		if (Row::combo("Default language##defaultlanguage", &current, names.data(), static_cast<int>(names.size())))
+		{
+			chosen = current == 0 ? std::string() : codes[static_cast<std::size_t>(current) - 1];
+			commit = true;
+		}
+	}
+	hint("What a new player starts in, until they choose a language in the game's own menu. "
+	     "The list is what the project's string tables carry (a .csv with a column per language).");
 	ImGui::Spacing();
 
 	// ── Local players ────────────────────────────────────────────────────────

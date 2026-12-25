@@ -5577,6 +5577,13 @@ namespace
 	  "Pick the PNG in a file dialog. Choosing one inside the project stores "
 	  "the path relative to it.",
 	  "", "editor#preferences" },
+	{ "Project General/Default language", "Default language",
+	  "The language a new player starts in, until they choose one in the game "
+	  "(Engine.Localization.setLanguage). On \"The player's system language\" the "
+	  "game asks the operating system and takes the best match its string tables "
+	  "have. Used by the exported game and by Play. Saved to "
+	  "Config/ProjectSettings.json as game.defaultLanguage.",
+	  "", "export#overview" },
 	{ "Project General/Scene", "Startup scene",
 	  "The scene the game opens with — and the one the editor opens when the "
 	  "project loads. Listed are the .hescene files under Content. An export "

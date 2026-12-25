@@ -1866,6 +1866,9 @@ class Shell(Engine.Scripting.Behavior):
         p = Engine.World.Transform.position(self.entity)
         ok = getattr(self, 'tray', '') == 'open' and getattr(self, 'menu', '') == 'save'
         Engine.World.Transform.setPosition(self.entity, p.x, p.y, (2.0 if ok else 0.0) + (1.0 if focused else 0.0))
+    def onLanguageChanged(self, language):
+        p = Engine.World.Transform.position(self.entity)
+        Engine.World.Transform.setPosition(self.entity, p.x, 5.0 if language == 'en' and Engine.Localization.language() == 'en' else 0.0, p.z)
 )py";
 
 TEST_CASE("ScriptContext: Platform's tray, menu, window and focus events reach a Python instance")
@@ -1886,6 +1889,15 @@ TEST_CASE("ScriptContext: Platform's tray, menu, window and focus events reach a
     CHECK(t.position.x == doctest::Approx(7.0f));
     CHECK(t.position.y == doctest::Approx(1.0f));
     CHECK(t.position.z == doctest::Approx(2.0f));   // tray + menu heard, focus lost
+
+    HE::loc::setTables({ HE::loc::Table{ { "de", "en" }, { { "k", { "Ja", "Yes" } } } } });
+    GameInstanceHost game;
+    game.setGraph("");
+    game.fireInit();
+    HE::loc::chooseLanguage({ "en" });
+    CHECK(PlatformEvents::language(game, &ctx, &instances));
+    CHECK(world.registry().get<TransformComponent>(e).position.y == doctest::Approx(5.0f));
+    HE::loc::setTables({});
 }
 
 // ─── Platform's functions reach the host from Python ─────────────────────────

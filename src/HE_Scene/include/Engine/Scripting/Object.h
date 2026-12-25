@@ -90,6 +90,10 @@ public:
     virtual void onMenuItem(const std::string& id) { (void)id; }
     virtual void onWindowClosed(const ::Engine::Window& window) { (void)window; }
     virtual void onWindowFocusChanged(bool focused) { (void)focused; }
+    // Localization's: the game's texts are in another language now ("de"). "loc:"
+    // texts follow by themselves; this is for what was built with
+    // Localization::text. Reaches the Game Instance.
+    virtual void onLanguageChanged(const std::string& language) { (void)language; }
     // Scripting::HorizonCode's: a variable this object watches (watchVariable
     // with it as the subscriber) changed. `source` owns the variable (none for
     // the Game Instance); old and new as Core::Value. The C++ form of Lua's and

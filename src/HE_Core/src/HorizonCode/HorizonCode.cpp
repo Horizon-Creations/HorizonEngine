@@ -2955,6 +2955,8 @@ const std::vector<EngineEventDesc>& engineEvents()
         { "OnInit",               "onInit",               P::Exec,   false },
         { "OnShutdown",           "onShutdown",           P::Exec,   false },
         { "OnWindowFocusChanged", "onWindowFocusChanged", P::Bool,   false },
+        // Localization's: the game's texts are in another language now ("de").
+        { "OnLanguageChanged",    "onLanguageChanged",    P::String, false },
         // The host's anti-cheat made a report (docs/anti-cheat-plan.md §5.4), or
         // — on a client — the host sent a notice about this very player. It
         // carries the AntiCheatReport (Net.AntiCheat's handle, args form so the

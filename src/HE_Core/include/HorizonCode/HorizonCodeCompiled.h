@@ -275,6 +275,8 @@ public:
     virtual void onShutdown() { fireEvent("OnShutdown", 0, Value{}); }
     virtual void onWindowFocusChanged(bool focused)
     { fireEvent("OnWindowFocusChanged", 0, Value::ofBool(focused)); }
+    virtual void onLanguageChanged(const std::string& language)
+    { fireEvent("OnLanguageChanged", 0, Value::ofString(language)); }
     // The anti-cheat made a report (or, on a client, the host sent a notice).
     // The argument is the AntiCheatReport; Net.AntiCheat.AntiCheatReport.* say
     // what it holds. No element: it goes to the Game Instance, the level
@@ -429,6 +431,7 @@ struct CompiledClassEntry
 // 6: CompiledInstance::onVariableChanged/nativeObject, Object::onVariableChanged (Scripting).
 // 7: EntityObject::onRep/onRemoteCall, Scope moved to Engine::Scripting::HorizonCode (item 13).
 // 8: CompiledInstance::onFixedTick, Object::onFixedTick (item 13 follow-up).
-inline constexpr int kNativeClassAbi = 8;
+// 9: CompiledInstance::onLanguageChanged, Object::onLanguageChanged (Localization).
+inline constexpr int kNativeClassAbi = 9;
 
 } // namespace HorizonCode

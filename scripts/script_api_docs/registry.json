@@ -954,6 +954,7 @@
 {"name":"OnInit","hook":"onInit","elem":false,"args":[]},
 {"name":"OnShutdown","hook":"onShutdown","elem":false,"args":[]},
 {"name":"OnWindowFocusChanged","hook":"onWindowFocusChanged","elem":false,"args":[{"name":"Value","type":"Bool","typeName":"","array":false,"self":false}]},
+{"name":"OnLanguageChanged","hook":"onLanguageChanged","elem":false,"args":[{"name":"Value","type":"String","typeName":"","array":false,"self":false}]},
 {"name":"OnCheatDetected","hook":"onCheatDetected","elem":false,"args":[{"name":"Report","type":"Int","typeName":"handle:AntiCheatReport","array":false,"self":false}]},
 {"name":"OnPlayerJoined","hook":"onPlayerJoined","elem":false,"args":[{"name":"Value","type":"Ref","typeName":"","array":false,"self":false}]},
 {"name":"OnPlayerLeft","hook":"onPlayerLeft","elem":false,"args":[{"name":"Value","type":"Ref","typeName":"","array":false,"self":false}]},

@@ -999,6 +999,7 @@ TEST_CASE("ProjectSettings: operator== and isDefault see every field")
 	HE_FIELD(game.cookStaticEntities);
 	HE_FIELD(game.fixedTimestep);
 	HE_FIELD(game.maxFixedSteps);
+	HE_FIELD(game.defaultLanguage);
 
 	HE_FIELD(shadows.distance);
 	HE_FIELD(shadows.cascadeCount);

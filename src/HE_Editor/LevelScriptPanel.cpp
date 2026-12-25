@@ -1705,7 +1705,7 @@ void GameInstancePanel::render(AppContext& ctx, const ImVec2& pos, const ImVec2&
 		// through that same event, and for the tray: neither belongs to any
 		// element on any page.
 		static const std::vector<std::string> kEvents = {
-			"OnInit", "OnShutdown", "OnWindowFocusChanged", "OnFileDropped",
+			"OnInit", "OnShutdown", "OnWindowFocusChanged", "OnLanguageChanged", "OnFileDropped",
 			"OnTrayItem", "OnMenuItem", "OnHttpResponse", "OnFileChanged", "OnTimer",
 			// A second window this application opened has closed. It belongs to
 			// the application for the same reason the tray does: no page owns it.

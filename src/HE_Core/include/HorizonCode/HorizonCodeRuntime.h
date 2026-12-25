@@ -511,6 +511,7 @@ public:
     void fireOnInit(InstanceId id);
     void fireOnShutdown(InstanceId id);
     void fireOnWindowFocusChanged(InstanceId id, bool focused);
+    void fireOnLanguageChanged(InstanceId id, const std::string& language);
     // An anti-cheat report ticket (docs/anti-cheat-plan.md §5.4). Fired on the
     // Game Instance, the level script and the Entity class the report names.
     void fireOnCheatDetected(InstanceId id, int reportId);

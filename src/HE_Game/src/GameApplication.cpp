@@ -3440,6 +3440,8 @@ void GameApplication::OnRender(float deltaTime)
 	if (StorageEvents::dispatch(deltaTime, &m_gameInstance.runtime(), m_world.get(),
 	                            m_scriptContext.get(), &m_scriptInstances) > 0)
 		requestRedraw();
+	if (PlatformEvents::language(m_gameInstance, m_scriptContext.get(), &m_scriptInstances))
+		requestRedraw();
 
 	// Timers. Same shape as the two above, and one thing more: the loop is
 	// event-driven and wakes on a 100 ms heartbeat, so a timer left to that
@@ -4206,7 +4208,9 @@ void GameApplication::installPlayerSettings()
 	host.renderScale = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("RenderScale", 1.0f));
 	host.frameGeneration = std::clamp(GlobalState::getInstance().getCustomConfigInt("FrameGeneration", 1), 1, 6);
 	host.frameGenerationDynamic = GlobalState::getInstance().getCustomConfigBool("FrameGenerationDynamic", false);
-	host.language = GlobalState::getInstance().getCustomConfigString("DefaultLanguage");   // "" = the system's
+	// The project's; config.json's "DefaultLanguage" wins over it (a build for one market). "" = the system's.
+	host.language = GlobalState::getInstance().getCustomConfigString("DefaultLanguage");
+	if (host.language.empty()) host.language = m_projectSettings.game.defaultLanguage;
 	host.graphicsSupport = [this]
 	{
 		HE::impl::settings::GraphicsSupport g;

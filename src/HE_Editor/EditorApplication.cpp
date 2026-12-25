@@ -4527,6 +4527,8 @@ void EditorApplication::OnRender(float dt)
 			// works in the shipped build works in the preview.
 			StorageEvents::dispatch(dt, &m_gameInstance.runtime(), m_editorWorld.get(),
 			                        m_scriptContext.get(), &m_scriptInstances);
+			// Also told in the first frame of Play: OnInit ran before the player's settings were read.
+			PlatformEvents::language(m_gameInstance, m_scriptContext.get(), &m_scriptInstances);
 			// Anti-cheat reports, the same two calls the packaged game makes:
 			// events now, responses at the frame's end (below). In preview mode
 			// the responses are log and flag only — see m_antiCheat.
@@ -13409,6 +13411,7 @@ void EditorApplication::setPlayMode(bool play)
 				g.xell = c.supportsXeLL;
 				return g;
 			};
+			host.language = m_projectManager.currentProject().settings.game.defaultLanguage;
 			HE::loc::refreshFromContent(contentManager());   // a table may have been imported again since the project was opened
 			HE::impl::settings::install(std::move(host));
 		}
