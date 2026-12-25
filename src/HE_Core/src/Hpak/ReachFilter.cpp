@@ -1,6 +1,7 @@
 #include <Hpak/ReachFilter.h>
 #include <Hpak/HpakFormat.h>          // Hpak::globMatch
 #include <ContentManager/HAsset.h>    // chunk ids, header layout
+#include <Localization/Localization.h> // languageOfName
 #include <Types/Enums.h>
 
 #include <algorithm>
@@ -66,7 +67,8 @@ bool pointsAtNothing(uint16_t type)
     return type == static_cast<uint16_t>(HE::AssetType::Texture)
         || type == static_cast<uint16_t>(HE::AssetType::Audio)
         || type == static_cast<uint16_t>(HE::AssetType::Font)
-        || type == static_cast<uint16_t>(HE::AssetType::CameraShake);   // ten numbers
+        || type == static_cast<uint16_t>(HE::AssetType::CameraShake)    // ten numbers
+        || type == static_cast<uint16_t>(HE::AssetType::StringTable);  // texts
 }
 
 struct Index
@@ -259,6 +261,18 @@ Result computeReachable(const std::vector<Node>& nodes, const Roots& roots)
     Index ix;
     ix.build(nodes);
 
+    // "Logo.de.hasset" is named by nobody: it goes where "Logo.hasset" goes (ContentManager::localized).
+    std::unordered_map<std::string, std::vector<int>> variants;
+    std::vector<std::string> language(nodes.size());
+    for (int i = 0; i < static_cast<int>(nodes.size()); ++i)
+    {
+        std::string base = nodes[static_cast<size_t>(i)].path;
+        std::string& l = language[static_cast<size_t>(i)] = loc::languageOfName(base);
+        if (l.empty()) continue;
+        base.erase(base.rfind("." + l), l.size() + 1);
+        variants[base].push_back(i);
+    }
+
     std::vector<int> queue;
     auto mark = [&](int idx)
     {
@@ -266,6 +280,9 @@ Result computeReachable(const std::vector<Node>& nodes, const Roots& roots)
         res.reachable[static_cast<size_t>(idx)] = 1;
         ++res.nodesReachable;
         queue.push_back(idx);
+        if (const auto it = variants.find(nodes[static_cast<size_t>(idx)].path); it != variants.end())
+            for (const int v : it->second)
+                if (!res.reachable[static_cast<size_t>(v)]) { res.reachable[static_cast<size_t>(v)] = 1; ++res.nodesReachable; queue.push_back(v); }
     };
 
     // Roots by name, id, folder, glob and kind.
@@ -273,7 +290,9 @@ Result computeReachable(const std::vector<Node>& nodes, const Roots& roots)
     for (int i = 0; i < static_cast<int>(nodes.size()); ++i)
     {
         const Node& n = nodes[static_cast<size_t>(i)];
-        bool root = rootTypes.count(n.type) != 0;
+        // A font made for a language is asked for a character, never by name (loc::refreshFromContent).
+        bool root = rootTypes.count(n.type) != 0 ||
+                    (n.type == static_cast<uint16_t>(HE::AssetType::Font) && !language[static_cast<size_t>(i)].empty());
         if (!root)
             for (const std::string& pr : roots.paths)
                 if (pr == n.path || (!n.metaPath.empty() && pr == n.metaPath)) { root = true; break; }
@@ -366,7 +385,7 @@ Roots engineImplicitRoots()
     for (HE::AssetType t : { HE::AssetType::InputAction, HE::AssetType::InputMappingContext,
                              HE::AssetType::HorizonCodeClass, HE::AssetType::StructType,
                              HE::AssetType::EnumType, HE::AssetType::SaveGameTemplate,
-                             HE::AssetType::Theme })
+                             HE::AssetType::Theme, HE::AssetType::StringTable })
         r.types.push_back(static_cast<uint16_t>(t));
     // Systems that load engine content by a path or id they hold themselves.
     r.pathPrefixes = {

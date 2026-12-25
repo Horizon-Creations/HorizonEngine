@@ -1,5 +1,7 @@
 #pragma once
+#include "HorizonScene/GameInstanceHost.h"
 #include "HorizonScene/ScriptContext.h"
+#include <Localization/Localization.h>
 #include <HorizonCode/HorizonCode.h>
 #include <HorizonCode/HorizonCodeRuntime.h>
 #include <Scripting/ScriptEngine.h>
@@ -47,6 +49,14 @@ struct PlatformEvents
     static void focusChanged(bool focused, ScriptContext* scripts, const InstanceMap* instances)
     {
         toScripts(scripts, instances, "onWindowFocusChanged", HorizonCode::Value::ofBool(focused));
+    }
+    // Localization's, asked once per frame: the Game Instance's OnLanguageChanged,
+    // then onLanguageChanged(self, language) in every script. True when it was told.
+    static bool language(GameInstanceHost& game, ScriptContext* scripts, const InstanceMap* instances)
+    {
+        if (!game.pollLanguage()) return false;
+        toScripts(scripts, instances, "onLanguageChanged", HorizonCode::Value::ofString(HE::loc::language()));
+        return true;
     }
 
 private:

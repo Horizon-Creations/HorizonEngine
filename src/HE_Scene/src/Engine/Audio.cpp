@@ -67,7 +67,7 @@ std::vector<::Engine::Sound> playLayers(const SoundAssetList& layers, float volu
     // All loaded before a pointer is taken: a load may move the assets already there.
     std::vector<HE::UUID> ids;
     for (const Content::SoundAsset& l : layers)
-        ids.push_back(l.isValid() ? content->loadAsset(l.path()) : HE::UUID{});
+        ids.push_back(l.isValid() ? content->localized(content->loadAsset(l.path())) : HE::UUID{});
     std::vector<const AudioAsset*> clips;
     for (const HE::UUID& id : ids)
     {

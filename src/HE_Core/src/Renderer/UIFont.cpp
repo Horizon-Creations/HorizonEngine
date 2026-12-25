@@ -15,11 +15,19 @@
 #include <MaterialIcons_names.h>
 
 #include <Renderer/UIFont.h>
+#include <Renderer/UITextShaping.h>
+#include <Diagnostics/Log.h>
+#include <Localization/Localization.h>
 #include <algorithm>
 #include <string>      // std::stof — the markup's size value
 #include <mutex>
 #include <atomic>
 #include <unordered_map>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
 
 namespace HE {
 
@@ -120,7 +128,7 @@ namespace
     bool packOnce(const unsigned char* ttf, BakedUIFont& f, const std::vector<CpRange>& rs)
     {
         stbtt_fontinfo info;
-        if (!stbtt_InitFont(&info, ttf, 0)) return false;
+        if (!stbtt_InitFont(&info, ttf, stbtt_GetFontOffsetForIndex(ttf, 0))) return false;
 
         f.pixels.assign(static_cast<size_t>(f.atlasW) * f.atlasH, 0);
         f.glyphs.clear();
@@ -184,7 +192,7 @@ namespace
     bool bakeRanges(const unsigned char* ttf, BakedUIFont& f, const std::vector<CpRange>& want)
     {
         bool ok = false;
-        for (int attempt = 0; attempt < 3; ++attempt)
+        for (int attempt = 0; attempt < 4; ++attempt)
         {
             if (packOnce(ttf, f, want)) { ok = true; break; }
             if (f.atlasW >= 4096 && f.atlasH >= 4096) break;
@@ -192,7 +200,7 @@ namespace
             f.atlasH = std::min(4096, f.atlasH * 2);
         }
         stbtt_fontinfo info;
-        if (stbtt_InitFont(&info, ttf, 0))
+        if (stbtt_InitFont(&info, ttf, stbtt_GetFontOffsetForIndex(ttf, 0)))
         {
             int ascent = 0, descent = 0, lineGap = 0;
             stbtt_GetFontVMetrics(&info, &ascent, &descent, &lineGap);
@@ -218,6 +226,39 @@ namespace
             f.scripts = 0;
             f.ok      = packOnce(ttf, f, { { 0x0020, 0x5F } });
         }
+    }
+
+    // ── Font files ───────────────────────────────────────────────────────────
+    // Every TTF text is drawn from, kept: a character its atlas does not carry is
+    // baked from it later (uiGlyphFor). BakedUIFont::source is the place here + 1.
+    struct FontSource
+    {
+        std::uint64_t             id = 0;
+        std::vector<std::uint8_t> file;           // empty for the engine's own, which are in the binary
+        const std::uint8_t*       data = nullptr;
+        stbtt_fontinfo            info{};
+        float                     em = 1.0f;      // the em square, in units of the font's pixel height
+    };
+    std::recursive_mutex                     g_fontMutex;   // sources, the atlas cache, the memo below
+    std::vector<std::unique_ptr<FontSource>> g_sources;
+
+    constexpr std::uint64_t kBoldSource = 0x8B01D0FACEull, kRegularSource = 0x4E60FACEull;   // the engine's own faces
+
+    // 0 when the file is no font. `file` empty: `data` outlives the process.
+    std::uint32_t addSource(std::uint64_t id, const std::uint8_t* data, std::vector<std::uint8_t> file = {})
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_fontMutex);
+        for (std::size_t i = 0; i < g_sources.size(); ++i)
+            if (g_sources[i]->id == id) return static_cast<std::uint32_t>(i + 1);
+        auto s = std::make_unique<FontSource>();
+        s->id   = id;
+        s->file = std::move(file);
+        s->data = s->file.empty() ? data : s->file.data();
+        if (!s->data || !stbtt_InitFont(&s->info, s->data, stbtt_GetFontOffsetForIndex(s->data, 0))) return 0;
+        const float px = stbtt_ScaleForPixelHeight(&s->info, 1.0f), em = stbtt_ScaleForMappingEmToPixels(&s->info, 1.0f);
+        if (em > 0.0f) s->em = px / em;
+        g_sources.push_back(std::move(s));
+        return static_cast<std::uint32_t>(g_sources.size());
     }
 
     std::uint32_t g_scripts = 0;
@@ -265,6 +306,7 @@ const BakedUIFont& sharedUIFont()
         {
             BakedUIFont f; // atlasW/atlasH/bakePx default to the shared-atlas constants
             bakeInto(g_weightBold ? Roboto_data : RobotoRegular_data, f, g_scripts);
+            f.source = g_weightBold ? addSource(kBoldSource, Roboto_data) : addSource(kRegularSource, RobotoRegular_data);
             sharedSlot() = std::move(f);
             g_sharedBaked = true;
             g_sharedReady.store(true, std::memory_order_release);
@@ -403,6 +445,7 @@ namespace UIFontCache
         h ^= (std::uint64_t)uiFontScripts() * 0x9E3779B97F4A7C15ull;
         std::uint32_t key = (std::uint32_t)(h ^ (h >> 32));
         if (key == 0) key = 1;
+        std::lock_guard<std::recursive_mutex> lock(g_fontMutex);
         auto& c = cache();
         if (c.find(key) == c.end())
         {
@@ -410,6 +453,7 @@ namespace UIFontCache
             f.atlasW = 1024; f.atlasH = 1024; f.bakePx = (float)px;
             bakeInto(ttf.data(), f, uiFontScripts());
             if (!f.ok) return 0; // baking failed → caller uses the shared font
+            f.source = addSource(stableId, nullptr, ttf);
             c.emplace(key, std::move(f));
         }
         return key;
@@ -418,6 +462,7 @@ namespace UIFontCache
     const BakedUIFont* find(std::uint32_t key)
     {
         if (key == 0) return &sharedUIFont();
+        std::lock_guard<std::recursive_mutex> lock(g_fontMutex);
         auto& c = cache();
         auto it = c.find(key);
         return it != c.end() ? &it->second : nullptr;
@@ -441,7 +486,7 @@ std::uint32_t uiEngineFaceKey(UIFontFace face)
         // the first `<b>` would leave bold on the old scripts while the base
         // face moved to the new ones. Past the first call it is a hash and a find.
         static const std::vector<uint8_t> s_ttf(Roboto_data, Roboto_data + Roboto_size);
-        return UIFontCache::keyFor(0x8B01D0FACEull, s_ttf, BakedUIFont::kBakePx);
+        return UIFontCache::keyFor(kBoldSource, s_ttf, BakedUIFont::kBakePx);
     }
     case UIFontFace::Icon:
     {
@@ -462,6 +507,7 @@ std::uint32_t uiEngineFaceKey(UIFontFace face)
             // for the range is simpler than asking for a list of 2234.
             if (!bakeRanges(MaterialIcons_data, f, { { 0xE000, 0x1900 } })) return 0;
             f.ok = true;
+            std::lock_guard<std::recursive_mutex> lock(g_fontMutex);
             UIFontCache::cache().emplace(kKey, std::move(f));
             return kKey;
         }();
@@ -472,16 +518,240 @@ std::uint32_t uiEngineFaceKey(UIFontFace face)
     }
 }
 
+// ── Characters an atlas does not carry ───────────────────────────────────────
 namespace
 {
-    // Advance width of one line at `sizePx`. A character the atlas does not carry
-    // has no metrics and contributes nothing, exactly as the emit loop draws
-    // nothing for it — the two have to agree or the caret lands beside the glyph.
+    std::vector<UIFallbackFont> g_projectFonts;
+    std::unordered_map<std::uint64_t, std::uint32_t> g_projectSources;   // the ones already read; 0 = no font
+    bool                       g_systemFonts = true;
+    std::unordered_map<std::uint64_t, UIGlyphRef> g_found;   // (source of the asking font, character) → where it is
+    std::uint32_t              g_foundFor = 0;            // the loc::revision() g_found and g_textChars belong to
+    std::vector<std::uint32_t> g_textChars;               // what the running language's texts are written with, sorted
+    std::uint64_t              g_textHash = 0;
+
+    std::uint64_t mix(std::uint64_t h, std::uint64_t v) { return (h ^ v) * 1099511628211ull; }
+
+    // The fonts a system comes with, best first for this character in this language. Chinese and Japanese share
+    // their characters and draw them differently, so the language decides which font answers.
+    std::vector<std::string> systemFontsFor(std::uint32_t cp, const std::string& language, bool bold)
+    {
+        const std::string l = language.substr(0, language.find('-'));
+        const bool traditional = language.find("Hant") != std::string::npos || language.find("-TW") != std::string::npos ||
+                                 language.find("-HK") != std::string::npos;
+        const bool han    = (cp >= 0x2E80 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) ||
+                            (cp >= 0xFF00 && cp <= 0xFFEF) || (cp >= 0x20000 && cp <= 0x3FFFF);
+        const bool hangul = (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x3130 && cp <= 0x318F) || (cp >= 0xAC00 && cp <= 0xD7AF);
+        const bool thai   = (cp >= 0x0E00 && cp <= 0x0EFF) || (cp >= 0x1780 && cp <= 0x17FF);
+        const bool indic  = cp >= 0x0900 && cp <= 0x0DFF;
+        std::vector<std::string> f;
+#if defined(_WIN32)
+        const char* root = std::getenv("WINDIR");
+        const std::string d = std::string(root ? root : "C:/Windows") + "/Fonts/";
+        auto add = [&](const char* boldFile, const char* file) { if (bold && *boldFile) f.push_back(d + boldFile); f.push_back(d + file); };
+        if (hangul || (han && l == "ko")) add("malgunbd.ttf", "malgun.ttf");
+        if (han && l == "ja")             { add("YuGothB.ttc", "YuGothM.ttc"); add("meiryob.ttc", "meiryo.ttc"); add("", "msgothic.ttc"); }
+        if (han && traditional)           add("msjhbd.ttc", "msjh.ttc");
+        if (han)                          { add("msyhbd.ttc", "msyh.ttc"); add("msjhbd.ttc", "msjh.ttc"); add("", "simsun.ttc"); add("YuGothB.ttc", "YuGothM.ttc"); }
+        if (thai)                         { add("LeelaUIb.ttf", "LeelawUI.ttf"); add("tahomabd.ttf", "tahoma.ttf"); }
+        if (indic)                        { add("", "Nirmala.ttc"); add("NirmalaB.ttf", "Nirmala.ttf"); }
+        add("segoeuib.ttf", "segoeui.ttf"); add("tahomabd.ttf", "tahoma.ttf"); add("arialbd.ttf", "arial.ttf"); add("", "seguisym.ttf");
+#elif defined(__APPLE__)
+        const std::string d = "/System/Library/Fonts/";
+        if (hangul || (han && l == "ko")) f.push_back(d + "AppleSDGothicNeo.ttc");
+        if (han && l == "ja")             f.push_back(d + "\xE3\x83\x92\xE3\x83\xA9\xE3\x82\xAE\xE3\x83\x8E\xE8\xA7\x92\xE3\x82\xB4\xE3\x82\xB7\xE3\x83\x83\xE3\x82\xAF W3.ttc");
+        if (han && traditional)           f.push_back(d + "STHeiti Medium.ttc");
+        if (han)                          { f.push_back(d + "Hiragino Sans GB.ttc"); f.push_back(d + "STHeiti Medium.ttc"); f.push_back(d + "PingFang.ttc"); }
+        for (const char* n : { "Supplemental/Arial.ttf", "Supplemental/Tahoma.ttf", "Supplemental/Arial Unicode.ttf", "Apple Symbols.ttf" }) f.push_back(d + n);
+#elif defined(__ANDROID__)
+        const std::string d = "/system/fonts/";
+        if (han || hangul) { f.push_back(d + "NotoSansCJK-Regular.ttc"); f.push_back(d + "DroidSansFallback.ttf"); }
+        if (thai)  f.push_back(d + "NotoSansThai-Regular.ttf");
+        if (indic) f.push_back(d + "NotoSansDevanagari-Regular.otf");
+        for (const char* n : { "Roboto-Regular.ttf", "NotoNaskhArabic-Regular.ttf", "NotoSansHebrew-Regular.ttf", "NotoSansSymbols-Regular-Subsetted.ttf" }) f.push_back(d + n);
+#elif defined(__linux__)
+        const std::string d = "/usr/share/fonts/";
+        if (han || hangul) for (const char* n : { "opentype/noto/NotoSansCJK-Regular.ttc", "noto-cjk/NotoSansCJK-Regular.ttc",
+                                                  "google-noto-cjk/NotoSansCJK-Regular.ttc", "truetype/droid/DroidSansFallbackFull.ttf", "truetype/wqy/wqy-microhei.ttc" }) f.push_back(d + n);
+        if (thai)  for (const char* n : { "truetype/noto/NotoSansThai-Regular.ttf", "noto/NotoSansThai-Regular.ttf" }) f.push_back(d + n);
+        if (indic) for (const char* n : { "truetype/noto/NotoSansDevanagari-Regular.ttf", "noto/NotoSansDevanagari-Regular.ttf" }) f.push_back(d + n);
+        for (const char* n : { "truetype/dejavu/DejaVuSans.ttf", "TTF/DejaVuSans.ttf", "dejavu-sans-fonts/DejaVuSans.ttf", "truetype/noto/NotoSansArabic-Regular.ttf",
+                               "noto/NotoSansArabic-Regular.ttf", "truetype/noto/NotoSansHebrew-Regular.ttf", "noto/NotoSansHebrew-Regular.ttf" }) f.push_back(d + n);
+#endif
+        (void)bold; (void)l; (void)han; (void)hangul; (void)thai; (void)indic; (void)traditional;   // no system fonts here (web)
+        return f;
+    }
+
+    // The source of a font file of the system, read when it is first asked for; 0 when it is not there.
+    std::uint32_t systemSource(const std::string& path)
+    {
+        static std::unordered_map<std::string, std::uint32_t> s_known;
+        const auto it = s_known.find(path);
+        if (it != s_known.end()) return it->second;
+        std::uint32_t source = 0;
+        std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+        if (in)
+        {
+            std::vector<std::uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (file.size() > 1024) source = addSource(std::hash<std::string>{}(path), nullptr, std::move(file));
+        }
+        if (source) HE_LOG_DEBUG(Core, "UIFont: characters the game's fonts lack come from %s", path.c_str());
+        return s_known[path] = source;
+    }
+
+    bool hasGlyph(std::uint32_t source, std::uint32_t cp)
+    { return source && stbtt_FindGlyphIndex(&g_sources[source - 1]->info, static_cast<int>(cp)) != 0; }
+
+    // An atlas of its own for `chars` (sorted), under a key of its own. Baked once and never changed, like every
+    // atlas: the backends upload each key once. `own`: the asking font's further characters, else another font's.
+    UIGlyphRef fromPage(std::uint32_t source, bool own, std::uint32_t cp, std::uint64_t which, const std::vector<std::uint32_t>& chars)
+    {
+        const FontSource& s = *g_sources[source - 1];
+        const std::uint64_t h = mix(mix(mix(14695981039346656037ull, s.id), own ? 1 : 2), which);
+        std::uint32_t key = static_cast<std::uint32_t>(h ^ (h >> 32));
+        if (key == 0) key = 1;
+        auto& cache = UIFontCache::cache();
+        auto it = cache.find(key);
+        if (it == cache.end())
+        {
+            std::vector<CpRange> ranges;
+            std::size_t count = 0;
+            for (const std::uint32_t c : chars)
+            {
+                if (!hasGlyph(source, c)) continue;
+                ++count;
+                if (!ranges.empty() && ranges.back().first + ranges.back().count == c) ++ranges.back().count;
+                else ranges.push_back({ c, 1 });
+            }
+            BakedUIFont f;
+            // Smaller where there are thousands of them: two thousand at 40 px fill 2048 x 2048.
+            f.bakePx = count <= 1100 ? 56.0f : count <= 2000 ? 40.0f : 32.0f;
+            const float need = static_cast<float>(count) * (f.bakePx + 2.0f) * (f.bakePx + 2.0f);
+            for (f.atlasW = 128; static_cast<float>(f.atlasW) * f.atlasW < need && f.atlasW < 4096; ) f.atlasW *= 2;
+            f.atlasH = f.atlasW;
+            f.ok = bakeRanges(s.data, f, ranges);
+            // Another font's letters take the size of the text they stand in: the same em square, whatever that
+            // font calls its height. 0.853 is Roboto's em in units of its height, as FontSource::em is.
+            if (!own) f.bakePx *= s.em / 0.853f;
+            it = cache.emplace(key, std::move(f)).first;
+        }
+        const BakedGlyph* g = it->second.ok ? it->second.glyph(cp) : nullptr;
+        return g ? UIGlyphRef{ g, &it->second, key } : UIGlyphRef{};
+    }
+
+    UIGlyphRef findElsewhere(std::uint32_t own, std::uint32_t cp)
+    {
+        std::vector<std::uint32_t> block(256);
+        for (std::uint32_t i = 0; i < 256; ++i) block[i] = (cp & ~0xFFu) + i;
+        const bool ofTheTexts = std::binary_search(g_textChars.begin(), g_textChars.end(), cp);
+        auto from = [&](std::uint32_t source) -> UIGlyphRef
+        {
+            if (!hasGlyph(source, cp)) return {};
+            // The texts of the running language share one atlas, so a menu is one texture; what comes in later
+            // (a player's name, chat) is baked with its neighbours.
+            if (ofTheTexts)
+                if (const UIGlyphRef r = fromPage(source, source == own, cp, g_textHash, g_textChars); r.glyph) return r;
+            return fromPage(source, source == own, cp, cp >> 8, block);
+        };
+        if (const UIGlyphRef r = from(own); r.glyph) return r;
+        if (cp >= 0xE000 && cp <= 0xF8FF) return {};       // private use: only the font it belongs to knows it
+        const std::string language = loc::language();
+        // The project's: the ones for this language ("Noto.ja"), the ones for every language, the others.
+        for (const int turn : { 0, 1, 2 })
+            for (const UIFallbackFont& p : g_projectFonts)
+            {
+                if ((p.language.empty() ? 1 : !language.empty() && loc::bestMatch(language, { p.language }) == p.language ? 0 : 2) != turn) continue;
+                auto it = g_projectSources.find(p.id);
+                if (it == g_projectSources.end()) it = g_projectSources.emplace(p.id, addSource(p.id, nullptr, p.load())).first;
+                if (const UIGlyphRef r = from(it->second); r.glyph) return r;
+            }
+        if (g_systemFonts)
+            for (const std::string& path : systemFontsFor(cp, language, g_sources[own - 1]->id == kBoldSource))
+                if (const UIGlyphRef r = from(systemSource(path)); r.glyph) return r;
+        return {};
+    }
+
+    void rememberTexts()
+    {
+        g_found.clear();
+        g_foundFor = loc::revision();
+        g_textChars.clear();
+        for (const std::string& t : loc::shownTexts())
+            for (const UIShapedChar& c : uiShapeText(t)) if (c.cp >= 0xA0) g_textChars.push_back(c.cp);
+        std::sort(g_textChars.begin(), g_textChars.end());
+        g_textChars.erase(std::unique(g_textChars.begin(), g_textChars.end()), g_textChars.end());
+        g_textHash = 14695981039346656037ull;
+        for (const std::uint32_t c : g_textChars) g_textHash = mix(g_textHash, c);
+    }
+}
+
+UIGlyphRef uiGlyphFor(const BakedUIFont& font, std::uint32_t key, std::uint32_t cp)
+{
+    if (const BakedGlyph* g = font.glyph(cp)) return { g, &font, key };
+    // Nothing to draw in a control character, a joiner, a direction mark or a variation selector.
+    if (font.source == 0 || cp < 0xA0 || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2028 && cp <= 0x202E) ||
+        (cp >= 0x2060 && cp <= 0x206F) || (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0xFEFF) return {};
+    std::lock_guard<std::recursive_mutex> lock(g_fontMutex);
+    if (g_foundFor != loc::revision()) rememberTexts();
+    const std::uint64_t k = (static_cast<std::uint64_t>(font.source) << 32) | cp;
+    if (const auto it = g_found.find(k); it != g_found.end()) return it->second;
+    return g_found[k] = findElsewhere(font.source, cp);
+}
+
+void uiSetFallbackFonts(std::vector<UIFallbackFont> fonts)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_fontMutex);
+    g_projectFonts = std::move(fonts);
+    g_projectSources.clear();   // one that could not be read may be there now
+    g_found.clear();
+}
+
+std::string uiSystemFontFile(std::uint32_t cp, const std::string& language)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_fontMutex);
+    for (const std::string& path : systemFontsFor(cp, language, false)) if (hasGlyph(systemSource(path), cp)) return path;
+    return {};
+}
+
+void uiUseSystemFonts(bool on)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_fontMutex);
+    g_systemFonts = on;
+    g_found.clear();
+}
+
+namespace
+{
+    // One character's advance at `scale` (pixels per texel of `font`'s own atlas). A
+    // character nobody carries has no metrics and contributes nothing, exactly as the
+    // emit loop draws nothing for it — the two have to agree or the caret lands beside
+    // the glyph.
+    float advanceOf(const BakedUIFont& font, std::uint32_t cp, float scale)
+    {
+        if (const BakedGlyph* g = font.glyph(cp)) return g->xadvance * scale;
+        const UIGlyphRef r = uiGlyphFor(font, 0, cp);
+        return r.glyph ? r.glyph->xadvance * (scale * font.bakePx / r.font->bakePx) : 0.0f;
+    }
+
+    // `each(cp, isSpace)` for every character that takes room, Arabic in its joined forms.
+    template <class F> void eachAdvance(const BakedUIFont& font, const std::string& s, float scale, F&& each)
+    {
+        if (uiHasRtl(s))
+        {
+            for (const UIShapedChar& c : uiShapeText(s)) each(c.cp && !c.mark ? advanceOf(font, c.cp, scale) : 0.0f, c.cp == ' ');
+            return;
+        }
+        for (std::size_t i = 0; i < s.size(); )
+        {
+            const std::uint32_t cp = uiUtf8Decode(s, i);
+            each(advanceOf(font, cp, scale), cp == ' ');
+        }
+    }
+
+    // Advance width of one line at `sizePx`.
     float lineWidth(const BakedUIFont& font, const std::string& s, float scale)
     {
         float w = 0.0f;
-        for (std::size_t i = 0; i < s.size(); )
-            if (const BakedGlyph* g = font.glyph(uiUtf8Decode(s, i))) w += g->xadvance * scale;
+        eachAdvance(font, s, scale, [&](float a, bool) { w += a; });
         return w;
     }
 
@@ -493,13 +763,21 @@ namespace
     float advanceFrom(const BakedUIFont& font, const std::string& s, float scale,
                       float w, float& ink)
     {
-        for (std::size_t i = 0; i < s.size(); )
-        {
-            const std::uint32_t cp = uiUtf8Decode(s, i);
-            if (const BakedGlyph* g = font.glyph(cp)) w += g->xadvance * scale;
-            if (cp != ' ') ink = w;
-        }
+        eachAdvance(font, s, scale, [&](float a, bool space) { w += a; if (!space) ink = w; });
         return w;
+    }
+
+    // One past the last byte of what must stay on one line from `i` on: a word, or a
+    // single Chinese or Japanese character.
+    std::size_t unitEnd(const std::string& s, std::size_t i, std::size_t end)
+    {
+        while (i < end && s[i] != ' ')
+        {
+            const std::size_t next = uiUtf8Next(s, i);
+            if (uiMayBreakAfter(s, i)) return next;
+            i = next;
+        }
+        return i;
     }
 } // namespace
 
@@ -554,8 +832,7 @@ std::vector<std::string> layoutUITextLines(const BakedUIFont& font, const std::s
         while (i < line.size())
         {
             // Next word plus the run of spaces that follows it.
-            size_t e = line.find(' ', i);
-            if (e == std::string::npos) e = line.size();
+            size_t e = unitEnd(line, i, line.size());
             while (e < line.size() && line[e] == ' ') ++e;
             std::string word = line.substr(i, e - i);
             i = e;
@@ -583,11 +860,10 @@ std::vector<std::string> layoutUITextLines(const BakedUIFont& font, const std::s
                 float headW = 0.0f;
                 while (headEnd < word.size())
                 {
-                    const std::size_t next = uiUtf8Next(word, headEnd);
+                    const std::size_t next = uiNextCluster(word, headEnd);
                     float withCh = headW;
                     for (std::size_t n = headEnd; n < next; )
-                        if (const BakedGlyph* g = font.glyph(uiUtf8Decode(word, n)))
-                            withCh += g->xadvance * scale;
+                        withCh += advanceOf(font, uiUtf8Decode(word, n), scale);
                     if (headEnd > 0 && withCh > wrapWidth) break;
                     headW   = withCh;
                     headEnd = next;
@@ -701,8 +977,10 @@ namespace
     }
 } // namespace
 
-UIRichText uiParseRichText(const std::string& markup)
+UIRichText uiParseRichText(const std::string& written)
 {
+    std::string scratch;
+    const std::string& markup = loc::resolve(written, scratch);   // "loc:key", in the language that runs
     UIRichText out;
     std::vector<RichScope> stack;
     // The run being built. Flushed whenever the attributes change, so the run
@@ -831,6 +1109,38 @@ namespace
         ro.fontAtlasKey = atlasKey;
         out.push_back(std::move(ro));
     }
+
+    // One character at `left + penX`, from whichever atlas has it, and the pen moved on.
+    void emitGlyph(std::vector<UIRenderObject>& out, const BakedUIFont& font, std::uint32_t atlasKey,
+                   std::uint32_t cp, float left, float& penX, float baseline, float scale,
+                   const glm::vec4& color, int layer)
+    {
+        const UIGlyphRef r = uiGlyphFor(font, atlasKey, cp);
+        if (!r.glyph) return;
+        const float s = r.font == &font ? scale : scale * font.bakePx / r.font->bakePx;
+        pushGlyphQuad(out, *r.glyph, left + penX, baseline, s, 1.0f / (float)r.font->atlasW, 1.0f / (float)r.font->atlasH,
+                      color, layer, r.key);
+        penX += r.glyph->xadvance * s;
+    }
+
+    // Characters in drawing order (uiVisualOrder). A mark is centred on the letter before it: where exactly it
+    // belongs only the font's positioning table knows, which nobody reads here.
+    void emitShaped(std::vector<UIRenderObject>& out, const BakedUIFont& font, std::uint32_t atlasKey,
+                    const std::vector<UIShapedChar>& chars, float left, float baseline, float scale,
+                    const glm::vec4& color, int layer)
+    {
+        float penX = 0.0f, letter = 0.0f;   // `letter`: where the last one started
+        for (const UIShapedChar& c : chars)
+        {
+            if (c.cp == 0) continue;
+            if (!c.mark) { letter = penX; emitGlyph(out, font, atlasKey, c.cp, left, penX, baseline, scale, color, layer); continue; }
+            const UIGlyphRef r = uiGlyphFor(font, atlasKey, c.cp);
+            if (!r.glyph) continue;
+            const float s = scale * font.bakePx / r.font->bakePx;
+            float at = (letter + penX) * 0.5f - (r.glyph->xoff + (r.glyph->x1 - r.glyph->x0) * 0.5f) * s;
+            emitGlyph(out, font, atlasKey, c.cp, left, at, baseline, scale, color, layer);
+        }
+    }
 } // namespace
 
 UIRichLayout uiLayoutRichText(const BakedUIFont& font, const UIRichText& rt,
@@ -862,18 +1172,28 @@ UIRichLayout uiLayoutRichText(const BakedUIFont& font, const UIRichText& rt,
     // measured once, not twice. Scaled by ITS OWN face's bake size: the icon face
     // is baked smaller than the text one, and dividing by the wrong one would
     // make every icon the wrong size in a way that only shows up next to text.
-    auto advanceAt = [&](std::size_t b) {
+    auto advanceAt = [&](std::size_t b, std::uint32_t cp) {
         const ResolvedFace rf = faceAt(b);
-        std::size_t j = b;
-        const BakedGlyph* g = rf.font->glyph(uiUtf8Decode(rt.text, j));
-        return g ? g->xadvance * (sizeAt(b) / rf.font->bakePx) : 0.0f;
+        return advanceOf(*rf.font, cp, sizeAt(b) / rf.font->bakePx);
     };
     // Measured once per character, up front: the line scan, each line's width and
     // the pieces all walk the same characters, and every advanceAt is a face
     // lookup and a glyph lookup. Indexed by the byte a character starts at.
     std::vector<float> advance(rt.text.size(), 0.0f);
-    for (std::size_t b = 0; b < rt.text.size(); b = uiUtf8Next(rt.text, b))
-        advance[b] = advanceAt(b);
+    // Text with Hebrew or Arabic in it is shaped as a whole (a run's edge does not
+    // part two letters) and drawn in another order than it is written; `shaped` stays
+    // empty for everything else.
+    const bool rtlText = uiHasRtl(rt.text) && uiReadsRtl(rt.text);
+    std::vector<UIShapedChar> shaped;
+    if (uiHasRtl(rt.text)) shaped = uiShapeText(rt.text);
+    for (const UIShapedChar& c : shaped) advance[c.byte] = c.cp && !c.mark ? advanceAt(c.byte, c.cp) : 0.0f;
+    if (shaped.empty())
+        for (std::size_t b = 0; b < rt.text.size(); )
+        {
+            const std::size_t at = b;
+            const std::uint32_t cp = uiUtf8Decode(rt.text, b);
+            advance[at] = advanceAt(at, cp);
+        }
 
     // ── Lines ────────────────────────────────────────────────────────────────
     // Byte ranges, because a piece has to name bytes to know its run. Hard breaks
@@ -922,6 +1242,7 @@ UIRichLayout uiLayoutRichText(const BakedUIFont& font, const UIRichText& rt,
                 continue;
             }
             if (c == ' ') { lastBreak = i + 1; sinceBreak = 0.0f; }
+            else if (opts.wrap && uiMayBreakAfter(rt.text, i)) { lastBreak = uiUtf8Next(rt.text, i); sinceBreak = 0.0f; }
             else sinceBreak += adv;
             width += adv;
             i = uiUtf8Next(rt.text, i);
@@ -972,13 +1293,43 @@ UIRichLayout uiLayoutRichText(const BakedUIFont& font, const UIRichText& rt,
         const float ls = lineSize[li];
         const float slack = std::max(0.0f, rectSize.x - lineWidthPx[li]);
         float x = rectPos.x + (opts.alignH == 1 ? slack * 0.5f
-                             : opts.alignH == 2 ? slack : 0.0f);
+                             : opts.alignH == 2 || rtlText ? slack : 0.0f);
         // The BASE font's ascent, deliberately, even where a piece is in another
         // face: one line has one baseline. Taking each run's own ascent would put
         // a bold word a pixel off its neighbours, which reads as a wobble rather
         // than as emphasis.
         const float baseline = centre + (font.ascent * (ls / font.bakePx)) * 0.5f - ls * 0.08f;
         std::size_t b = lines[li].begin;
+        if (!shaped.empty())
+        {
+            // In drawing order: a piece is what stands side by side and belongs to one run.
+            std::vector<UIShapedChar> line;
+            for (const UIShapedChar& c : shaped) if (c.byte >= b && c.byte < lines[li].end && c.cp != '\r') line.push_back(c);
+            while (!line.empty() && line.back().cp == ' ') line.pop_back();   // they widened no line, so they push none aside
+            line = uiVisualOrder(std::move(line), rtlText);
+            for (std::size_t k = 0; k < line.size(); )
+            {
+                const std::size_t r = runAt(line[k].byte);
+                UIRichPiece pc;
+                pc.run = r; pc.begin = pc.end = line[k].byte;
+                pc.line = static_cast<int>(li);
+                pc.x = x;
+                for (; k < line.size() && runAt(line[k].byte) == r; ++k)
+                {
+                    pc.begin = std::min(pc.begin, line[k].byte);
+                    pc.end   = std::max(pc.end, uiUtf8Next(rt.text, line[k].byte));
+                    pc.width += advance[line[k].byte];
+                    pc.drawn.push_back(line[k]);
+                }
+                pc.sizePx = rt.runs.empty() ? sizePx : sizePx * rt.runs[r].sizeScale;
+                pc.face   = rt.runs.empty() ? UIFontFace::Base : rt.runs[r].face;
+                pc.baseline = baseline;
+                pc.top = centre - ls * 0.5f; pc.height = ls;
+                x += pc.width;
+                out.pieces.push_back(std::move(pc));
+            }
+            b = lines[li].end;
+        }
         while (b < lines[li].end)
         {
             const std::size_t r = runAt(b);
@@ -1017,8 +1368,6 @@ void uiEmitRichText(const BakedUIFont& font, std::uint32_t atlasKey,
         // its atlas, its bake size and the key the renderer samples all come from
         // the same answer the layout already measured with.
         const ResolvedFace rf = resolveFace(font, atlasKey, pc.face);
-        const float invW = 1.0f / (float)rf.font->atlasW;
-        const float invH = 1.0f / (float)rf.font->atlasH;
         glm::vec4 colour = defaultColor;
         if (pc.run < rt.runs.size() && !rt.runs[pc.run].color.empty())
         {
@@ -1031,16 +1380,15 @@ void uiEmitRichText(const BakedUIFont& font, std::uint32_t atlasKey,
                 colour = glm::vec4(glm::vec3(c), c.a * defaultColor.a);
         }
         const float scale = pc.sizePx / rf.font->bakePx;
+        if (!pc.drawn.empty())
+        {
+            emitShaped(out, *rf.font, rf.key, pc.drawn, pc.x, pc.baseline, scale, colour, layer);
+            continue;
+        }
         float penX = pc.x;
         std::size_t b = pc.begin;
         while (b < pc.end && b < rt.text.size())
-        {
-            const BakedGlyph* gp = rf.font->glyph(uiUtf8Decode(rt.text, b));
-            if (!gp) continue;
-            const BakedGlyph& g = *gp;
-            pushGlyphQuad(out, g, penX, pc.baseline, scale, invW, invH, colour, layer, rf.key);
-            penX += g.xadvance * scale;
-        }
+            emitGlyph(out, *rf.font, rf.key, uiUtf8Decode(rt.text, b), 0.0f, penX, pc.baseline, scale, colour, layer);
     }
 }
 
@@ -1099,14 +1447,14 @@ std::vector<UITextVisualLine> uiTextWrapRanges(const BakedUIFont& font, const st
     if (!font.ok || sizePx <= 0.0f || wrapWidth <= 0.0f) return uiTextVisualLines(text);
     const float scale = sizePx / font.bakePx;
     auto isBlank = [](char c) { return c == ' ' || c == '\t'; };
+    const bool rtl = uiHasRtl(text);
     // `w` plus the advances of the bytes [from, to), one character after the
     // other, which is how lineWidth sums them. Both ends sit on character
     // boundaries, so decoding in place reads what decoding a copy would.
     auto extendWidth = [&](float w, std::size_t from, std::size_t to)
     {
-        while (from < to)
-            if (const BakedGlyph* g = font.glyph(uiUtf8Decode(text, from)))
-                w += g->xadvance * scale;
+        if (rtl) return w + lineWidth(font, text.substr(from, to - from), scale);
+        while (from < to) w += advanceOf(font, uiUtf8Decode(text, from), scale);
         return w;
     };
     // Width of a byte run, measured exactly the way the glyphs are emitted.
@@ -1126,7 +1474,12 @@ std::vector<UITextVisualLine> uiTextWrapRanges(const BakedUIFont& font, const st
             // One word, then the run of blanks behind it. A row that begins on
             // blanks takes one of them as its "word" so the scan cannot stall.
             std::size_t wEnd = cur;
-            while (wEnd < e && !isBlank(text[wEnd])) ++wEnd;
+            while (wEnd < e && !isBlank(text[wEnd]))
+            {
+                const std::size_t at = wEnd;
+                wEnd = uiUtf8Next(text, wEnd);
+                if (uiMayBreakAfter(text, at)) break;
+            }
             if (wEnd == cur) ++wEnd;
             std::size_t sEnd = wEnd;
             while (sEnd < e && isBlank(text[sEnd])) ++sEnd;
@@ -1149,13 +1502,13 @@ std::vector<UITextVisualLine> uiTextWrapRanges(const BakedUIFont& font, const st
                 // prefix that fits and never at less than one CHARACTER — a
                 // break by bytes would leave half an umlaut on each row, and
                 // neither half is anything.
-                std::size_t k = uiUtf8Next(text, segStart), fit = k;
+                std::size_t k = uiNextCluster(text, segStart), fit = k;
                 float prefixW = widthOf(segStart, k);   // the row so far, up to k
                 while (k < wEnd)
                 {
                     if (prefixW > wrapWidth) break;
                     fit = k;
-                    const std::size_t next = uiUtf8Next(text, k);
+                    const std::size_t next = uiNextCluster(text, k);
                     prefixW = extendWidth(prefixW, k, next);
                     k = next;
                 }
@@ -1196,9 +1549,11 @@ std::size_t uiLineOfOffset(const std::vector<UITextLineRange>& lines, std::size_
     return lines.size() - 1;
 }
 
-glm::vec2 measureUIText(const BakedUIFont& font, const std::string& text, float sizePx,
+glm::vec2 measureUIText(const BakedUIFont& font, const std::string& written, float sizePx,
                         float wrapWidth, const UITextLayout& opts)
 {
+    std::string scratch;
+    const std::string& text = loc::resolve(written, scratch);
     if (!font.ok || sizePx <= 0.0f) return { 0.0f, 0.0f };
     const float scale = sizePx / font.bakePx;
     const std::vector<std::string> lines =
@@ -1216,12 +1571,48 @@ glm::vec2 measureUIText(const std::string& text, float sizePx,
     return measureUIText(sharedUIFont(), text, sizePx, wrapWidth, opts);
 }
 
+float uiCaretX(const BakedUIFont& font, const std::string& line, std::size_t byte, float sizePx)
+{
+    byte = std::min(byte, line.size());
+    if (!font.ok || sizePx <= 0.0f) return 0.0f;
+    const float scale = sizePx / font.bakePx;
+    if (!uiHasRtl(line)) return lineWidth(font, line.substr(0, byte), scale);
+    // The gap before a character is its left edge, its right one where the text runs to the left. At the end it
+    // is the far edge of the last character.
+    const bool atEnd = byte >= line.size();
+    const std::size_t of = atEnd ? uiUtf8Prev(line, line.size()) : byte;
+    float x = 0.0f;
+    for (const UIShapedChar& c : uiVisualOrder(uiShapeText(line), uiReadsRtl(line)))
+    {
+        const float a = c.cp && !c.mark ? advanceOf(font, c.cp, scale) : 0.0f;
+        if (c.byte == of) return ((c.level & 1) != 0) != atEnd ? x + a : x;
+        x += a;
+    }
+    return x;
+}
+
+std::size_t uiByteAtX(const BakedUIFont& font, const std::string& line, float x, float sizePx)
+{
+    if (!font.ok || sizePx <= 0.0f) return 0;
+    std::size_t best = 0;
+    float nearest = -1.0f;
+    // Every gap there is, from the line's own geometry; the first of two equally near wins.
+    for (std::size_t i = 0; ; i = uiUtf8Next(line, i))
+    {
+        const float d = std::abs(uiCaretX(font, line, i, sizePx) - x);
+        if (nearest < 0.0f || d < nearest) { nearest = d; best = i; }
+        if (i >= line.size()) return best;
+    }
+}
+
 void emitUITextGlyphs(const BakedUIFont& font, std::uint32_t atlasKey,
-                      const std::string& text, const glm::vec2& rectPos,
+                      const std::string& written, const glm::vec2& rectPos,
                       const glm::vec2& rectSize, float sizePx,
                       const glm::vec4& color, int layer, const UITextLayout& opts,
                       std::vector<UIRenderObject>& out)
 {
+    std::string scratch;
+    const std::string& text = loc::resolve(written, scratch);
     if (!font.ok || text.empty() || sizePx <= 0.0f) return;
 
     const std::size_t first = out.size();
@@ -1240,8 +1631,7 @@ void emitUITextGlyphs(const BakedUIFont& font, std::uint32_t atlasKey,
         blockCentre = rectPos.y + rectSize.y - blockHeight * 0.5f;
     const float firstCentre = blockCentre - static_cast<float>(lines.size() - 1) * step * 0.5f;
 
-    const float invW = 1.0f / (float)font.atlasW;
-    const float invH = 1.0f / (float)font.atlasH;
+    const bool rtl = uiHasRtl(text), rtlText = rtl && opts.followDirection && uiReadsRtl(text);
 
     for (size_t li = 0; li < lines.size(); ++li)
     {
@@ -1253,21 +1643,20 @@ void emitUITextGlyphs(const BakedUIFont& font, std::uint32_t atlasKey,
         // lines, which is what centring text means.
         const float slack = std::max(0.0f, rectSize.x - runW);
         const float x = rectPos.x + (opts.alignH == 1 ? slack * 0.5f
-                                   : opts.alignH == 2 ? slack
+                                   : opts.alignH == 2 || rtlText ? slack
                                                       : 0.0f);
         // Baseline: line centre shifted down by half the ascent (as before).
         const float baseline = firstCentre + static_cast<float>(li) * step
                              + (font.ascent * scale) * 0.5f - sizePx * 0.08f;
 
+        if (rtl)
+        {
+            emitShaped(out, font, atlasKey, uiVisualOrder(uiShapeText(line), uiReadsRtl(text)), x, baseline, scale, color, layer);
+            continue;
+        }
         float penX = 0.0f;
         for (std::size_t b = 0; b < line.size(); )
-        {
-            const BakedGlyph* gp = font.glyph(uiUtf8Decode(line, b));
-            if (!gp) continue;
-            const BakedGlyph& g = *gp;
-            pushGlyphQuad(out, g, x + penX, baseline, scale, invW, invH, color, layer, atlasKey);
-            penX += g.xadvance * scale;
-        }
+            emitGlyph(out, font, atlasKey, uiUtf8Decode(line, b), x, penX, baseline, scale, color, layer);
     }
     uiAddTextEffects(out, first, opts);
 }

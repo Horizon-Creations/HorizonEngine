@@ -3,6 +3,7 @@
 #include <HorizonCode/HcCompiledLoader.h>   // a native GameInstance class
 #include <Hpak/ProjectExporter.h>             // kGameInstanceEntry
 #include <Diagnostics/Log.h>
+#include <Localization/Localization.h>
 
 void GameInstanceHost::setGraph(const std::string& graphJson)
 {
@@ -30,6 +31,7 @@ void GameInstanceHost::fireInit()
 {
     if (m_running) return;
     m_running = true;
+    m_language = HE::loc::language();   // before OnInit: a change made there is told in the first frame
     // Fresh state each play session (the GameInstance persists, so it isn't
     // re-registered like scene scripts are — reset its variables here).
     m_runtime.reseedVariables(m_runtime.gameInstance());
@@ -54,5 +56,14 @@ bool GameInstanceHost::setWindowFocus(bool focused)
     m_focused = focused;
     // The typed fire, so a native GameInstance class's onWindowFocusChanged hears it.
     m_runtime.fireOnWindowFocusChanged(m_runtime.gameInstance(), focused);
+    return true;
+}
+
+bool GameInstanceHost::pollLanguage()
+{
+    std::string now = HE::loc::language();
+    if (!m_running || now == m_language) return false;
+    m_language = std::move(now);   // first, so a handler that sets the language is told of it once, next frame
+    m_runtime.fireOnLanguageChanged(m_runtime.gameInstance(), std::string(m_language));
     return true;
 }

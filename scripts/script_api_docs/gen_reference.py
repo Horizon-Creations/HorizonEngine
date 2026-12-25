@@ -61,7 +61,7 @@ def find_docs_dir() -> Path:
 # Page order of the modules (the module tree, docs/engine-api-inventory/README.md).
 # A module the list does not know is appended and reported.
 MODULES = ["Core", "World", "Content", "Physics", "Animation", "Gameplay", "Rendering",
-           "Audio", "Input", "UI", "Net", "Storage", "Platform", "Settings", "Scripting"]
+           "Audio", "Input", "UI", "Net", "Storage", "Platform", "Settings", "Localization", "Scripting"]
 
 TYPE_NAME = {"Float": "float", "Double": "double", "Int": "int", "Bool": "bool",
              "String": "string", "Vec2": "Vec2", "Vec3": "Vec3", "Vec4": "Vec4",

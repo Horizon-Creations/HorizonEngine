@@ -126,7 +126,7 @@ void startSounds(HorizonWorld& world, ContentManager& cm, AudioEngine& audio,
         for (const HE::AnimationNotifyEvent& ev : fired)
         {
             const SequenceAudioSection& s = tr.audio[std::stoul(ev.name)];
-            const AudioAsset* a = cm.getAudio(s.assetId);
+            const AudioAsset* a = cm.getAudio(cm.localized(s.assetId));   // a narrator speaks the player's language
             if (!a || a->audioData.empty())
             {
                 HE_LOG_THROTTLE(Audio, Warning, 5.0,

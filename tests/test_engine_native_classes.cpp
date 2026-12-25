@@ -68,6 +68,8 @@ public:
     void onMenuItem(const std::string& id) override { menu = id; }
     void onWindowClosed(const Engine::Window& w) override { window = w.id(); windowTyped = !w.isMain(); }
     void onWindowFocusChanged(bool focused) override { focus = focused ? 1 : 0; }
+    std::string language;
+    void onLanguageChanged(const std::string& now) override { language = now; }
 };
 
 // Scripting's (queue item 12): a native class as the subscriber of a watched
@@ -258,11 +260,13 @@ TEST_CASE("Native classes: a Game Instance class hears onCheatDetected, onFileCh
     rt.fireOnMenuItem(inst, 0, "save");
     rt.fireOnWindowClosed(inst, 0, 7);
     rt.fireOnWindowFocusChanged(inst, false);
+    rt.fireOnLanguageChanged(inst, "de");
     CHECK(warden->object().tray == "open");
     CHECK(warden->object().menu == "save");
     CHECK(warden->object().window == 7u);
     CHECK(warden->object().windowTyped);
     CHECK(warden->object().focus == 0);
+    CHECK(warden->object().language == "de");
 
     HorizonCode::compiledClasses().removeNative(&owner);
 }

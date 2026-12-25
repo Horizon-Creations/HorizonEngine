@@ -117,6 +117,7 @@ add_library(HorizonScene ${HE_ENGINE_LIB_TYPE}
     src/Engine/RenderingUpscalers.cpp
     src/Engine/Rendering.cpp
     src/Engine/Settings.cpp
+    src/Engine/Localization.cpp
     src/Engine/Core.cpp
     src/Engine/Context.cpp
     src/Engine/World.cpp

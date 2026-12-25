@@ -17,6 +17,7 @@
 #include "AutoLod.h"
 #include "AudioImporter.h"
 #include "FontImporter.h"
+#include "StringTableImporter.h"
 #include "MaterialImporter.h"
 #include "MeshImporter.h"
 #include "SkeletalMeshImporter.h"
@@ -610,7 +611,7 @@ std::vector<MeshSection> buildMeshSections(const std::vector<BakedRange>&  baked
 
 namespace
 {
-enum class SourceKind { None, Mesh, Texture, Audio, Material, Font };
+enum class SourceKind { None, Mesh, Texture, Audio, Material, Font, StringTable };
 
 // The mesh formats Assimp reads. Listed only when Assimp is compiled in — the
 // pattern is what the Import Asset dialog offers, and offering .fbx in a build
@@ -640,6 +641,7 @@ constexpr SourceFamilyRow kSourceFamilies[] = {
 	{ "Audio",     "wav;ogg;mp3;flac",          SourceKind::Audio    },
 	{ "Materials", "hmat",                     SourceKind::Material },
 	{ "Fonts",     "ttf;otf",                  SourceKind::Font     },
+	{ "String Tables", "csv",                  SourceKind::StringTable },
 };
 static_assert(sizeof(kSourceFamilies) / sizeof(kSourceFamilies[0])
               == static_cast<size_t>(SourceFamily::Count),
@@ -792,6 +794,9 @@ bool importSource(const std::filesystem::path& sourcePath,
 		// here is how the two would drift apart.
 		return FontImporter::import(sourcePath, contentRoot, relativeOutputDir,
 		                            /*bakeSize=*/0, outputs)                      != nullptr;
+	case SourceKind::StringTable:
+		return StringTableImporter::import(sourcePath, contentRoot, relativeOutputDir,
+		                                   outputs)                               != nullptr;
 	case SourceKind::None:
 		HE_LOG_ERROR(Tool, "%s",
 			("Importer: no importer for " + sourcePath.string()).c_str());

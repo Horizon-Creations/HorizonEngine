@@ -88,6 +88,7 @@ inline constexpr HE::GameBuildConfig kConfig = {
   },
   "game": {
     "cookStaticEntities": true,
+    "defaultLanguage": "",
     "fixedTimestep": 0.01666666753590107,
     "localPlayers": 1,
     "maxFixedSteps": 5,

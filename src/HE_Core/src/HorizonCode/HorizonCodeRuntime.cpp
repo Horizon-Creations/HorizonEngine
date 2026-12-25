@@ -2149,6 +2149,16 @@ void Runtime::fireOnWindowFocusChanged(InstanceId id, bool focused)
     dispatchToListeners(id, ev, "OnWindowFocusChanged", Value::ofBool(focused));
 }
 
+void Runtime::fireOnLanguageChanged(InstanceId id, const std::string& language)
+{
+    Inst* i = find(id);
+    if (!i) return;
+    if (i->compiled) i->compiled->onLanguageChanged(language);
+    else runEventOnLevel(*i, id, "OnLanguageChanged", 0, Value::ofString(language));
+    static const EventId ev = eventId("OnLanguageChanged");
+    dispatchToListeners(id, ev, "OnLanguageChanged", Value::ofString(language));
+}
+
 void Runtime::fireOnCheatDetected(InstanceId id, int reportId)
 {
     Inst* i = find(id);

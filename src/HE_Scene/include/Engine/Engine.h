@@ -41,6 +41,7 @@
 #include <Engine/Input/Actions.h>
 #include <Engine/Input/Routing.h>
 #include <Engine/Settings/Settings.h>
+#include <Engine/Localization/Localization.h>
 #include <Engine/Physics/Contact.h>
 #include <Engine/Physics/Body.h>
 #include <Engine/Physics/Query.h>

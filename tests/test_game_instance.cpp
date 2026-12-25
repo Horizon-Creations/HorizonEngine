@@ -1,5 +1,6 @@
 #include "doctest.h"
 #include <HorizonScene/GameInstanceHost.h>
+#include <Localization/Localization.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonCode/HorizonCode.h>
 #include <string>
@@ -122,4 +123,43 @@ TEST_CASE("Window focus fires only on a real change while running")
 	host.runtime().setVariable(host.id(), "focus", Value::ofBool(true));
 	host.setWindowFocus(false); // same as current focus state → no-op
 	CHECK(host.runtime().getVariable(host.id(), "focus").b == true);
+}
+
+TEST_CASE("Language change: the Game Instance is told once per change, a listening level too")
+{
+	HE::loc::setTables({ HE::loc::Table{ { "de", "en" }, { { "k", { "Ja", "Yes" } } } } });
+	GameInstanceHost host;
+	Graph g;
+	{ Variable v; v.name = "now"; v.type = PinType::String; g.variables.push_back(v); }
+	Node ev; ev.type = NodeType::Event; ev.s = "OnLanguageChanged";
+	ev.hasArg = true; ev.propType = PinType::String;
+	const int e = g.addNode(ev);
+	Node sv; sv.type = NodeType::SetVariable; sv.s = "now"; sv.propType = PinType::String;
+	const int s = g.addNode(sv);
+	REQUIRE(g.connect(e, 0, s, 0));
+	REQUIRE(g.connect(e, 1, s, 2));
+	host.setGraph(toJson(g));
+
+	HE::loc::chooseLanguage({ "en" });
+	CHECK_FALSE(host.pollLanguage());   // not running
+	host.fireInit();
+	CHECK_FALSE(host.pollLanguage());   // what OnInit already saw
+
+	HorizonWorld w;
+	w.setScriptRuntime(&host.runtime());
+	Graph level;
+	{ Variable v; v.name = "heard"; v.type = PinType::Bool; level.variables.push_back(v); }
+	eventBindsGameInstance(level, "OnLevelLoaded", "OnLanguageChanged");
+	eventSetsBool(level, "OnLanguageChanged", "heard");
+	w.setLevelScriptJson(toJson(level));
+	w.fireLevelLoaded();
+
+	HE::loc::chooseLanguage({ "de" });
+	CHECK(host.pollLanguage());
+	CHECK(host.runtime().getVariable(host.id(), "now").s == "de");
+	CHECK(w.levelVariables().at("heard").b == true);
+	CHECK_FALSE(host.pollLanguage());
+	HE::loc::setTables({ HE::loc::Table{ { "de", "en" }, { { "k", { "Doch", "Yes" } } } } });
+	CHECK_FALSE(host.pollLanguage());   // other texts, the same language
+	HE::loc::setTables({});
 }

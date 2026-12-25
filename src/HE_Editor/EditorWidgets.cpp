@@ -50,6 +50,7 @@ namespace
 			case HE::AssetType::Sequence:             return take(cm.getSequence(id));
 			case HE::AssetType::LandscapeFoliageLayer: return take(cm.getLandscapeFoliageLayer(id));
 			case HE::AssetType::CameraShake:          return take(cm.getCameraShake(id));
+			case HE::AssetType::StringTable:          return take(cm.getStringTable(id));
 			default:                                  return cm.assetType(id) == want;
 		}
 	}

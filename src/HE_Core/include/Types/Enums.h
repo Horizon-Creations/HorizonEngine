@@ -112,7 +112,8 @@ namespace HE
         BlendSpace,       // N clips in a 1D/2D parameter space, mixed by parameter (HE::BlendSpace)
         Sequence,         // cinematic timeline: several actors, camera cuts, events on one clock (SequenceAsset)
         LandscapeFoliageLayer, // authored foliage rule set per landscape material group (LandscapeFoliageLayerAsset)
-        CameraShake       // authored camera shake: amplitudes, frequency, envelope (CameraShakeAsset, HE::ShakeInstance)
+        CameraShake,      // authored camera shake: amplitudes, frequency, envelope (CameraShakeAsset, HE::ShakeInstance)
+        StringTable       // the game's texts, a key per row and a language per column (StringTableAsset, HE::loc)
     };
 
     // Does this kind of asset travel over a collaboration session?
@@ -171,6 +172,8 @@ namespace HE
             // Ten numbers tuned by feel while the game runs: small, authored, and
             // the kind of value two people argue about live.
             case AssetType::CameraShake:
+            // Text, and small: a translator filling in a column while somebody plays the level.
+            case AssetType::StringTable:
                 return true;
 
             case AssetType::StaticMesh:
@@ -237,6 +240,7 @@ namespace HE
             case AssetType::Sequence:             return "Sequence";
             case AssetType::LandscapeFoliageLayer: return "LandscapeFoliageLayer";
             case AssetType::CameraShake:          return "CameraShake";
+            case AssetType::StringTable:          return "StringTable";
         }
         // Only reachable through a cast from an out-of-range value — the same
         // "unknown" the enum's own first entry means.

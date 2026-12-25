@@ -174,6 +174,9 @@ bool isCreatableAssetType(HE::AssetType type)
 	case HE::AssetType::LandscapeFoliageLayer:
 	// A camera shake: META alone reads as ShakeInstance's default shake.
 	case HE::AssetType::CameraShake:
+	// Texts per language: META alone reads as an empty table, filled in its tab. Mostly
+	// it comes from a .csv instead.
+	case HE::AssetType::StringTable:
 		return true;
 
 	// Imported, not authored: a stub carries no geometry, no pixels and no
@@ -205,7 +208,7 @@ HE::AssetType assetTypeFromName(const std::string& name)
 	// `assetTypeName` — one spelling, defined once, in Types/Enums.h.
 	// Up to the LAST enumerator — a bound that names a middle one silently
 	// leaves every type added after it unresolvable by name.
-	for (std::uint32_t i = 1; i <= static_cast<std::uint32_t>(HE::AssetType::CameraShake); ++i)
+	for (std::uint32_t i = 1; i <= static_cast<std::uint32_t>(HE::AssetType::StringTable); ++i)
 	{
 		const auto t = static_cast<HE::AssetType>(i);
 		if (name == HE::assetTypeName(t)) return t;

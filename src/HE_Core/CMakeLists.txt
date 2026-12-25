@@ -73,6 +73,8 @@ add_library(HorizonCore ${HE_ENGINE_LIB_TYPE}
 	src/HorizonCode/HorizonCodeGenSupport.cpp
 	src/HorizonCode/HcCompiledLoader.cpp
 	src/Renderer/UIFont.cpp
+	src/Renderer/UITextShaping.cpp
+	src/Localization/Localization.cpp
 	src/Physics/CollisionLayers.cpp
 	src/Audio/AudioBusConfig.cpp
 	src/Audio/AudioEdit.cpp

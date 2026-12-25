@@ -3035,6 +3035,7 @@ TEST_CASE("Engine::Platform: the tray, menu, window-closed and focus events reac
         "function M.onMenuItem(self, id) _G._menu = id end\n"
         "function M.onWindowClosed(self, w) _G._win = w.id; _G._isWin = (getmetatable(w) == getmetatable(Engine.Platform.Window.main())) and 1 or 0 end\n"
         "function M.onWindowFocusChanged(self, focused) _G._focus = focused and 1 or 0 end\n"
+        "function M.onLanguageChanged(self, language) _G._told = (_G._told or '') .. language .. Engine.Localization.language() .. ';' end\n"
         "return M\n"));
     const auto ent = world.createEntity("Shell");
     const auto lua = ctx.createInstance("shell", ent);
@@ -3052,6 +3053,18 @@ TEST_CASE("Engine::Platform: the tray, menu, window-closed and focus events reac
     CHECK(ctx.engine().getGlobalNumber("_win") == 7.0);
     CHECK(ctx.engine().getGlobalNumber("_isWin") == 1.0);   // an Engine.Window, not a number
     CHECK(ctx.engine().getGlobalNumber("_focus") == 0.0);
+
+    // Localization's: once per change, with the language that runs now.
+    HE::loc::setTables({ HE::loc::Table{ { "de", "en" }, { { "k", { "Ja", "Yes" } } } } });
+    GameInstanceHost game;
+    game.setGraph("");
+    game.fireInit();
+    CHECK_FALSE(PlatformEvents::language(game, &ctx, &instances));
+    HE::loc::chooseLanguage({ "en" });
+    CHECK(PlatformEvents::language(game, &ctx, &instances));
+    CHECK_FALSE(PlatformEvents::language(game, &ctx, &instances));
+    CHECK(ctx.engine().getGlobalString("_told") == "enen;");
+    HE::loc::setTables({});
 }
 
 TEST_CASE("Engine::Scripting: the Object handle, the Game Instance, Json and Core::Value in C++, the registry and Lua")

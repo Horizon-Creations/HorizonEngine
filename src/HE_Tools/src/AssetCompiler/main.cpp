@@ -21,6 +21,7 @@
 #include "../AssetImporter/MaterialImporter.h"
 #include "../AssetImporter/MeshImporter.h"
 #include "../AssetImporter/SkeletalMeshImporter.h"
+#include "../AssetImporter/StringTableImporter.h"
 #include "../AssetImporter/TextureImporter.h"
 
 #include <algorithm>
@@ -34,7 +35,7 @@ namespace fs = std::filesystem;
 
 namespace
 {
-	enum class SourceKind { None, Texture, Mesh, SkeletalMesh, Material, Audio, Font };
+	enum class SourceKind { None, Texture, Mesh, SkeletalMesh, Material, Audio, Font, StringTable };
 
 	SourceKind classify(const fs::path& file)
 	{
@@ -63,6 +64,8 @@ namespace
 			return SourceKind::Audio;
 		if (ext == ".ttf" || ext == ".otf")
 			return SourceKind::Font;
+		if (ext == ".csv" && StringTableImporter::isStringTable(file))
+			return SourceKind::StringTable;
 		return SourceKind::None;
 	}
 
@@ -158,6 +161,7 @@ int main(int argc, char** argv)
 		case SourceKind::Material: ok = MaterialImporter::import(entry.path(), outputDir, relOut)!= nullptr; break;
 		case SourceKind::Audio:    ok = AudioImporter::import(entry.path(), outputDir, relOut)   != nullptr; break;
 		case SourceKind::Font:     ok = FontImporter::import(entry.path(), outputDir, relOut)    != nullptr; break;
+		case SourceKind::StringTable: ok = StringTableImporter::import(entry.path(), outputDir, relOut) != nullptr; break;
 		case SourceKind::SkeletalMesh:
 		{
 			ok = SkeletalMeshImporter::import(entry.path(), outputDir, relOut) != nullptr;

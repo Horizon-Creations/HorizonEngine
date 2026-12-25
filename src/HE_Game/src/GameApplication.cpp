@@ -75,6 +75,7 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <Types/TypeRegistry.h>      // eager struct/enum registration (type index)
+#include <Localization/Localization.h> // the string tables
 #include <nlohmann/json.hpp>
 #include <Types/UUID.h>
 #include <algorithm>
@@ -971,6 +972,11 @@ void GameApplication::OnInit()
 			HE_LOG_INFO(Core, "%s",
 				("GameApplication: registered " + std::to_string(types) +
 				 " user type definitions").c_str());
+		// The texts, before the Game Instance's OnInit or a scene asks for one (HE::loc). A player's own choice is
+		// already in (GetConfig loaded it), the project's default is not: installPlayerSettings comes after OnInit.
+		if (!HE::impl::settings::values().language && !defaultLanguage().empty()) HE::loc::chooseLanguage({ defaultLanguage() });
+		if (const size_t tables = HE::loc::refreshFromContent(contentManager()))
+			HE_LOG_INFO(Core, "GameApplication: %zu string table(s), language \"%s\"", tables, HE::loc::language().c_str());
 	}
 
 	// Compiled HorizonCode classes: the export may have translated the project's
@@ -1141,7 +1147,7 @@ void GameApplication::OnInit()
 		// An element's Hover / Click / Focus Sound: flat (no position), on the
 		// asset's own bus. Silent while audio is not running.
 		if (!m_audioEngine.isInitialized() || path.empty()) return;
-		const AudioAsset* a = contentManager().getAudio(contentManager().loadAsset(path));
+		const AudioAsset* a = contentManager().getAudio(contentManager().localized(contentManager().loadAsset(path)));
 		if (a && !a->audioData.empty()) m_audioEngine.play(*a);
 	});
 	// What an InputGlyph writes on its keycap: player one's binding on the device in hand.
@@ -3436,6 +3442,8 @@ void GameApplication::OnRender(float deltaTime)
 	if (StorageEvents::dispatch(deltaTime, &m_gameInstance.runtime(), m_world.get(),
 	                            m_scriptContext.get(), &m_scriptInstances) > 0)
 		requestRedraw();
+	if (PlatformEvents::language(m_gameInstance, m_scriptContext.get(), &m_scriptInstances))
+		requestRedraw();
 
 	// Timers. Same shape as the two above, and one thing more: the loop is
 	// event-driven and wakes on a 100 ms heartbeat, so a timer left to that
@@ -4116,6 +4124,13 @@ void GameApplication::OnWindowClosing(HE::WindowHandle handle)
 // these hooks: the API sits in HE_Scene and cannot see Input, the window or
 // this audio engine. Base values are the CONFIGURED ones, captured here once,
 // so "never chosen" and resetToDefaults both land on what the export said.
+// The project's; config.json's "DefaultLanguage" wins over it (a build for one market). "" = the system's.
+std::string GameApplication::defaultLanguage() const
+{
+	const std::string own = GlobalState::getInstance().getCustomConfigString("DefaultLanguage");
+	return own.empty() ? m_projectSettings.game.defaultLanguage : own;
+}
+
 void GameApplication::installPlayerSettings()
 {
 	// The window is already in the player's mode and resolution (GetConfig), so the
@@ -4202,6 +4217,7 @@ void GameApplication::installPlayerSettings()
 	host.renderScale = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("RenderScale", 1.0f));
 	host.frameGeneration = std::clamp(GlobalState::getInstance().getCustomConfigInt("FrameGeneration", 1), 1, 6);
 	host.frameGenerationDynamic = GlobalState::getInstance().getCustomConfigBool("FrameGenerationDynamic", false);
+	host.language = defaultLanguage();
 	host.graphicsSupport = [this]
 	{
 		HE::impl::settings::GraphicsSupport g;

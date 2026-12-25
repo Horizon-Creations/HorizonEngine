@@ -203,6 +203,28 @@ namespace
         return txt.fontAtlasKey != 0 ? HE::UIFontCache::find(txt.fontAtlasKey) : nullptr;
     }
 
+    // The size at which `text` fits `box`, at most `px` and at least half of it: below
+    // that nobody reads it, and running over the edge is the smaller harm.
+    float fittingSize(const HE::BakedUIFont& font, const std::string& text, float px, const glm::vec2& box,
+                      const HE::UITextLayout& opts)
+    {
+        if (box.x <= 0.0f || box.y <= 0.0f) return px;
+        const auto fits = [&](float size)
+        {
+            const glm::vec2 m = HE::measureUIText(font, text, size, opts.wrap ? box.x : 0.0f, opts);
+            return m.x <= box.x + 0.5f && m.y <= box.y + 0.5f;
+        };
+        if (fits(px)) return px;
+        // Where the lines break changes with the size, so it is searched for, not calculated.
+        float small = px * 0.5f, big = px;
+        for (int i = 0; i < 6; ++i)
+        {
+            const float mid = (small + big) * 0.5f;
+            (fits(mid) ? small : big) = mid;
+        }
+        return small;
+    }
+
     // The quad color a button shows for its current state.
     glm::vec4 buttonStateColor(const UIButtonComponent* btn)
     {
@@ -415,14 +437,17 @@ void extract(HorizonWorld& world, float vpWidth, float vpHeight,
                 HE::UITextLayout opts;
                 opts.alignH       = txt->alignH >= 0 ? txt->alignH : (btn ? 1 : 0);
                 opts.alignV       = txt->alignV;
+                opts.wrap         = txt->wrap;
                 opts.shadow       = txt->shadow;
                 opts.shadowOffset = txt->shadowOffset * scale.y;
                 opts.shadowColor  = txt->shadowColor;
                 opts.outlineWidth = txt->outlineWidth * scale.y;
                 opts.outlineColor = txt->outlineColor;
                 const HE::BakedUIFont* face = resolveFont(*txt, contentManager);
-                HE::emitUITextGlyphs(face ? *face : HE::sharedUIFont(), face ? txt->fontAtlasKey : 0,
-                                     txt->text, screenPos, screenSize, txt->fontSize * scale.y,
+                const HE::BakedUIFont& font = face ? *face : HE::sharedUIFont();
+                const float fontPx = txt->fontSize * scale.y;
+                HE::emitUITextGlyphs(font, face ? txt->fontAtlasKey : 0, txt->text, screenPos, screenSize,
+                                     txt->shrinkToFit ? fittingSize(font, txt->text, fontPx, screenSize, opts) : fontPx,
                                      txt->color, sortLayer + (btn ? 1 : 0), opts, out);
             }
 

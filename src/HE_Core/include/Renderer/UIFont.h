@@ -3,8 +3,10 @@
 #include <Types/Defines.h>
 #include <glm/glm.hpp>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
+#include <Renderer/UITextShaping.h>
 
 namespace HE {
 
@@ -58,6 +60,7 @@ struct BakedUIFont
     std::vector<BakedGlyph>  glyphs;   // packed, in `ranges` order
     std::vector<UIGlyphRange> ranges;  // ascending, non-overlapping
     std::uint32_t scripts = 0;         // the UIFontScripts this atlas was baked with
+    std::uint32_t source  = 0;         // the font file it came from, for uiGlyphFor; 0 = none kept
     bool  ok = false;
 
     // The glyph for `cp`, or null when this atlas does not carry it. Null covers
@@ -78,6 +81,34 @@ struct BakedUIFont
         return nullptr;
     }
 };
+
+// ── Characters an atlas does not carry ───────────────────────────────────────
+// Where a character is drawn from: its glyph, the atlas that has it, that atlas's key.
+struct UIGlyphRef
+{
+    const BakedGlyph*  glyph = nullptr;   // null: nobody has it, draw nothing
+    const BakedUIFont* font  = nullptr;
+    std::uint32_t      key   = 0;
+};
+// `font`'s own atlas (under `key`) when it carries `cp`; else the rest of that font's file, then the project's
+// fallback fonts, then what the system has. A character found there is baked into a further atlas, once and
+// never changed, together with every other one the running language's texts need (HE::loc), or with its 256
+// neighbours when no text has it. So Chinese costs a texture per language, and nothing while nobody shows any.
+HE_API UIGlyphRef uiGlyphFor(const BakedUIFont& font, std::uint32_t key, std::uint32_t cp);
+// The project's own fonts for that: every Font asset it has (HE::loc::refreshFromContent), read when the first
+// character asks. A shipped game that relies on the system's looks different on every machine and has none on
+// the web.
+struct UIFallbackFont
+{
+    std::uint64_t id = 0;                              // as UIFontCache::keyFor's
+    std::string   language;                            // "ja" for "Noto.ja": tried first in that language, last in others
+    std::function<std::vector<std::uint8_t>()> load;   // the TTF, OTF or TTC file
+};
+HE_API void uiSetFallbackFonts(std::vector<UIFallbackFont> fonts);
+// The file of the system's font that has this character, for text the engine does not draw itself (the editor's
+// own fields); "" when none has it.
+HE_API std::string uiSystemFontFile(std::uint32_t cp, const std::string& language);
+HE_API void uiUseSystemFonts(bool on);    // on by default; a test wants the same answer everywhere
 
 // ── UTF-8 ─────────────────────────────────────────────────────────────────────
 // The text pipeline walks bytes but draws CODEPOINTS, and the caret has to agree
@@ -195,6 +226,9 @@ struct UITextLayout
     int   alignV      = 1;
     bool  wrap        = false;  // word-wrap at the rect width
     float lineSpacing = 1.15f;  // baseline-to-baseline distance, in units of sizePx
+    // A text that reads from right to left (Hebrew, Arabic) starts at the right edge where alignH says left.
+    // A field somebody types in turns it off: its caret counts from the left.
+    bool  followDirection = true;
     // Behind the letters (uiAddTextEffects), in pixels. A text that fades out
     // takes both along: their alpha is multiplied by the letters' own.
     bool      shadow = false;
@@ -349,6 +383,8 @@ struct UIRichPiece
     // Resolved once, here, so the draw and the hit test cannot disagree about
     // which file a piece's glyphs came from.
     UIFontFace face = UIFontFace::Base;
+    // The characters in drawing order, in a text with Hebrew or Arabic in it; empty = as written.
+    std::vector<UIShapedChar> drawn;
 };
 struct UIRichLayout
 {
@@ -382,6 +418,12 @@ HE_API glm::vec2 measureUIText(const BakedUIFont& font, const std::string& text,
                                float sizePx, float wrapWidth, const UITextLayout& opts);
 HE_API glm::vec2 measureUIText(const std::string& text, float sizePx,
                                float wrapWidth, const UITextLayout& opts);
+
+// Where a caret stands in ONE drawn line: pixels from its left edge to the gap before `byte`, and back: the gap
+// nearest to `x`. In a line with Hebrew or Arabic the text's order is not the picture's, so neither is the width
+// of what comes before.
+HE_API float       uiCaretX(const BakedUIFont& font, const std::string& line, std::size_t byte, float sizePx);
+HE_API std::size_t uiByteAtX(const BakedUIFont& font, const std::string& line, float x, float sizePx);
 
 // Append per-glyph UIRenderObjects (type 2) for `text` at `sizePx`, laid out
 // inside `rect` (vertically centered; horizontally centered when `centerH`).

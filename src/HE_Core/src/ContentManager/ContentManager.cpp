@@ -45,6 +45,7 @@ void bindRuntimeTextureIds(ContentManager& cm, MaterialAsset& m)
 #include <Types/TypeRegistry.h>          // struct/enum defs mirror into the registry on load
 #include <algorithm>
 #include <atomic>
+#include <Localization/Localization.h>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -586,6 +587,13 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_CSHK))
 			a.json.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
 		handle = m_cameraShakeAssets.insert(std::move(a)); break;
+	}
+	case HE::AssetType::StringTable:
+	{
+		StringTableAsset a{}; a.id = id; a.type = type; a.name = assetName; a.path = relativePath;
+		if (const auto* c = reader.findChunk(HAsset::CHUNK_LOCT))
+			a.json.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
+		handle = m_stringTableAssets.insert(std::move(a)); break;
 	}
 	case HE::AssetType::BlendSpace:
 	{
@@ -2568,6 +2576,13 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 			w.addChunk(HAsset::CHUNK_CSHK, a.json.data(), a.json.size());
 		break;
 	}
+	case HE::AssetType::StringTable:
+	{
+		auto& a = static_cast<StringTableAsset&>(asset);
+		if (!a.json.empty())
+			w.addChunk(HAsset::CHUNK_LOCT, a.json.data(), a.json.size());
+		break;
+	}
 	case HE::AssetType::BlendSpace:
 	{
 		auto& a = static_cast<BlendSpaceAsset&>(asset);
@@ -3216,7 +3231,9 @@ ThemeAsset*                  ContentManager::getThemeMutable(HE::UUID id) { retu
 const BoneMaskAsset*         ContentManager::getBoneMask(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_boneMaskAssets, id); }
 BoneMaskAsset*               ContentManager::getBoneMaskMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_boneMaskAssets, id); }
 const CameraShakeAsset*      ContentManager::getCameraShake(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_cameraShakeAssets, id); }
+const StringTableAsset*      ContentManager::getStringTable(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_stringTableAssets, id); }
 CameraShakeAsset*            ContentManager::getCameraShakeMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_cameraShakeAssets, id); }
+StringTableAsset*            ContentManager::getStringTableMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_stringTableAssets, id); }
 const BlendSpaceAsset*       ContentManager::getBlendSpace(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_blendSpaceAssets, id); }
 BlendSpaceAsset*             ContentManager::getBlendSpaceMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_blendSpaceAssets, id); }
 const SaveGameTemplateAsset* ContentManager::getSaveGameTemplate(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_saveTemplateAssets, id); }
@@ -3393,6 +3410,7 @@ HE::UUID ContentManager::registerSaveGameTemplate(SaveGameTemplateAsset asset) {
 HE::UUID ContentManager::registerTheme(ThemeAsset asset) { return registerRuntimeAsset(m_themeAssets, std::move(asset), HE::AssetType::Theme); }
 HE::UUID ContentManager::registerBoneMask(BoneMaskAsset asset) { return registerRuntimeAsset(m_boneMaskAssets, std::move(asset), HE::AssetType::BoneMask); }
 HE::UUID ContentManager::registerCameraShake(CameraShakeAsset asset) { return registerRuntimeAsset(m_cameraShakeAssets, std::move(asset), HE::AssetType::CameraShake); }
+HE::UUID ContentManager::registerStringTable(StringTableAsset asset) { return registerRuntimeAsset(m_stringTableAssets, std::move(asset), HE::AssetType::StringTable); }
 HE::UUID ContentManager::registerSequence(SequenceAsset asset) { return registerRuntimeAsset(m_sequenceAssets, std::move(asset), HE::AssetType::Sequence); }
 HE::UUID ContentManager::registerLandscapeFoliageLayer(LandscapeFoliageLayerAsset asset) { return registerRuntimeAsset(m_landscapeFoliageLayerAssets, std::move(asset), HE::AssetType::LandscapeFoliageLayer); }
 HE::UUID ContentManager::registerBlendSpace(BlendSpaceAsset asset) { return registerRuntimeAsset(m_blendSpaceAssets, std::move(asset), HE::AssetType::BlendSpace); }
@@ -4195,6 +4213,47 @@ const TextureAsset* ContentManager::restoreCpuPixels(HE::UUID id)
 	reader.takeChunkData(HAsset::CHUNK_PIXL, t->data);
 	m_pixelsReleased.erase(id);
 	return t;
+}
+
+HE::UUID ContentManager::localized(HE::UUID id)
+{
+	// The language, the files and the mounted packs decide; each of them only counts up.
+	const std::uint64_t now = (static_cast<std::uint64_t>(HE::loc::revision()) << 40) ^ (m_contentEpoch << 20) ^
+	                          (m_diskRegistry.size() + m_pakPathIndex.size());
+	if (m_localizedFor != now)
+	{
+		m_localizedFor = now;
+		m_localized.clear();
+		const std::string language = HE::loc::language();
+		if (language.empty()) return id;
+		struct Variant { std::string language; HE::UUID id; };
+		std::unordered_map<std::string, std::vector<Variant>> byBase;   // "UI/Logo.hasset" → its variants
+		auto look = [&](const std::string& path, HE::UUID variant)
+		{
+			const std::string l = HE::loc::languageOfName(path);
+			if (l.empty()) return;
+			std::string base = path;
+			base.erase(base.rfind("." + l), l.size() + 1);
+			byBase[base].push_back({ l, variant });
+		};
+		for (const auto& [asset, path] : m_diskRegistry) look(path, asset);
+		for (const auto& [path, asset] : m_pakPathIndex) look(path, asset);
+		if (byBase.empty()) return id;
+		auto take = [&](const std::string& path, HE::UUID base)
+		{
+			const auto it = byBase.find(path);
+			if (it == byBase.end()) return;
+			std::vector<std::string> have;
+			for (const Variant& v : it->second) have.push_back(v.language);
+			const std::string best = HE::loc::bestMatch(language, have);
+			for (const Variant& v : it->second) if (v.language == best) m_localized[base] = v.id;
+		};
+		for (const auto& [asset, path] : m_diskRegistry) take(path, asset);
+		for (const auto& [path, asset] : m_pakPathIndex) take(path, asset);
+	}
+	if (m_localized.empty()) return id;
+	const auto it = m_localized.find(id);
+	return it != m_localized.end() && ensureResident(it->second) ? it->second : id;
 }
 
 bool ContentManager::ensureResident(HE::UUID id)

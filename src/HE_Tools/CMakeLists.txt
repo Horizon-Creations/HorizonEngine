@@ -34,6 +34,7 @@ add_library(HorizonImporters STATIC
     src/AssetImporter/MaterialImporter.cpp
     src/AssetImporter/AudioImporter.cpp
     src/AssetImporter/FontImporter.cpp
+    src/AssetImporter/StringTableImporter.cpp
     src/MeshSimplify/MeshSimplifier.cpp
     src/MeshSimplify/AutoLod.cpp
     src/MeshSimplify/Impostor.cpp

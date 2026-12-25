@@ -191,7 +191,9 @@
         { "event": "OnWindowClosed", "handler": "onWindowClosed(self, window)", "to": "the Game Instance, every script",
           "when": "A second window this application opened was closed, by its close button or <code>window:close()</code>. <code>window</code> is the <code>Engine.Window</code> that <code>Engine.Platform.Window.open</code> returned. It fires while the window still exists; its widgets are already gone." },
         { "event": "OnWindowFocusChanged", "handler": "onWindowFocusChanged(self, focused)", "to": "the Game Instance, every script",
-          "when": "The main window gained (<code>true</code>) or lost the system's focus." }
+          "when": "The main window gained (<code>true</code>) or lost the system's focus." },
+        { "event": "OnLanguageChanged", "handler": "onLanguageChanged(self, language)", "to": "the Game Instance, every script",
+          "when": "The game's texts are in another language now, <code>\"de\"</code> for example: <code>Engine.Localization.setLanguage</code> took effect, once per change, in the next frame. Texts written as <code>loc:key</code> follow by themselves; this is for what a script put together with <code>Engine.Localization.text</code>." }
       ]
     },
     {

@@ -246,6 +246,7 @@ inline constexpr uint32_t CHUNK_LFOL = makeChunkId('L','F','O','L'); // landscap
 // (HE::shakeToJson). Absent = the struct's defaults, which is what a stub is. A
 // new chunk of a new asset type, so k_version stays 2 (see LFOL).
 inline constexpr uint32_t CHUNK_CSHK = makeChunkId('C','S','H','K'); // camera shake (JSON)
+inline constexpr uint32_t CHUNK_LOCT = makeChunkId('L','O','C','T'); // string table (JSON: languages, rows; HE::loc::tableFromJson)
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Writer

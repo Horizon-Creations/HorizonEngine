@@ -13,6 +13,12 @@ struct UITextComponent {
     int         alignH   = -1;
     int         alignV   = 1;
 
+    // A text in another language is often longer. wrap breaks it into lines at the
+    // element's width; shrinkToFit draws it smaller until it fits the element, down
+    // to half its size. Both together: lines first, then smaller.
+    bool        wrap         = false;
+    bool        shrinkToFit  = false;
+
     // Behind the letters, in canvas units; both off by default.
     bool        shadow       = false;
     glm::vec2   shadowOffset = {2.0f, 2.0f};

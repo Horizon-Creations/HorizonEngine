@@ -2762,4 +2762,7 @@ void RenderExtractor::extractUI(HorizonWorld& world, float vpWidth, float vpHeig
 	// Live widgets (WidgetManager) append after the sorted entity UI, so they
 	// always draw on top of it; internally sorted by (zOrder, layer, depth).
 	world.widgets().extract(windowId, vpWidth, vpHeight, out.uiObjects);
+	if (m_contentManager)
+		for (UIRenderObject& o : out.uiObjects)
+			if (!(o.textureAssetId == HE::UUID{})) o.textureAssetId = m_contentManager->localized(o.textureAssetId);
 }

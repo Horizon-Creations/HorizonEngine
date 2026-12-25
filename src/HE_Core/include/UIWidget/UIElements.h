@@ -290,6 +290,7 @@ private:
     mutable std::string      m_parsedFrom;   // the markup m_parsed was built from
     mutable HE::UIRichText   m_parsed;
     mutable bool             m_parsedOnce = false;
+    mutable std::uint32_t    m_parsedLanguage = 0;   // HE::loc::revision(): a "loc:" text reads differently after a change of language
 
     // What auto-size measured last time, and EVERYTHING it measured from
     // (Thema 213, CORE-602). Auto-size runs every frame for every label, and a
@@ -307,6 +308,7 @@ private:
         int                    alignH = 0, alignV = 0;
         bool                   wordWrap = false, richText = false;
         uint32_t               fontKey = 0;
+        std::uint32_t          language = 0;   // HE::loc::revision(), as m_parsedLanguage
         const HE::BakedUIFont* font = nullptr;
     };
     MeasuredFor m_measuredFor;

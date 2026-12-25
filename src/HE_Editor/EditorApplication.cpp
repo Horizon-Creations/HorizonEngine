@@ -102,6 +102,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/Components/MaterialComponent.h>
 #include <ContentManager/DefaultAssets.h>
 #include <Types/TypeRegistry.h>    // project-open refresh of struct/enum defs
+#include <Localization/Localization.h> // … and of the string tables
 #include <Scripting/ScriptTypes.h> // setScriptLogTag — the project's script log prefix
 #include <Hpak/ProjectExporter.h>  // sceneUuidForPath + levelScriptKeyForUuid: the level script's key in PIE
 #include <CppTypesHeaderGen.h>     // Source/Generated/GameTypes.h (C++ projects)
@@ -1996,7 +1997,7 @@ void EditorApplication::OnInit()
 		// An element's Hover / Click / Focus Sound: flat (no position), on the
 		// asset's own bus. Silent while audio is not running.
 		if (!m_audioEngine.isInitialized() || path.empty()) return;
-		const AudioAsset* a = contentManager().getAudio(contentManager().loadAsset(path));
+		const AudioAsset* a = contentManager().getAudio(contentManager().localized(contentManager().loadAsset(path)));
 		if (a && !a->audioData.empty()) m_audioEngine.play(*a);
 	});
 	// What an InputGlyph writes on its keycap: player one's binding on the device
@@ -2389,6 +2390,7 @@ void EditorApplication::OnInit()
 			// savegame templates — refresh the process-global registry eagerly so
 			// they are complete before anything runs. Cleared first: a previously
 			// opened project's types must not bleed into this one.
+			HE::loc::refreshFromContent(contentManager());   // "loc:" texts read in the viewport and the UI designer
 			HE::TypeRegistry::instance().clear();
 			const size_t types = HE::TypeRegistry::refreshFromContent(contentManager());
 			if (types)
@@ -4525,6 +4527,8 @@ void EditorApplication::OnRender(float dt)
 			// works in the shipped build works in the preview.
 			StorageEvents::dispatch(dt, &m_gameInstance.runtime(), m_editorWorld.get(),
 			                        m_scriptContext.get(), &m_scriptInstances);
+			// Also told in the first frame of Play: OnInit ran before the player's settings were read.
+			PlatformEvents::language(m_gameInstance, m_scriptContext.get(), &m_scriptInstances);
 			// Anti-cheat reports, the same two calls the packaged game makes:
 			// events now, responses at the frame's end (below). In preview mode
 			// the responses are log and flag only — see m_antiCheat.
@@ -11068,6 +11072,7 @@ void EditorApplication::setupMcpTools()
 			HE::AssetType::StructType,
 			HE::AssetType::EnumType,
 			HE::AssetType::SaveGameTemplate,
+			HE::AssetType::StringTable,
 		};
 		// Materials in every project: with Advanced Shader Effects off they are
 		// limited to the nodes the software renderer runs, not refused.
@@ -13407,6 +13412,8 @@ void EditorApplication::setPlayMode(bool play)
 				g.xell = c.supportsXeLL;
 				return g;
 			};
+			host.language = m_projectManager.currentProject().settings.game.defaultLanguage;
+			HE::loc::refreshFromContent(contentManager());   // a table may have been imported again since the project was opened
 			HE::impl::settings::install(std::move(host));
 		}
 

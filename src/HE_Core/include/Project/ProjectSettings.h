@@ -126,6 +126,10 @@ struct HE_API ProjectGameSettings
     static constexpr float kMinFixedTimestep = 0.001f;
     static constexpr float kMaxFixedTimestep = 1.0f;
     static constexpr int   kMaxFixedSteps    = 100;
+
+    // The language a player who never chose one starts in ("de"), when the string
+    // tables have it. Empty = what the player's system prefers (HE::loc).
+    std::string defaultLanguage;
 };
 
 struct HE_API ProjectPhysicsSettings

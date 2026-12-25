@@ -35,6 +35,10 @@ public:
     // on a real change while the GameInstance is running. True when it fired, so
     // the host tells the Lua/Python scripts too (PlatformEvents::focusChanged).
     bool setWindowFocus(bool focused);
+    // Once per frame: fires "OnLanguageChanged" when HE::loc runs in another
+    // language than OnInit, or the last call, saw. True when it fired
+    // (PlatformEvents::language tells the Lua/Python scripts).
+    bool pollLanguage();
 
     bool isRunning() const { return m_running; }
 
@@ -42,4 +46,5 @@ private:
     HorizonCode::Runtime m_runtime;
     bool m_running = false;
     bool m_focused = true;
+    std::string m_language;
 };

@@ -2507,11 +2507,13 @@ TEST_CASE("A character the atlas does not carry costs nothing, and costs it once
     REQUIRE(f.ok);
     // U+4E00 is outside every baked range; the font's own missing glyph must not
     // stand in for it, because a box would claim the character was drawn.
+    HE::uiUseSystemFonts(false);   // a machine that has Chinese would draw it (uiGlyphFor)
     CHECK(f.glyph(0x4E00) == nullptr);
     HE::UITextLayout opts;
     const float withCjk = HE::measureUIText("a\xE4\xB8\x80" "b", 20.0f, 0.0f, opts).x;
     const float without = HE::measureUIText("ab", 20.0f, 0.0f, opts).x;
     CHECK(withCjk == doctest::Approx(without));
+    HE::uiUseSystemFonts(true);
 }
 
 TEST_CASE("Wrapping breaks between characters, never inside one")

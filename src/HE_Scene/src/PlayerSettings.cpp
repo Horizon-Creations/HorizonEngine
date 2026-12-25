@@ -1,6 +1,7 @@
 #include "HorizonScene/EngineApi.h"
 #include <Project/QualityGovernor.h>
 #include <Diagnostics/Logger.h>
+#include <Localization/Localization.h>
 #include <Renderer/IRenderer.h>   // HE::AAMethod
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -158,8 +159,17 @@ void applyQuality()
 // Graphics are pushed only when the player has a choice now or had one a moment
 // ago (so a reset hands the project's values back); a player who never touched
 // them leaves the application's own graphics exactly as they were.
+// The player's language, else the project's, else the system's; HE::loc takes what its tables have of it.
+void applyLanguage()
+{
+    const State& s = state();
+    HE::loc::chooseLanguage(s.values.language      ? std::vector<std::string>{ *s.values.language }
+                          : !s.host.language.empty() ? std::vector<std::string>{ s.host.language }
+                          : HE::loc::systemLanguages());
+}
 void applyAll(const std::map<std::string, float>& volumesBefore, bool hadQuality)
 {
+    applyLanguage();
     applyDeadzone();
     applyVSync();
     applyDisplay();
@@ -219,7 +229,7 @@ bool isEmpty(const Values& v)
     return !v.stickDeadzone && !v.stickSensitivityScale && !v.stickInvertY
         && !v.mouseSensitivityScale && !v.mouseInvertY
         && !v.vsync && !v.windowMode && !v.resolution && v.volumes.empty() && !hasQuality(v) && !v.autoQuality
-        && !v.upscaler && !v.upscalerMode && !v.frameGeneration && !v.frameGenerationDynamic && !v.lowLatency;
+        && !v.upscaler && !v.upscalerMode && !v.frameGeneration && !v.frameGenerationDynamic && !v.lowLatency && !v.language;
 }
 
 template <std::size_t N>
@@ -289,6 +299,7 @@ void uninstall()
     State& s = state();
     s.host      = Host{};
     s.installed = false;
+    HE::loc::chooseLanguage({});   // the editor outside Play shows the source language
 }
 
 bool installed() { return state().installed; }
@@ -329,6 +340,7 @@ std::string toJson(const Values& v)
     if (v.frameGeneration)       j["frameGeneration"]       = *v.frameGeneration;
     if (v.frameGenerationDynamic) j["frameGenerationDynamic"] = *v.frameGenerationDynamic;
     if (v.lowLatency)          j["lowLatency"]            = *v.lowLatency;
+    if (v.language)            j["language"]              = *v.language;
     return j.dump();
 }
 
@@ -395,6 +407,9 @@ bool fromJson(const std::string& json, Values& out)
         out.frameGeneration = it->get<int>();
     flag("frameGenerationDynamic", out.frameGenerationDynamic);
     name("lowLatency", kLowLatencyModes, out.lowLatency);
+    // Kept also when no table has it any more: an update may bring it back.
+    if (auto it = j.find("language"); it != j.end() && it->is_string() && !it->get<std::string>().empty())
+        out.language = it->get<std::string>();
     out = sanitized(std::move(out));
     return true;
 }
@@ -648,6 +663,21 @@ void tickAutoQuality(float realFrameSeconds)
                     s.governor.config().targetFps);
         applyQuality();
     }
+}
+
+bool setLanguage(const std::string& language)
+{
+    if (language.empty()) { state().values.language.reset(); applyLanguage(); return true; }   // as if never chosen
+    const std::string match = HE::loc::bestMatch(language, HE::loc::languages());
+    if (match.empty())
+    {
+        HE_LOG_WARN(Script, "Localization.setLanguage: no string table has the language \"%s\" — ignored "
+                    "(Localization.languages lists them)", language.c_str());
+        return false;
+    }
+    state().values.language = match;
+    applyLanguage();
+    return true;
 }
 
 std::vector<std::string> upscalers()

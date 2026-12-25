@@ -293,6 +293,9 @@ add_executable(he_tests
     test_inputmapping.cpp
     test_input_gamepad.cpp
     test_input_rebind.cpp
+    test_localization.cpp
+    test_string_table_ui.cpp
+    test_text_shaping.cpp
     test_player_settings.cpp
     test_engine_api_modules.cpp
     test_engine_native_classes.cpp
@@ -1073,6 +1076,8 @@ add_executable(he_tests
     # The Undo History window, for test_undo_history_ui.cpp: same AppContext,
     # same per-file HE_IMGUI_ENABLED. It reads EditorUndo (already here).
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/UndoHistoryPanel.cpp
+    # The String Table tab, for test_string_table_ui.cpp.
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/StringTablePanel.cpp
     # The Watch window, for test_hc_watch_ui.cpp: same AppContext, same per-file
     # HE_IMGUI_ENABLED. It reads HcExecTrace and HcWatch (both already here).
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/HcWatchPanel.cpp
@@ -1207,6 +1212,8 @@ set_source_files_properties(
     test_audio_mixer_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/UndoHistoryPanel.cpp
     test_undo_history_ui.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/StringTablePanel.cpp
+    test_string_table_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/HcWatchPanel.cpp
     test_hc_watch_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TaskBoardPanel.cpp

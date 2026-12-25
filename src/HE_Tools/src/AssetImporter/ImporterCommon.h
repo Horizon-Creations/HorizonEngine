@@ -274,7 +274,7 @@ namespace Importer
 
 	// The extension families the routing knows, in the order an OS file dialog
 	// lists them. Count is the array bound, not a family.
-	enum class SourceFamily { Mesh, Texture, Audio, Material, Font, Count };
+	enum class SourceFamily { Mesh, Texture, Audio, Material, Font, StringTable, Count };
 
 	// A family's dialog label ("3D Models") and its extensions as the "a;b;c"
 	// pattern an SDL_DialogFileFilter takes. These ARE the lists isImportableSource
