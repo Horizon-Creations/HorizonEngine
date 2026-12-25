@@ -43,7 +43,8 @@ HE_API std::optional<Table> tableFromJson(const std::string& json);
 
 // Every text there is. A key in two tables: the later one wins, and the log names it.
 HE_API void setTables(const std::vector<Table>& tables);
-// Every StringTable asset of the project, by path. How many there are.
+// Every StringTable asset of the project, by path. How many there are. Every Font asset made for a language
+// (languageOfName) goes to the text along with them, for the characters the other fonts lack.
 HE_API std::size_t refreshFromContent(::ContentManager& content);
 
 // ── Languages ───────────────────────────────────────────────────────────────
@@ -61,6 +62,8 @@ HE_API void        chooseLanguage(const std::vector<std::string>& wanted);
 HE_API std::string language();      // "" without tables
 // "Deutsch" for "de": what a language calls itself, for the menu. The code itself for one not known here.
 HE_API std::string nativeName(const std::string& language);
+// The language an asset's name says it is for: "ja" for "Fonts/Noto.ja.hasset", "" for one that names none.
+HE_API std::string languageOfName(const std::string& path);
 // Counts up with every change of the tables or the language: what is derived from a text asks it.
 HE_API std::uint32_t revision();
 
@@ -72,6 +75,10 @@ HE_API std::string text(const std::string& key, const Args& args = {});
 HE_API std::string live(const std::string& key, const Args& args = {});
 // What a shown text reads as: `shown` itself, unless it is a "loc:" one. The result then lives in `scratch`.
 HE_API const std::string& resolve(const std::string& shown, std::string& scratch);
+
+// Everything the running language can show: its texts as written, and what each language calls itself. The
+// font code bakes the characters they need in one go (uiGlyphFor).
+HE_API std::vector<std::string> shownTexts();
 
 // The pattern of a text, a part of ICU MessageFormat, so translation tools know it:
 //   {name}                                         the argument as it is

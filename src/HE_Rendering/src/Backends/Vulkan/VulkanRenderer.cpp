@@ -21391,9 +21391,11 @@ void VulkanRenderer::createUIPipeline()
         dslci.pBindings    = &bind;
         vkCheck(vkCreateDescriptorSetLayout(m_device, &dslci, nullptr, &m_uiAtlasDSLayout), "ui atlas DS layout");
 
-        VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32 };
+        // The shared font, imported fonts, and the pages of what those lack (HE::uiGlyphFor):
+        // a chat in Chinese and Korean can ask for over a hundred.
+        VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256 };
         VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-        dpci.maxSets       = 32;   // shared font + up to 31 imported fonts
+        dpci.maxSets       = 256;
         dpci.poolSizeCount = 1;
         dpci.pPoolSizes    = &ps;
         vkCheck(vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_uiAtlasDescPool), "ui atlas desc pool");
@@ -22339,7 +22341,7 @@ VkDescriptorSet VulkanRenderer::uiFontAtlasSet(uint32_t key)
     dsai.pSetLayouts        = &m_uiAtlasDSLayout;
     if (vkAllocateDescriptorSets(m_device, &dsai, &atlas.set) != VK_SUCCESS)
     {
-        // Pool exhausted (>32 fonts): keep the shared font working, drop this one.
+        // Pool exhausted (>256 atlases): keep the shared font working, drop this one.
         HE_LOG_WARN(RHI, "%s", "VulkanRenderer: UI font atlas descriptor pool exhausted");
         vkDestroyImageView(m_device, atlas.view, nullptr);
         vkDestroyImage(m_device, atlas.image, nullptr);

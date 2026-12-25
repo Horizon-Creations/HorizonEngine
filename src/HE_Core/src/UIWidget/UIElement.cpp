@@ -1744,8 +1744,9 @@ void UIText::render(const UIWidgetRect& px, const UIElementRenderState& st,
         {
             const HE::BakedUIFont* f = HE::UIFontCache::find(fontAtlasKey);
             HE::UITextLayout mopts;
-            auto widthOf = [&](size_t from, size_t to)
+            auto widthOf = [&](size_t from, size_t to, size_t rowEnd)
             {
+                if (HE::uiHasRtl(text)) return HE::uiCaretX(f ? *f : HE::sharedUIFont(), text.substr(from, rowEnd - from), to - from, sizePx);
                 if (to <= from) return 0.0f;
                 const std::string run = text.substr(from, to - from);
                 return (f ? HE::measureUIText(*f, run, sizePx, 0.0f, mopts)
@@ -1772,7 +1773,8 @@ void UIText::render(const UIWidgetRect& px, const UIElementRenderState& st,
                     if (r.end < a || r.begin > b) continue;
                     const size_t ra = std::min(std::max(a, r.begin), r.end);
                     const size_t rb = std::min(std::max(b, r.begin), r.end);
-                    const float xa = widthOf(r.begin, ra), xb = widthOf(r.begin, rb);
+                    float xa = widthOf(r.begin, ra, r.end), xb = widthOf(r.begin, rb, r.end);
+                    if (xb < xa) std::swap(xa, xb);   // right to left
                     // A row whose break is inside the selection gets a small stub
                     // past its last character; without it a selected blank line is
                     // invisible and one run reads as several unrelated ones.
@@ -1850,8 +1852,10 @@ float UIText::caretXInRow(const HE::UITextVisualLine& row, size_t byte) const
 {
     if (rowSizePx <= 0.0f) return 0.0f;
     const size_t to = std::min(std::max(byte, row.begin), row.end);
-    if (to <= row.begin) return 0.0f;
     const HE::BakedUIFont* fp = HE::UIFontCache::find(fontAtlasKey);
+    if (HE::uiHasRtl(text))
+        return HE::uiCaretX(fp ? *fp : HE::sharedUIFont(), text.substr(row.begin, row.end - row.begin), to - row.begin, rowSizePx);
+    if (to <= row.begin) return 0.0f;
     HE::UITextLayout opts;
     const std::string run = text.substr(row.begin, to - row.begin);
     return (fp ? HE::measureUIText(*fp, run, rowSizePx, 0.0f, opts)
@@ -1860,6 +1864,11 @@ float UIText::caretXInRow(const HE::UITextVisualLine& row, size_t byte) const
 
 size_t UIText::byteAtRowX(const HE::UITextVisualLine& row, float x) const
 {
+    if (HE::uiHasRtl(text) && rowSizePx > 0.0f)
+    {
+        const HE::BakedUIFont* f = HE::UIFontCache::find(fontAtlasKey);
+        return row.begin + HE::uiByteAtX(f ? *f : HE::sharedUIFont(), text.substr(row.begin, row.end - row.begin), x, rowSizePx);
+    }
     if (rowSizePx <= 0.0f || x <= 0.0f) return row.begin;
     // The same midpoint rule the pointer follows, so an arrow key and a click
     // land on the same character when they are aimed at the same column.
@@ -1919,7 +1928,7 @@ std::vector<UITextSelectRow> UIText::selectRows(const UIWidgetRect& px, float px
         // lines, which is what centring text means (emitUITextGlyphs again).
         const float slack = std::max(0.0f, px.w - w);
         const float x = px.x + (alignH == 1 ? slack * 0.5f
-                              : alignH == 2 ? slack
+                              : alignH == 2 || HE::uiReadsRtl(text) ? slack
                                             : 0.0f);
         rows.push_back({ ln.begin, ln.end, ln.next, x,
                          firstCentre + static_cast<float>(i) * step - sizePx * 0.5f, w });
@@ -1956,6 +1965,8 @@ size_t UIText::caretAtPoint(const UIWidgetRect& px, float pxScaleY, float x, flo
                    : HE::measureUIText(run, sizePx, 0.0f, mopts)).x;
     };
     const float local = x - r.x;
+    if (HE::uiHasRtl(text))
+        return r.begin + HE::uiByteAtX(fp ? *fp : HE::sharedUIFont(), text.substr(r.begin, r.end - r.begin), local, sizePx);
     if (local <= 0.0f) return r.begin;
     // Walk the boundaries and take the one whose midpoint the point passed —
     // aiming at the left half of a character puts the caret in front of it.
@@ -2378,6 +2389,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         // Where the typed text will sit.
         HE::UITextLayout hint;
         if (textAlign >= 0) hint.alignH = std::min(textAlign, 2);
+        hint.followDirection = false;   // where the typed text will stand
         emitTextL(*this, placeholder, tp, ts, sizePx,
                   glm::vec4(glm::vec3(textColor) * 0.5f, textColor.a * 0.7f), hint, out);
         return;
@@ -2403,8 +2415,13 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         return (f ? HE::measureUIText(*f, shown, sizePx, 0.0f, opts)
                   : HE::measureUIText(shown, sizePx, 0.0f, opts)).x;
     };
+    // Hebrew or Arabic in it: where a byte stands is no longer the width of what is before it.
+    const bool rtl = !password && HE::uiHasRtl(text);
     auto widthTo = [&](size_t byteEnd)
-    { return runWidth(shownFor(text.substr(0, std::min(byteEnd, text.size())))); };
+    {
+        if (rtl) return HE::uiCaretX(f ? *f : HE::sharedUIFont(), text, byteEnd, sizePx);
+        return runWidth(shownFor(text.substr(0, std::min(byteEnd, text.size()))));
+    };
     // Where the IME's own caret sits inside its unfinished text, as an offset
     // from the field's caret.
     auto compositionCaretOffset = [&]()
@@ -2430,6 +2447,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         wrapSizePx  = sizePx;
         const std::vector<HE::UITextVisualLine> lines = visualLines();
         HE::UITextLayout lopts;                 // alignH left, alignV TOP
+        lopts.followDirection = false;
         lopts.alignV = 0;
         const float step = sizePx * lopts.lineSpacing;
 
@@ -2458,6 +2476,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         auto shownUpTo = [&](const HE::UITextVisualLine& ln, size_t byte)
         {
             const size_t b = std::min(std::max(byte, ln.begin), ln.end);
+            if (rtl) return HE::uiCaretX(f ? *f : HE::sharedUIFont(), text.substr(ln.begin, ln.end - ln.begin), b - ln.begin, sizePx);
             return runWidth(shownFor(text.substr(ln.begin, b - ln.begin)));
         };
         // Text Align, a line at a time: each line's own free room, shared out
@@ -2465,7 +2484,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         auto lineShift = [&](const HE::UITextVisualLine& ln)
         {
             return textAlign > 0
-                ? alignShiftFor(ts.x - shownUpTo(ln, ln.end) - std::max(1.0f, sizePx * 0.08f)) : 0.0f;
+                ? alignShiftFor(ts.x - runWidth(shownFor(text.substr(ln.begin, ln.end - ln.begin))) - std::max(1.0f, sizePx * 0.08f)) : 0.0f;
         };
 
         // Selection first, behind the glyphs. Three shapes in one loop: the
@@ -2478,7 +2497,8 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
             {
                 const HE::UITextVisualLine& ln = lines[i];
                 if (ln.end < a || ln.begin > b) continue;
-                const float xa = shownUpTo(ln, a), xb = shownUpTo(ln, b);
+                float xa = shownUpTo(ln, a), xb = shownUpTo(ln, b);
+                if (xb < xa) std::swap(xa, xb);   // right to left
                 // A line whose newline is inside the selection gets a small stub
                 // past its last character. Without it a selected blank line is
                 // invisible, and a multi-line selection looks like several
@@ -2510,7 +2530,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         const float caretX = lineShift(lines[caretLine]) + shownUpTo(lines[caretLine], caret);
         if (st.editing && !composition.empty())
         {
-            HE::UITextLayout copts; copts.alignV = 0;
+            HE::UITextLayout copts; copts.alignV = 0; copts.followDirection = false;
             compW = runWidth(composition);
             emitTextL(*this, composition, { x0 + caretX, caretY }, { ts.x, sizePx },
                       sizePx, textColor, copts, out);
@@ -2541,7 +2561,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         if (caretX - scrollPx < 0.0f)  scrollPx = caretX;
         // Never leave empty space on the right while text hangs off the left —
         // what happens when the field grows or the text shrinks.
-        const float total = widthTo(text.size());
+        const float total = runWidth(shownFor(text));
         if (total - scrollPx < inner) scrollPx = std::max(0.0f, total - inner);
         if (scrollPx < 0.0f) scrollPx = 0.0f;
     }
@@ -2550,7 +2570,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
     // so a right-aligned caret is not pushed out. A line that fills the field
     // scrolls as it always has. Kept for caretAtPoint, which has to undo it.
     {
-        const float total = widthTo(text.size());
+        const float total = runWidth(shownFor(text));
         const float room  = inner - total - std::max(1.0f, sizePx * 0.08f);
         alignShiftPx = alignShiftFor(room);
     }
@@ -2559,7 +2579,8 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
     // Selection behind the text, so the glyphs stay readable on top of it.
     if (st.editing && selectable && hasSelection())
     {
-        const float x0 = widthTo(selMin()), x1 = widthTo(selMax());
+        float x0 = widthTo(selMin()), x1 = widthTo(selMax());
+        if (x1 < x0) std::swap(x0, x1);   // right to left
         const float h  = std::min(px.h - 4.0f, sizePx * 1.25f);
         quad(out, sp.x + x0, px.y + (px.h - h) * 0.5f, std::max(1.0f, x1 - x0), h,
              selectionColor);
@@ -2567,7 +2588,9 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
 
     // Left from `sp`, whatever Text Align says: the shift above IS the alignment,
     // and the caret, the selection and a click all measure from that point.
-    emitTextL(*this, shownFor(text), sp, ts, sizePx, textColor, HE::UITextLayout{}, out);
+    HE::UITextLayout fromLeft;
+    fromLeft.followDirection = false;
+    emitTextL(*this, shownFor(text), sp, ts, sizePx, textColor, fromLeft, out);
 
     // ── The IME's unfinished text ────────────────────────────────────────────
     // Drawn AT the caret and pushed in front of whatever follows it, because
@@ -2584,7 +2607,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         compositionWidth = (f ? HE::measureUIText(*f, composition, sizePx, 0.0f, copts)
                               : HE::measureUIText(composition, sizePx, 0.0f, copts)).x;
 
-        emitTextL(*this, composition, cp, ts, sizePx, textColor, HE::UITextLayout{}, out);
+        emitTextL(*this, composition, cp, ts, sizePx, textColor, fromLeft, out);
         // The underline: one thin quad under the run, at the text's own colour.
         const float h = std::min(px.h - 4.0f, sizePx * 1.25f);
         const float baseY = px.y + (px.h - h) * 0.5f + h;
@@ -2676,6 +2699,8 @@ size_t UITextInput::caretAtPoint(float localX, float localY, float pxScaleY,
         localX += scrollPx - alignShiftPx;
     }
 
+    if (!password && HE::uiHasRtl(text))
+        return lo + HE::uiByteAtX(f ? *f : HE::sharedUIFont(), text.substr(lo, hi - lo), localX, sizePx);
     if (localX <= 0.0f) return lo;
     // Walk the boundaries and take the one whose midpoint the click passed —
     // clicking the left half of a character puts the caret before it.

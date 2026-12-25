@@ -568,6 +568,11 @@ void drawFontsPage(AppContext& ctx)
 	                   "Latin-1, the Central European letters of Latin Extended-A, the "
 	                   "typographic quotes and dashes, and the Euro sign. The two below "
 	                   "are added on top and cost room in the atlas.");
+	EditorWidgets::hint("Any other character is added when a text first needs it: from the font the text "
+	                    "is in, else from a font of the project that is named for a language "
+	                    "(\"Noto.ja\", \"Noto.ar\"), else from the system the game runs on. Import such "
+	                    "a font for every language your game ships in that these letters do not cover: "
+	                    "the system's look different on every machine.");
 	ImGui::Spacing();
 
 	const std::uint32_t before = p.fontScripts;

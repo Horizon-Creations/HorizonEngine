@@ -1,6 +1,7 @@
 #include "Localization/Localization.h"
 #include "ContentManager/ContentManager.h"
 #include "Diagnostics/Logger.h"
+#include "Renderer/UIFont.h"
 #include <SDL3/SDL_locale.h>
 #include <SDL3/SDL_stdinc.h>
 #include <nlohmann/json.hpp>
@@ -375,6 +376,20 @@ std::size_t refreshFromContent(::ContentManager& content)
     std::vector<Table> tables;
     for (auto& f : found) tables.push_back(std::move(f.second));
     setTables(tables);
+
+    std::vector<std::pair<std::string, UIFallbackFont>> fonts;
+    for (const HE::UUID id : content.discoverAssets(HE::AssetType::Font))
+        if (const FontAsset* a = content.getFont(id))
+            if (std::string language = languageOfName(a->path); !language.empty())
+                fonts.push_back({ a->path, { id.hi ^ id.lo, std::move(language), [&content, id]
+                {
+                    const FontAsset* f = content.getFont(id);
+                    return f ? f->fontData : std::vector<std::uint8_t>{};
+                } } });
+    std::sort(fonts.begin(), fonts.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<UIFallbackFont> fallbacks;
+    for (auto& f : fonts) fallbacks.push_back(std::move(f.second));
+    uiSetFallbackFonts(std::move(fallbacks));
     return tables.size();
 }
 
@@ -424,11 +439,25 @@ std::string nativeName(const std::string& languageIn)
         { "ro", "Română" }, { "bg", "Български" }, { "ru", "Русский" }, { "uk", "Українська" }, { "el", "Ελληνικά" }, { "tr", "Türkçe" }, { "sv", "Svenska" }, { "da", "Dansk" },
         { "nb", "Norsk bokmål" }, { "nn", "Norsk nynorsk" }, { "no", "Norsk" }, { "fi", "Suomi" }, { "et", "Eesti" }, { "lt", "Lietuvių" }, { "lv", "Latviešu" }, { "is", "Íslenska" },
         { "ca", "Català" }, { "vi", "Tiếng Việt" }, { "id", "Bahasa Indonesia" }, { "ja", "日本語" }, { "ko", "한국어" }, { "zh", "中文" }, { "zh-Hans", "简体中文" }, { "zh-Hant", "繁體中文" },
-        { "th", "ไทย" }, { "ar", "العربية" }, { "he", "עברית" }, { "hi", "हिन्दी" } };
+        { "th", "ไทย" }, { "ar", "العربية" }, { "he", "עברית" }, { "hi", "हिन्दी" }, { "fa", "فارسی" }, { "ur", "اردو" } };
     const std::string l = canonical(languageIn);
     if (const auto it = names.find(l); it != names.end()) return it->second;
     if (const auto it = names.find(baseOf(l)); it != names.end()) return std::string(it->second) + " (" + l.substr(baseOf(l).size() + 1) + ")";
     return languageIn;
+}
+
+std::string languageOfName(const std::string& path)
+{
+    std::string stem = path.substr(path.find_last_of("/\\") + 1);
+    if (stem.size() > 7 && stem.compare(stem.size() - 7, 7, ".hasset") == 0) stem.resize(stem.size() - 7);
+    const std::size_t dot = stem.find_last_of('.');
+    if (dot == std::string::npos || dot == 0) return {};
+    const std::string tag = stem.substr(dot + 1);
+    // "Rock.big" is a name, not a language: it has to be one known here or one the tables carry.
+    const std::vector<std::string> ours = languages();
+    if (std::find(ours.begin(), ours.end(), tag) != ours.end()) return tag;
+    const std::string base = tag.substr(0, tag.find('-'));
+    return nativeName(base) != base ? tag : std::string();
 }
 
 std::uint32_t revision() { return g_revision.load(); }
@@ -457,6 +486,19 @@ std::string text(const std::string& key, const Args& args)
         return key;
     }
     return loc::format(pattern, args, lang);   // qualified: std::format would answer too
+}
+
+std::vector<std::string> shownTexts()
+{
+    std::vector<std::string> out;
+    for (const std::string& l : languages()) out.push_back(nativeName(l));
+    std::shared_lock lock(g_mutex);
+    const State& s = state();
+    if (s.current < 0) return out;
+    for (const auto& [key, texts] : s.rows)
+        for (const int c : { s.current, s.base, 0 })
+            if (c >= 0 && !texts[c].empty()) { out.push_back(texts[c]); break; }
+    return out;
 }
 
 std::string live(const std::string& key, const Args& args)

@@ -376,3 +376,12 @@ TEST_CASE("Localization: from the .csv to the running game")
     CHECK(std::find(types.begin(), types.end(), static_cast<uint16_t>(HE::AssetType::StringTable)) != types.end());
     he_test::removeAllQuiet(dir);
 }
+
+TEST_CASE("Localization: an asset's name can say which language it is for")
+{
+    CHECK(HE::loc::languageOfName("Content/Fonts/Noto.ja.hasset") == "ja");
+    CHECK(HE::loc::languageOfName("Logo.pt-BR") == "pt-BR");
+    CHECK(HE::loc::languageOfName("Content/v1.de/Logo.hasset").empty());
+    CHECK(HE::loc::languageOfName("Rock.big.hasset").empty());
+    CHECK(HE::loc::languageOfName("Rock.hasset").empty());
+}

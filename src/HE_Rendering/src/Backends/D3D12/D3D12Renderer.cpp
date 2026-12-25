@@ -6060,7 +6060,7 @@ float2 main(In i) : SV_Target
     // legal mid-frame on a direct list), so the staging buffer must outlive the
     // frames in flight — it is retired and freed a few frames later, the same
     // scheme as the resized viewport RTs.
-    static constexpr UINT k_maxUIFontAtlases = 16;
+    static constexpr UINT k_maxUIFontAtlases = 256;   // imported fonts, and the pages of what fonts lack (HE::uiGlyphFor)
     struct UIFontAtlas12 { ComPtr<ID3D12Resource> tex; UINT slot = 0; };
     ComPtr<ID3D12DescriptorHeap> m_uiAtlasHeap;   // shader-visible SRV heap
     UINT m_uiAtlasDescSize = 0;
