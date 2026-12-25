@@ -300,6 +300,7 @@ private:
     HE::WindowMode m_playerWindowMode = HE::WindowMode::Fullscreen;
     std::optional<HE::impl::settings::DisplayMode> m_playerResolution;
     void installPlayerSettings();
+    std::string defaultLanguage() const;   // what a player who never chose starts in; "" = their system's
     // Mirror of ProjectConfig::appMode, latched by applyShippedConfig before the
     // window exists (docs/he-apps-plan.md A1). True = this build is an
     // application: no scene, no physics, no gameplay hosts, no camera control,

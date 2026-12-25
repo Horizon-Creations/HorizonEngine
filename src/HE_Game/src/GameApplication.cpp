@@ -972,7 +972,9 @@ void GameApplication::OnInit()
 			HE_LOG_INFO(Core, "%s",
 				("GameApplication: registered " + std::to_string(types) +
 				 " user type definitions").c_str());
-		// The texts, before the first scene shows any (HE::loc).
+		// The texts, before the Game Instance's OnInit or a scene asks for one (HE::loc). A player's own choice is
+		// already in (GetConfig loaded it), the project's default is not: installPlayerSettings comes after OnInit.
+		if (!HE::impl::settings::values().language && !defaultLanguage().empty()) HE::loc::chooseLanguage({ defaultLanguage() });
 		if (const size_t tables = HE::loc::refreshFromContent(contentManager()))
 			HE_LOG_INFO(Core, "GameApplication: %zu string table(s), language \"%s\"", tables, HE::loc::language().c_str());
 	}
@@ -4122,6 +4124,13 @@ void GameApplication::OnWindowClosing(HE::WindowHandle handle)
 // these hooks: the API sits in HE_Scene and cannot see Input, the window or
 // this audio engine. Base values are the CONFIGURED ones, captured here once,
 // so "never chosen" and resetToDefaults both land on what the export said.
+// The project's; config.json's "DefaultLanguage" wins over it (a build for one market). "" = the system's.
+std::string GameApplication::defaultLanguage() const
+{
+	const std::string own = GlobalState::getInstance().getCustomConfigString("DefaultLanguage");
+	return own.empty() ? m_projectSettings.game.defaultLanguage : own;
+}
+
 void GameApplication::installPlayerSettings()
 {
 	// The window is already in the player's mode and resolution (GetConfig), so the
@@ -4208,9 +4217,7 @@ void GameApplication::installPlayerSettings()
 	host.renderScale = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("RenderScale", 1.0f));
 	host.frameGeneration = std::clamp(GlobalState::getInstance().getCustomConfigInt("FrameGeneration", 1), 1, 6);
 	host.frameGenerationDynamic = GlobalState::getInstance().getCustomConfigBool("FrameGenerationDynamic", false);
-	// The project's; config.json's "DefaultLanguage" wins over it (a build for one market). "" = the system's.
-	host.language = GlobalState::getInstance().getCustomConfigString("DefaultLanguage");
-	if (host.language.empty()) host.language = m_projectSettings.game.defaultLanguage;
+	host.language = defaultLanguage();
 	host.graphicsSupport = [this]
 	{
 		HE::impl::settings::GraphicsSupport g;

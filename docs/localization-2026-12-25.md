@@ -90,9 +90,11 @@ Engine.Localization.setLanguage("de"); Engine.Settings.save()
   `Engine/Localization.*`, `EngineApi.cpp`; Vulkan and D3D12 hold 256 font atlases. Tests: `test_localization`,
   `test_text_shaping`, `test_string_table_ui`, and cases in the tests of the events, the settings and the hosts.
 - **Verified:** Windows, RTX 4070. The whole suite, 433 of 433, the SDK example among them; `editor_help_audit.py --check`. Pictures
-  looked at: seven scripts drawn plain and as rich text (`test_text_shaping` with `HE_UI_DUMP_DIR`), the table tab. Steps 1 to 4 also in
-  an exported game (Vulkan); the parts of 369, 372 and 373 not yet
-- **Not verified:** macOS and Linux builds, Metal and OpenGL with more than one font atlas in a text (nothing in them changed);
+  looked at: seven scripts drawn plain and as rich text (`test_text_shaping` with `HE_UI_DUMP_DIR`), the table tab. An exported game on
+  Vulkan, D3D12, D3D11 and OpenGL, the same picture on all four: Chinese as the project's default from the Game Instance's OnInit on,
+  then Japanese, Arabic and German while it ran (wrapped texts, plurals, a picture and a sound per language, the event in the Game
+  Instance's graph and in Lua, once per change). The first switch to a language with new characters took about 0.1 s
+- **Not verified:** macOS and Linux builds, Metal with more than one font atlas in a text (nothing in it changed);
   the paths of the system fonts there; CFF fonts such as Noto CJK's `.otf`; the generated page of the scripting reference
   (`registry.json` is up to date, `gen_reference.py` was not run).
 - **Decisions taken:** the marker `loc:` inside the text instead of a second field. Arguments as `"name=value"`. An argument is
@@ -105,5 +107,5 @@ Engine.Localization.setLanguage("de"); Engine.Settings.save()
   inside materials, dates and currencies, subtitles, choosing languages for an export.
 - **Traps:** on Windows the DLLs beside `he_tests.exe` stay old when only `EngineApi.cpp` changes: copy them before testing. A text
   field a player types into resolves `loc:` too. The table tab uses ImGui's own text, which joins no Arabic letters: judge Arabic
-  in the viewport. In Play the Game Instance's OnInit runs before the player's settings are read, so the event follows at once.
+  in the viewport. In the editor's Play the Game Instance's OnInit runs before the player's settings are read (not so in the game), so the event follows at once.
 - **Next steps:** 1. topic 372: gathering texts. 2. topic 369: HarfBuzz behind `uiShapeText`.
