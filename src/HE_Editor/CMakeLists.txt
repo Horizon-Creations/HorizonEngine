@@ -267,6 +267,7 @@ add_executable(HorizonEditor WIN32
 	ThemeAssetPanel.cpp
 	BoneMaskPanel.cpp
 	CameraShakePanel.cpp
+	StringTablePanel.cpp
 	BlendSpacePanel.cpp
 	SequencerPanel.cpp
 	SequencerTimeline.cpp

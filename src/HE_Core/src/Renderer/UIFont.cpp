@@ -705,6 +705,13 @@ void uiSetFallbackFonts(std::vector<UIFallbackFont> fonts)
     g_found.clear();
 }
 
+std::string uiSystemFontFile(std::uint32_t cp, const std::string& language)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_fontMutex);
+    for (const std::string& path : systemFontsFor(cp, language, false)) if (hasGlyph(systemSource(path), cp)) return path;
+    return {};
+}
+
 void uiUseSystemFonts(bool on)
 {
     std::lock_guard<std::recursive_mutex> lock(g_fontMutex);

@@ -3628,6 +3628,11 @@ namespace
 	  "A fixed list of named states — Idle, Walking, Dead — instead of numbers "
 	  "nobody can read at the call site.",
 	  "", "horizoncode#functions" },
+	{ "New Asset/String Table", "",
+	  "An empty table for the game's texts, a row per key and a column per "
+	  "language. Texts that already live in a spreadsheet are imported instead: "
+	  "a .csv whose first column is called key.",
+	  "", "ui#elements" },
 	{ "New Asset/SaveGame Template", "",
 	  "Declares what a savegame holds: the fields, their types and their "
 	  "defaults. Every save is validated against it.",
@@ -7276,6 +7281,40 @@ namespace
 	  "included, the way the game will show it. Off, or before the first "
 	  "cut, it looks through the Scene window's editor camera.",
 	  "", "cutscenes#cinematic-tab" },
+	{ "String Table Editor/Text", "Text",
+	  "The text of this key in this language. Red means it is missing: the game "
+	  "then shows the first column's. \\n is a line break, {name} is filled in by "
+	  "the game, {n, plural, one {# core} other {# cores}} chooses by a number. "
+	  "Write loc:key wherever the game shows a text to use it.",
+	  "", "ui#elements" },
+	{ "String Table Editor/Find", "Find",
+	  "Shows only the rows with this in their key or in one of their texts.",
+	  "", "ui#elements" },
+	{ "String Table Editor/Only missing", "",
+	  "Shows only the rows some language has no text for: what is left to "
+	  "translate.",
+	  "", "ui#elements" },
+	{ "String Table Editor/Preview language", "Preview language",
+	  "The language the editor shows loc: texts in, in the viewport and the UI "
+	  "designer, until the next Play or restart. It changes nothing in the "
+	  "project; what a new player starts in is set under Project, General.",
+	  "", "ui#elements" },
+	{ "String Table Editor/Add key", "",
+	  "Adds a row. A key is what the game names the text by, like menu.start; it "
+	  "is never shown to a player unless the text is missing in every language.",
+	  "", "ui#elements" },
+	{ "String Table Editor/Add language", "",
+	  "Adds a column. The code is the one operating systems use: de, fr, ja, or "
+	  "pt-BR for a regional one. The first column is the source language: its "
+	  "text stands in wherever another has none.",
+	  "", "ui#elements" },
+	{ "String Table Editor/Remove language", "",
+	  "Takes the column and all its texts out of the table, and out of the .csv "
+	  "it came from when you save.",
+	  "", "ui#elements" },
+	{ "String Table Editor/Remove key", "Remove key",
+	  "Takes this row out in every language.",
+	  "", "ui#elements" },
 	{ "Camera Shake Editor/Position", "",
 	  "How far the shake moves the camera at its peak, in metres, along the "
 	  "camera's own right, up and forward axes. A few centimetres already reads "
@@ -12072,6 +12111,7 @@ namespace
 		{ "Material Preview/",   "editor-materials", "Material Editor", "The preview" },
 		{ "Material Function/",  "editor-materials", "Material Editor", "Function interface" },
 		{ "ui.",             "editor-ui", "UI Designer", "Widget designer" },
+		{ "String Table Editor/", "editor-ui", "UI Designer", "String tables" },
 		{ "UI Hierarchy/",   "editor-ui", "UI Designer", "The hierarchy" },
 		{ "Canvas/",         "editor-ui", "UI Designer", "The canvas" },
 		{ "UI Widget/",      "editor-ui", "UI Designer", "Widget properties" },

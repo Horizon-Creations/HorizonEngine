@@ -11072,6 +11072,7 @@ void EditorApplication::setupMcpTools()
 			HE::AssetType::StructType,
 			HE::AssetType::EnumType,
 			HE::AssetType::SaveGameTemplate,
+			HE::AssetType::StringTable,
 		};
 		// Materials in every project: with Advanced Shader Effects off they are
 		// limited to the nodes the software renderer runs, not refused.

@@ -105,6 +105,9 @@ struct UIFallbackFont
     std::function<std::vector<std::uint8_t>()> load;   // the TTF, OTF or TTC file
 };
 HE_API void uiSetFallbackFonts(std::vector<UIFallbackFont> fonts);
+// The file of the system's font that has this character, for text the engine does not draw itself (the editor's
+// own fields); "" when none has it.
+HE_API std::string uiSystemFontFile(std::uint32_t cp, const std::string& language);
 HE_API void uiUseSystemFonts(bool on);    // on by default; a test wants the same answer everywhere
 
 // ── UTF-8 ─────────────────────────────────────────────────────────────────────

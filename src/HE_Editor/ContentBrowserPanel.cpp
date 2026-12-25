@@ -22,6 +22,7 @@
 #include "ThemeAssetPanel.h"
 #include "BoneMaskPanel.h"
 #include "CameraShakePanel.h"
+#include "StringTablePanel.h"
 #include "BlendSpacePanel.h"
 #include "SequencerPanel.h"
 #include "CinematicPanel.h"
@@ -2085,6 +2086,7 @@ bool hasEditorTab(const std::string& fullPath)
 	       AnimatorStateMachineEditorPanel::isAnimatorStateMachineAsset(fullPath) ||
 	       BoneMaskPanel::isBoneMaskAsset(fullPath) ||
 	       CameraShakePanel::isCameraShakeAsset(fullPath) ||
+	       StringTablePanel::isStringTableAsset(fullPath) ||
 	       BlendSpacePanel::isBlendSpaceAsset(fullPath) ||
 	       SequencerPanel::isSequencerAsset(fullPath) ||
 	       CinematicPanel::isCinematicAsset(fullPath);
@@ -4092,6 +4094,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				if (EditorWidgets::menuItem("Struct")) tryCreate("NewStruct", ".hasset", HE::AssetType::StructType);
 				if (EditorWidgets::menuItem("Enum"))   tryCreate("NewEnum",   ".hasset", HE::AssetType::EnumType);
 				if (EditorWidgets::menuItem("SaveGame Template")) tryCreate("NewSaveTemplate", ".hasset", HE::AssetType::SaveGameTemplate);
+				if (EditorWidgets::menuItem("String Table")) tryCreate("NewTexts", ".hasset", HE::AssetType::StringTable);
 				// No "Theme" here: themes are for application projects
 				// (projectSupportsThemes), and those take the flat list above.
 				ImGui::EndMenu();

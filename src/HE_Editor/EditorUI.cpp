@@ -18,6 +18,7 @@
 #include "ThemeAssetPanel.h"
 #include "BoneMaskPanel.h"
 #include "CameraShakePanel.h"
+#include "StringTablePanel.h"
 #include "BlendSpacePanel.h"
 #include "SequencerPanel.h"
 #include "CinematicPanel.h"
@@ -682,6 +683,7 @@ void EditorUI::render(AppContext& ctx, float dt)
         break;
     }
 
+    StringTablePanel::addWantedFonts();   // no font may change under a frame
     ImGui::NewFrame();
     ImGuizmo::BeginFrame();
 
@@ -1080,6 +1082,12 @@ constexpr AssetPanelOps kAssetPanels[] = {
 	  CameraShakePanel::save, CameraShakePanel::appendSnapshots,
 	  nullptr, CameraShakePanel::forget,
 	  CameraShakePanel::reloadFromDisk },
+	{ "String Table",
+	  StringTablePanel::isStringTableAsset, StringTablePanel::render,
+	  StringTablePanel::isDirty, StringTablePanel::appendDirtyPaths,
+	  StringTablePanel::save, StringTablePanel::appendSnapshots,
+	  nullptr, StringTablePanel::forget,
+	  StringTablePanel::reloadFromDisk },
 	{ "Blend Space",
 	  BlendSpacePanel::isBlendSpaceAsset, BlendSpacePanel::render,
 	  BlendSpacePanel::isDirty, BlendSpacePanel::appendDirtyPaths,
