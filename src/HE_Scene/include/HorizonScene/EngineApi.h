@@ -2412,6 +2412,7 @@ namespace settings {
         std::optional<int>         frameGeneration;    // frames shown per rendered one, 1 = off, up to 6
         std::optional<bool>        frameGenerationDynamic;   // NVIDIA dynamic MFG: frameGeneration is the most per frame
         std::optional<std::string> lowLatency;         // kLowLatencyModes: "Off", "On", "OnBoost" (NVIDIA Reflex)
+        std::optional<std::string> language;           // "de", "pt-BR"; unset = Host::language
     };
     // What the renderer the game runs on can do, asked at call time (a backend
     // can load its upscaler runtime after the window is up).
@@ -2445,6 +2446,7 @@ namespace settings {
         float stickDeadzone = 0.15f;
         bool  vsync         = true;
         HE::WindowMode windowMode = HE::WindowMode::Windowed;
+        std::string language;            // what a player who never chose gets; "" = what the system prefers
         std::function<void(float)> applyStickDeadzone;
         std::function<void(bool)>  applyVSync;
         // The window mode in force, and the exclusive mode with it (only ever
@@ -2593,6 +2595,9 @@ namespace settings {
     // run; a setter given something else warns and changes nothing. The game
     // reads the choice every frame (aaMethodFor / renderScaleFor), so it applies
     // at once; Save Settings keeps it. The editor's Play records it only.
+    // The language of the string tables (HE::loc). The best match of `language` is
+    // stored; "" forgets the choice. False, and nothing changes, when no table has it.
+    bool setLanguage(const std::string& language);
     std::vector<std::string> upscalers();            // available ones, "Off" first
     bool        isUpscalerAvailable(const std::string& name);
     void        setUpscaler(const std::string& name);

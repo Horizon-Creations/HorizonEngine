@@ -1269,6 +1269,8 @@ namespace
 			const UITextComponent d;
 			if (t2->alignH       != d.alignH)       comps["uitext"]["alignH"]       = t2->alignH;
 			if (t2->alignV       != d.alignV)       comps["uitext"]["alignV"]       = t2->alignV;
+			if (t2->wrap         != d.wrap)         comps["uitext"]["wrap"]         = t2->wrap;
+			if (t2->shrinkToFit  != d.shrinkToFit)  comps["uitext"]["shrinkToFit"]  = t2->shrinkToFit;
 			if (t2->shadow       != d.shadow)       comps["uitext"]["shadow"]       = t2->shadow;
 			if (t2->shadowOffset != d.shadowOffset) comps["uitext"]["shadowOffset"] = vec2ToJson(t2->shadowOffset);
 			if (t2->shadowColor  != d.shadowColor)  comps["uitext"]["shadowColor"]  = vec4ToJson(t2->shadowColor);
@@ -2628,6 +2630,8 @@ namespace
 			t2.font     = c.value("font",     std::string());
 			t2.alignH       = std::clamp(c.value("alignH", t2.alignH), -1, 2);
 			t2.alignV       = std::clamp(c.value("alignV", t2.alignV), 0, 2);
+			t2.wrap         = c.value("wrap", t2.wrap);
+			t2.shrinkToFit  = c.value("shrinkToFit", t2.shrinkToFit);
 			t2.shadow       = c.value("shadow", t2.shadow);
 			t2.shadowOffset = jsonToVec2(c.value("shadowOffset", json()), t2.shadowOffset);
 			t2.shadowColor  = jsonToVec4(c.value("shadowColor",  json()), t2.shadowColor);

@@ -587,6 +587,13 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 			a.json.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
 		handle = m_cameraShakeAssets.insert(std::move(a)); break;
 	}
+	case HE::AssetType::StringTable:
+	{
+		StringTableAsset a{}; a.id = id; a.type = type; a.name = assetName; a.path = relativePath;
+		if (const auto* c = reader.findChunk(HAsset::CHUNK_LOCT))
+			a.json.assign(reinterpret_cast<const char*>(c->data.data()), c->data.size());
+		handle = m_stringTableAssets.insert(std::move(a)); break;
+	}
 	case HE::AssetType::BlendSpace:
 	{
 		BlendSpaceAsset a{}; a.id = id; a.type = type; a.name = assetName; a.path = relativePath;
@@ -2568,6 +2575,13 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 			w.addChunk(HAsset::CHUNK_CSHK, a.json.data(), a.json.size());
 		break;
 	}
+	case HE::AssetType::StringTable:
+	{
+		auto& a = static_cast<StringTableAsset&>(asset);
+		if (!a.json.empty())
+			w.addChunk(HAsset::CHUNK_LOCT, a.json.data(), a.json.size());
+		break;
+	}
 	case HE::AssetType::BlendSpace:
 	{
 		auto& a = static_cast<BlendSpaceAsset&>(asset);
@@ -3216,7 +3230,9 @@ ThemeAsset*                  ContentManager::getThemeMutable(HE::UUID id) { retu
 const BoneMaskAsset*         ContentManager::getBoneMask(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_boneMaskAssets, id); }
 BoneMaskAsset*               ContentManager::getBoneMaskMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_boneMaskAssets, id); }
 const CameraShakeAsset*      ContentManager::getCameraShake(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_cameraShakeAssets, id); }
+const StringTableAsset*      ContentManager::getStringTable(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_stringTableAssets, id); }
 CameraShakeAsset*            ContentManager::getCameraShakeMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_cameraShakeAssets, id); }
+StringTableAsset*            ContentManager::getStringTableMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_stringTableAssets, id); }
 const BlendSpaceAsset*       ContentManager::getBlendSpace(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_blendSpaceAssets, id); }
 BlendSpaceAsset*             ContentManager::getBlendSpaceMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_blendSpaceAssets, id); }
 const SaveGameTemplateAsset* ContentManager::getSaveGameTemplate(HE::UUID id) const { return lookupAsset(m_handleToUUID, m_saveTemplateAssets, id); }
@@ -3393,6 +3409,7 @@ HE::UUID ContentManager::registerSaveGameTemplate(SaveGameTemplateAsset asset) {
 HE::UUID ContentManager::registerTheme(ThemeAsset asset) { return registerRuntimeAsset(m_themeAssets, std::move(asset), HE::AssetType::Theme); }
 HE::UUID ContentManager::registerBoneMask(BoneMaskAsset asset) { return registerRuntimeAsset(m_boneMaskAssets, std::move(asset), HE::AssetType::BoneMask); }
 HE::UUID ContentManager::registerCameraShake(CameraShakeAsset asset) { return registerRuntimeAsset(m_cameraShakeAssets, std::move(asset), HE::AssetType::CameraShake); }
+HE::UUID ContentManager::registerStringTable(StringTableAsset asset) { return registerRuntimeAsset(m_stringTableAssets, std::move(asset), HE::AssetType::StringTable); }
 HE::UUID ContentManager::registerSequence(SequenceAsset asset) { return registerRuntimeAsset(m_sequenceAssets, std::move(asset), HE::AssetType::Sequence); }
 HE::UUID ContentManager::registerLandscapeFoliageLayer(LandscapeFoliageLayerAsset asset) { return registerRuntimeAsset(m_landscapeFoliageLayerAssets, std::move(asset), HE::AssetType::LandscapeFoliageLayer); }
 HE::UUID ContentManager::registerBlendSpace(BlendSpaceAsset asset) { return registerRuntimeAsset(m_blendSpaceAssets, std::move(asset), HE::AssetType::BlendSpace); }

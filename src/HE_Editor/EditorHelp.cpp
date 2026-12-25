@@ -1799,6 +1799,14 @@ namespace
 	  "Where the text sits in the element's height. A text of several lines moves "
 	  "as one block.",
 	  "", "ui#elements" },
+	{ "UI Text/Wrap", "",
+	  "Breaks the text into lines at the element's width instead of letting it run "
+	  "on. A translation is often a third longer than the text it was made from.",
+	  "", "ui#elements" },
+	{ "UI Text/Shrink To Fit", "",
+	  "Draws a text that is too large for the element smaller, down to half its "
+	  "font size. With Wrap it is broken into lines first.",
+	  "", "ui#elements" },
 	{ "UI Text/Shadow", "",
 	  "Draws the text once more behind itself, offset and in the shadow colour, so "
 	  "it stays readable over a bright scene.",

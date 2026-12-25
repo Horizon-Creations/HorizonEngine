@@ -1,5 +1,6 @@
 #include <UIWidget/UIElements.h>
 #include <Renderer/UIFont.h>
+#include <Localization/Localization.h>
 #include <Application/InputAssets.h>   // inputActionNameFromPath
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -1605,11 +1606,13 @@ void UIImage::renderUnflipped(const UIWidgetRect& px, const UIElementRenderState
 // Parsed again only when the text changed since the last call.
 const HE::UIRichText& UIText::parsed() const
 {
-    if (!m_parsedOnce || m_parsedFrom != text)
+    const std::uint32_t language = HE::loc::revision();
+    if (!m_parsedOnce || m_parsedFrom != text || m_parsedLanguage != language)
     {
         m_parsed = HE::uiParseRichText(text);
         m_parsedFrom = text;
         m_parsedOnce = true;
+        m_parsedLanguage = language;
     }
     return m_parsed;
 }
@@ -1669,7 +1672,7 @@ void UIText::applyAutoSize(float resolvedWidth, float fontScale)
     const bool same = was.valid && was.fs == fs && was.wrapW == wrapW &&
                       was.alignH == alignH && was.alignV == alignV &&
                       was.wordWrap == wordWrap && was.richText == richText &&
-                      was.fontKey == fontAtlasKey && was.font == f &&
+                      was.fontKey == fontAtlasKey && was.language == HE::loc::revision() && was.font == f &&
                       was.text == text;
     // Rich text measures through the rich layout, or a label would be sized for
     // the markup it is written in rather than the words it shows — the tags
@@ -1690,7 +1693,7 @@ void UIText::applyAutoSize(float resolvedWidth, float fontScale)
     if (!same)
     {
         m_measuredFor = MeasuredFor{ true, text, fs, wrapW, alignH, alignV,
-                                     wordWrap, richText, fontAtlasKey, f };
+                                     wordWrap, richText, fontAtlasKey, HE::loc::revision(), f };
         m_measured = m;
     }
     // An axis the anchor stretches belongs to the parent — content does not get

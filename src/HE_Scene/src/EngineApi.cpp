@@ -6915,6 +6915,32 @@ const std::vector<ApiFn>& registry()
                 "Engine::Rendering::DLSS::FrameGen::isDynamic",
                 [](Ctx&, const VV&){ return VV{ Value::ofBool(FG::isDynamic()) }; } });
         }
+        // Engine::Localization: the game's texts by key, in the player's language (Localization.md).
+        {
+            namespace L = ::Engine::Localization;
+            const auto list = [](const std::vector<std::string>& in) { Value out = Value::ofArray(P::String); for (const std::string& s : in) out.items.push_back(Value::ofString(s)); return VV{ out }; };
+            const auto args = [](const VV& a, size_t i) { std::vector<std::string> out; if (i < a.size()) for (const Value& v : a[i].items) out.push_back(v.s); return out; };
+            ApiParam argsIn{ "args", P::String };              argsIn.isArray = true;
+            ApiParam languagesOut{ "languages", P::String };   languagesOut.isArray = true;
+            t.push_back({ "Localization.language", "Localization", false, {}, {{"language", P::String}}, "Engine::Localization::language",
+                [](Ctx&, const VV&){ return VV{ Value::ofString(L::language()) }; } });
+            t.push_back({ "Localization.setLanguage", "Localization", true, {{"language", P::String}}, {{"ok", P::Bool}}, "Engine::Localization::setLanguage",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(L::setLanguage(aS(a, 0))) }; } });
+            t.push_back({ "Localization.languages", "Localization", false, {}, { languagesOut }, "Engine::Localization::languages",
+                [list](Ctx&, const VV&){ return list(L::languages()); } });
+            t.push_back({ "Localization.systemLanguages", "Localization", false, {}, { languagesOut }, "Engine::Localization::systemLanguages",
+                [list](Ctx&, const VV&){ return list(L::systemLanguages()); } });
+            t.push_back({ "Localization.nativeName", "Localization", false, {{"language", P::String}}, {{"name", P::String}}, "Engine::Localization::nativeName",
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(L::nativeName(aS(a, 0))) }; } });
+            t.push_back({ "Localization.hasKey", "Localization", false, {{"key", P::String}}, {{"has", P::Bool}}, "Engine::Localization::hasKey",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(L::hasKey(aS(a, 0))) }; } });
+            t.push_back({ "Localization.text", "Localization", false, { {"key", P::String}, argsIn }, {{"text", P::String}}, "Engine::Localization::text",
+                [args](Ctx&, const VV& a){ return VV{ Value::ofString(L::text(aS(a, 0), args(a, 1))) }; } });
+            t.push_back({ "Localization.live", "Localization", false, { {"key", P::String}, argsIn }, {{"text", P::String}}, "Engine::Localization::live",
+                [args](Ctx&, const VV& a){ return VV{ Value::ofString(L::live(aS(a, 0), args(a, 1))) }; } });
+            t.push_back({ "Localization.formatNumber", "Localization", false, { {"value", P::Double}, {"decimals", P::Int} }, {{"text", P::String}}, "Engine::Localization::formatNumber",
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(L::formatNumber(aD(a, 0), a.size() > 1 ? static_cast<int>(aI(a, 1)) : -1)) }; } });
+        }
         // Engine::Settings: the player's settings, an options menu's rows (Settings.md).
         {
             namespace S  = ::Engine::Settings;
@@ -9664,6 +9690,11 @@ const std::vector<ApiFn>& registry()
             { "Core.Json.count", "JSON Array Count" },
             { "Core.Json.withString", "JSON Set String" }, { "Core.Json.withNumber", "JSON Set Number" },
             { "Core.Json.withBoolean", "JSON Set Bool" },
+            { "Localization.language", "Get Language" }, { "Localization.setLanguage", "Set Language" },
+            { "Localization.languages", "Get Languages" }, { "Localization.systemLanguages", "Get System Languages" },
+            { "Localization.nativeName", "Get Language Name" }, { "Localization.hasKey", "Has Text Key" },
+            { "Localization.text", "Get Localized Text" }, { "Localization.live", "Make Live Text" },
+            { "Localization.formatNumber", "Format Number (Localized)" },
             { "Settings.save", "Save Settings" }, { "Settings.reset", "Reset Settings" },
             { "Settings.Graphics.level", "Get Quality Level" }, { "Settings.Graphics.setLevel", "Set Quality Level" },
             { "Settings.Graphics.value", "Get Quality Value" }, { "Settings.Graphics.setValue", "Set Quality Value" },

@@ -15,6 +15,7 @@
 #include <MaterialIcons_names.h>
 
 #include <Renderer/UIFont.h>
+#include <Localization/Localization.h>
 #include <algorithm>
 #include <string>      // std::stof — the markup's size value
 #include <mutex>
@@ -701,8 +702,10 @@ namespace
     }
 } // namespace
 
-UIRichText uiParseRichText(const std::string& markup)
+UIRichText uiParseRichText(const std::string& written)
 {
+    std::string scratch;
+    const std::string& markup = loc::resolve(written, scratch);   // "loc:key", in the language that runs
     UIRichText out;
     std::vector<RichScope> stack;
     // The run being built. Flushed whenever the attributes change, so the run
@@ -1196,9 +1199,11 @@ std::size_t uiLineOfOffset(const std::vector<UITextLineRange>& lines, std::size_
     return lines.size() - 1;
 }
 
-glm::vec2 measureUIText(const BakedUIFont& font, const std::string& text, float sizePx,
+glm::vec2 measureUIText(const BakedUIFont& font, const std::string& written, float sizePx,
                         float wrapWidth, const UITextLayout& opts)
 {
+    std::string scratch;
+    const std::string& text = loc::resolve(written, scratch);
     if (!font.ok || sizePx <= 0.0f) return { 0.0f, 0.0f };
     const float scale = sizePx / font.bakePx;
     const std::vector<std::string> lines =
@@ -1217,11 +1222,13 @@ glm::vec2 measureUIText(const std::string& text, float sizePx,
 }
 
 void emitUITextGlyphs(const BakedUIFont& font, std::uint32_t atlasKey,
-                      const std::string& text, const glm::vec2& rectPos,
+                      const std::string& written, const glm::vec2& rectPos,
                       const glm::vec2& rectSize, float sizePx,
                       const glm::vec4& color, int layer, const UITextLayout& opts,
                       std::vector<UIRenderObject>& out)
 {
+    std::string scratch;
+    const std::string& text = loc::resolve(written, scratch);
     if (!font.ok || text.empty() || sizePx <= 0.0f) return;
 
     const std::size_t first = out.size();

@@ -66,7 +66,8 @@ bool pointsAtNothing(uint16_t type)
     return type == static_cast<uint16_t>(HE::AssetType::Texture)
         || type == static_cast<uint16_t>(HE::AssetType::Audio)
         || type == static_cast<uint16_t>(HE::AssetType::Font)
-        || type == static_cast<uint16_t>(HE::AssetType::CameraShake);   // ten numbers
+        || type == static_cast<uint16_t>(HE::AssetType::CameraShake)    // ten numbers
+        || type == static_cast<uint16_t>(HE::AssetType::StringTable);  // texts
 }
 
 struct Index
@@ -366,7 +367,7 @@ Roots engineImplicitRoots()
     for (HE::AssetType t : { HE::AssetType::InputAction, HE::AssetType::InputMappingContext,
                              HE::AssetType::HorizonCodeClass, HE::AssetType::StructType,
                              HE::AssetType::EnumType, HE::AssetType::SaveGameTemplate,
-                             HE::AssetType::Theme })
+                             HE::AssetType::Theme, HE::AssetType::StringTable })
         r.types.push_back(static_cast<uint16_t>(t));
     // Systems that load engine content by a path or id they hold themselves.
     r.pathPrefixes = {

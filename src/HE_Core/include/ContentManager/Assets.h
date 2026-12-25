@@ -628,6 +628,13 @@ struct CameraShakeAsset : public RuntimeAsset
 	std::string json;
 };
 
+// The texts of the game, a key per row and a language per column (HE::loc::Table round-trips the JSON).
+// Imported from a .csv; every string table there is counts, none has to be referenced.
+struct StringTableAsset : public RuntimeAsset
+{
+	std::string json;
+};
+
 // N clips placed in a 1D or 2D parameter space, mixed by where the parameters
 // stand (HE::BlendSpace round-trips the JSON). The samples name their clips by
 // UUID, so a blend space is an asset that references other assets — see

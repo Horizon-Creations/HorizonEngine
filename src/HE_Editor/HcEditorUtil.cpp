@@ -877,6 +877,7 @@ const std::vector<EngineModuleStyle>& engineModuleStyles()
 		{ "Content",   "CNT",  IM_COL32(140, 200, 160, 255) },
 		{ "Scripting", "SCR",  IM_COL32(200, 160, 240, 255) },
 		{ "Settings",  "SET",  IM_COL32(240, 120,  96, 255) },
+		{ "Localization", "LOC", IM_COL32( 96, 180, 150, 255) },
 	};
 	return k;
 }
@@ -2013,7 +2014,7 @@ namespace
 			if (p.name != param || p.typeName.rfind("asset:", 0) != 0) continue;
 			const std::string kind = p.typeName.substr(6);
 			if (kind == HE::assetTypeName(HE::AssetType::Scene)) return { S::Scenes };
-			for (uint32_t t = 1; t <= static_cast<uint32_t>(HE::AssetType::CameraShake); ++t)
+			for (uint32_t t = 1; t <= static_cast<uint32_t>(HE::AssetType::StringTable); ++t)
 				if (kind == HE::assetTypeName(static_cast<HE::AssetType>(t)))
 					return { S::Assets, static_cast<HE::AssetType>(t) };
 			return {};

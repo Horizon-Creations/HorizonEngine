@@ -1230,6 +1230,38 @@ namespace
 	{ "Storage.Prefs.clear",
 	  "Forgets every setting at once — what a \"reset to defaults\" button does." },
 
+	// ── Texts in the player's language (Engine::Localization) ────────────────
+	{ "Localization.language",
+	  "The language the game runs in, as a code (\"de\", \"pt-BR\"): the player's "
+	  "choice, else the project's, else what the system prefers, else the first one "
+	  "of the string tables. Empty in a project without string tables." },
+	{ "Localization.setLanguage",
+	  "Switch the language, at once: every \"loc:\" text on the screen changes with "
+	  "it. \"de\" serves \"de-AT\"; an empty text goes back to not chosen. False when "
+	  "no string table has it. Save Settings makes the choice stay." },
+	{ "Localization.languages",
+	  "The languages the string tables carry, in the order of their columns: what a "
+	  "language menu offers. Get Language Name says what each calls itself." },
+	{ "Localization.systemLanguages",
+	  "What the operating system prefers, best first. The game asks this by itself "
+	  "for a player who never chose." },
+	{ "Localization.nativeName",
+	  "What a language calls itself, for the menu: \"Deutsch\" for \"de\"." },
+	{ "Localization.hasKey",
+	  "Whether any string table has a text under this key." },
+	{ "Localization.text",
+	  "The text under a key, in the running language, as it is now. Each argument is "
+	  "\"name=value\" and fills {name}; {n, plural, one {# core} other {# cores}} "
+	  "picks the form the language uses for the number. A key without a text comes "
+	  "back as it is. For something the player keeps looking at use Make Live Text." },
+	{ "Localization.live",
+	  "A text for Set UI Text or a widget that follows the language by itself: "
+	  "\"loc:key\" with its arguments packed in. Typing loc:key into a text field in "
+	  "the editor does the same for a text without arguments." },
+	{ "Localization.formatNumber",
+	  "A number with the language's separators: 1.234,5 in German, 1,234.5 in "
+	  "English. Decimals below 0 keep as many as the number has, up to six." },
+
 	// ── Player settings (Engine::Settings) ───────────────────────────────────
 	{ "Settings.save",
 	  "Store the player's settings (graphics, upscaler, volumes, window mode, "

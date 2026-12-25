@@ -21,6 +21,7 @@ C++ uses `Engine::<Module>::<Submodule>::fn` with the header `<Engine/<Module>/<
 | Storage | SaveGame, Prefs, Database, FileSystem |
 | Platform | App, Window, Menu, Tray, Notification, Clipboard, Process, Environment, Hardware |
 | Content | Assets |
+| Localization | (the module itself; added for 0.9.0, `Localization.md`) |
 | Scripting | HorizonCode, Events |
 
 The old `settings.*` rows are split up by topic. `Internal.md` and `CAbiDetail.md` list plumbing that goes away and gets no public path.

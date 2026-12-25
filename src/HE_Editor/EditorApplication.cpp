@@ -102,6 +102,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/Components/MaterialComponent.h>
 #include <ContentManager/DefaultAssets.h>
 #include <Types/TypeRegistry.h>    // project-open refresh of struct/enum defs
+#include <Localization/Localization.h> // … and of the string tables
 #include <Scripting/ScriptTypes.h> // setScriptLogTag — the project's script log prefix
 #include <Hpak/ProjectExporter.h>  // sceneUuidForPath + levelScriptKeyForUuid: the level script's key in PIE
 #include <CppTypesHeaderGen.h>     // Source/Generated/GameTypes.h (C++ projects)
@@ -2389,6 +2390,7 @@ void EditorApplication::OnInit()
 			// savegame templates — refresh the process-global registry eagerly so
 			// they are complete before anything runs. Cleared first: a previously
 			// opened project's types must not bleed into this one.
+			HE::loc::refreshFromContent(contentManager());   // "loc:" texts read in the viewport and the UI designer
 			HE::TypeRegistry::instance().clear();
 			const size_t types = HE::TypeRegistry::refreshFromContent(contentManager());
 			if (types)
@@ -13407,6 +13409,7 @@ void EditorApplication::setPlayMode(bool play)
 				g.xell = c.supportsXeLL;
 				return g;
 			};
+			HE::loc::refreshFromContent(contentManager());   // a table may have been imported again since the project was opened
 			HE::impl::settings::install(std::move(host));
 		}
 

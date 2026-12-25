@@ -2698,6 +2698,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 			{ "Sequence",          HE::AssetType::Sequence },
 			{ "Landscape Foliage", HE::AssetType::LandscapeFoliageLayer },
 			{ "Camera Shake",      HE::AssetType::CameraShake },
+			{ "String Table",      HE::AssetType::StringTable },
 			{ "Input Action",      HE::AssetType::InputAction },
 			{ "Input Mapping",     HE::AssetType::InputMappingContext },
 			{ "Audio",             HE::AssetType::Audio },
@@ -2800,6 +2801,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				case HE::AssetType::LandscapeFoliageLayer: return { I.model3d,            {0.55f, 0.90f, 0.45f, 1.0f} };
 				// No glyph of its own yet: the particle system's, tinted warm.
 				case HE::AssetType::CameraShake:         return { I.particleSystem,       {0.98f, 0.62f, 0.40f, 1.0f} };
+				case HE::AssetType::StringTable:         return { I.font,                 {0.55f, 0.85f, 0.70f, 1.0f} };
 				case HE::AssetType::Unknown: break; // not an HAsset — try the extension
 			}
 
@@ -2820,6 +2822,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				|| e == ".bmp" || e == ".tga" || e == ".hdr")   return { I.texture,  {0.90f, 0.75f, 0.60f, 1.0f} };
 			if (e == ".hescene")                               return { I.scene,    {0.75f, 0.65f, 1.00f, 1.0f} };
 			if (e == ".ttf" || e == ".otf")                    return { I.font,     {0.92f, 0.88f, 0.80f, 1.0f} };
+			if (e == ".csv")                                   return { I.font,     {0.55f, 0.85f, 0.70f, 1.0f} };
 			return {};
 		};
 

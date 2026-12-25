@@ -16,6 +16,7 @@
 #include <HorizonScene/HorizonScene.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h> // not in HorizonScene.h: the Tile Landscape section
 #include <HorizonScene/Components/LandscapeStampComponent.h>
+#include <Localization/Localization.h>   // what a "loc:" text reads as
 #include <HorizonScene/CookedStatic.h>   // an entity under edit leaves the cooked block
 #include <HorizonScene/EntityActive.h>   // the "Active" switch at the top of the panel
 #include <HorizonScene/Components/NetworkComponent.h> // not in HorizonScene.h: the Network section
@@ -4243,6 +4244,8 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			char buf[256];
 			strncpy(buf, txt->text.c_str(), sizeof(buf) - 1); buf[sizeof(buf)-1] = '\0';
 			if (Row::inputText("Text##txt", buf, sizeof(buf))) { txt->text = buf; trackEdit(); }
+			if (std::string scratch; &HE::loc::resolve(txt->text, scratch) == &scratch)   // "loc:key": what it reads as
+				ImGui::TextDisabled("%s", scratch.c_str());
 			Row::dragFloat("Font Size##txt", &txt->fontSize, 0.5f, 4.0f, 256.0f); trackEdit();
 			Row::colorEdit4("Color##txt",    glm::value_ptr(txt->color)); trackEdit();
 			if (assetPathSlot(ctx, "Font##txt", txt->font, "uitext", HE::AssetType::Font)) trackEdit();
@@ -4260,6 +4263,8 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				if (undo) undo->snapshotNow();
 				txt->alignV = alignV;
 			}
+			EditorWidgets::checkbox("Wrap##txt", &txt->wrap); trackEdit();
+			EditorWidgets::checkbox("Shrink To Fit##txt", &txt->shrinkToFit); trackEdit();
 			EditorWidgets::checkbox("Shadow##txt", &txt->shadow); trackEdit();
 			if (txt->shadow)
 			{

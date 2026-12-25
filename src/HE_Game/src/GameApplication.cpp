@@ -75,6 +75,7 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <Types/TypeRegistry.h>      // eager struct/enum registration (type index)
+#include <Localization/Localization.h> // the string tables
 #include <nlohmann/json.hpp>
 #include <Types/UUID.h>
 #include <algorithm>
@@ -971,6 +972,9 @@ void GameApplication::OnInit()
 			HE_LOG_INFO(Core, "%s",
 				("GameApplication: registered " + std::to_string(types) +
 				 " user type definitions").c_str());
+		// The texts, before the first scene shows any (HE::loc).
+		if (const size_t tables = HE::loc::refreshFromContent(contentManager()))
+			HE_LOG_INFO(Core, "GameApplication: %zu string table(s), language \"%s\"", tables, HE::loc::language().c_str());
 	}
 
 	// Compiled HorizonCode classes: the export may have translated the project's
@@ -4202,6 +4206,7 @@ void GameApplication::installPlayerSettings()
 	host.renderScale = static_cast<float>(GlobalState::getInstance().getCustomConfigFloat("RenderScale", 1.0f));
 	host.frameGeneration = std::clamp(GlobalState::getInstance().getCustomConfigInt("FrameGeneration", 1), 1, 6);
 	host.frameGenerationDynamic = GlobalState::getInstance().getCustomConfigBool("FrameGenerationDynamic", false);
+	host.language = GlobalState::getInstance().getCustomConfigString("DefaultLanguage");   // "" = the system's
 	host.graphicsSupport = [this]
 	{
 		HE::impl::settings::GraphicsSupport g;
