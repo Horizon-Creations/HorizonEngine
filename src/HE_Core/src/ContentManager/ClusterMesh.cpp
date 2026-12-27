@@ -15,7 +15,10 @@ namespace
 	// a cluster's section is a u16 and its vertex and triangle counts are u8, as clusterlod's 128 caps allow).
 	// Version 2: local indices packed to 7 bits. Version 3: same layout, a group's error is its distance from the source
 	// (ClusterBuild's additive merge); a v2 chunk's errors are up to 2x too small, so it is dropped like a stale one.
-	constexpr uint32_t kVersion = 3;
+	// Version 4: same layout again, built by ClusterDag (loose pieces keep their area, building parts really get coarser);
+	// a v3 chunk still draws correctly, only with more triangles, so it loads.
+	constexpr uint32_t kOldestVersion = 3;
+	bool knownVersion(uint32_t v) { return v >= kOldestVersion && v <= kClusterMeshVersion; }
 
 	template<typename T> void put(std::vector<uint8_t>& b, const T& v)
 	{
@@ -187,7 +190,7 @@ void ClusterMesh::closeResidency(std::vector<uint8_t>& resident) const
 std::vector<uint8_t> encodeClusterMesh(const ClusterMesh& cm)
 {
 	std::vector<uint8_t> b;
-	put(b, kVersion); put(b, cm.sourceTriangles); put(b, cm.sourceVertices);
+	put(b, cm.version); put(b, cm.sourceTriangles); put(b, cm.sourceVertices);
 	for (float f : cm.posOrigin) put(b, f);
 	put(b, cm.posStep); put(b, cm.uvStep);
 	put(b, static_cast<uint32_t>(cm.groups.size()));
@@ -217,10 +220,16 @@ std::vector<uint8_t> encodeClusterMesh(const ClusterMesh& cm)
 	return b;
 }
 
+uint32_t clusterMeshVersion(const std::vector<uint8_t>& bytes)
+{
+	In in{ bytes };
+	return in.get<uint32_t>();
+}
+
 bool clusterMeshSource(const std::vector<uint8_t>& bytes, uint32_t& triangles, uint32_t& vertices)
 {
 	In in{ bytes };
-	if (in.get<uint32_t>() != kVersion) return false;
+	if (!knownVersion(in.get<uint32_t>())) return false;
 	triangles = in.get<uint32_t>();
 	vertices  = in.get<uint32_t>();
 	return in.ok;
@@ -260,7 +269,8 @@ bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out, bool
 {
 	In in{ bytes };
 	ClusterMesh cm;
-	if (in.get<uint32_t>() != kVersion) return false;
+	cm.version = in.get<uint32_t>();
+	if (!knownVersion(cm.version)) return false;
 	cm.sourceTriangles = in.get<uint32_t>(); cm.sourceVertices = in.get<uint32_t>();
 	for (float& f : cm.posOrigin) f = in.get<float>();
 	cm.posStep = in.get<float>(); cm.uvStep = in.get<float>();

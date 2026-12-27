@@ -976,10 +976,10 @@ private:
 		Cull     camera, shadow;
 		void*    listBuf[6] = {}; size_t listCap[6] = {}; uint32_t listSlot[2] = {};   // per site, three frames in flight
 		void*    clistBuf[6] = {}; size_t clistCap[6] = {};
-		// Opaque level meshes with a cluster DAG (HE_FOLIAGE_DAG=0: none): their DAGs on their own vertices, indices and
+		// Opaque level meshes with a cluster DAG (HE_FOLIAGE_DAG=0: none): their DAGs whole, vertices, indices and
 		// records on the GPU (retained). cslots: this frame's cluster draw slots per view.
 		HE::ClusterArena arena;
-		void*    cib = nullptr; void* ccb = nullptr;
+		void*    cvb = nullptr; void* cib = nullptr; void* ccb = nullptr;
 		uint32_t cslots = 0;
 		CommandBuffer gbDraws;                      // the G-buffer's draws, DrawCall::gpuArgs = kFoliageGpuArgs + slot
 		void release();

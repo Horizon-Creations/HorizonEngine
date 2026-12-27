@@ -894,7 +894,7 @@ kernel void clusterSelectKernel(const device HeGpuInstance* inst  [[buffer(0)]],
 }
 
 // GPU foliage on clusters: one threadgroup per (view, clustered slot of the foliage cull), every plant the cull appended
-// against every cluster of its level mesh's DAG (ClusterArena::ensureOwnVertices: indices into the mesh's own vertices).
+// against every cluster of its level mesh's DAG (ClusterArena::ensureWhole).
 // A cluster in the plant's cut (the camera's metric in every view, so a shadow casts the surface the camera draws) and in
 // the view goes to that cluster's own list, the plant's pose as it is: one instanced indexed draw per (view, cluster) then
 // draws it through the plain foliage pipelines. cargs: five uints per (view, cluster slot), as the cull's args.
@@ -24060,7 +24060,7 @@ void MetalRenderer::FoliageGpu::release()
 	}
 	for (void* b : listBuf) if (b) CFBridgingRelease(b);
 	for (void* b : clistBuf) if (b) CFBridgingRelease(b);
-	for (void* b : { cib, ccb }) if (b) CFBridgingRelease(b);
+	for (void* b : { cvb, cib, ccb }) if (b) CFBridgingRelease(b);
 	for (Store& st : stores)
 	{
 		if (st.buf) CFBridgingRelease(st.buf);
@@ -24208,8 +24208,7 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 			if (folClusters && m_folCluPso && m_contentManager)
 				if (const StaticMeshAsset* ma = m_contentManager->getStaticMesh(s.mesh); ma && !ma->clusters.empty())
 					if (const MaterialAsset* mat = m_contentManager->getMaterial(s.material); !mat || mat->blendMode == 0)
-						if (const HE::ClusterArena::Mesh* cm = F.arena.ensureOwnVertices(s.mesh, ma);
-						    cm && cm->sourceVertices == ma->vertices.size() / 3)
+						if (const HE::ClusterArena::Mesh* cm = F.arena.ensureWhole(s.mesh, ma))
 						{
 							s.cluFirst = cm->clusterFirst; s.cluCount = cm->clusterCount; s.cslot0 = F.cslots;
 							F.cslots += cm->clusterCount;
@@ -24363,8 +24362,10 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 		const uint32_t CS = F.cslots;
 		if (F.arena.dirty || !F.cib)
 		{
-			for (void* b : { F.cib, F.ccb }) if (b) RetireGIObject(b);   // frames in flight may still draw from them
+			for (void* b : { F.cvb, F.cib, F.ccb }) if (b) RetireGIObject(b);   // frames in flight may still draw from them
 			const HE::ClusterArena& A = F.arena;
+			F.cvb = (void*)CFBridgingRetain([device newBufferWithBytes:A.verts.data() length:std::max<size_t>(A.verts.size() * 4, 4)
+			                                                   options:MTLResourceStorageModeShared]);
 			F.cib = (void*)CFBridgingRetain([device newBufferWithBytes:A.indices.data() length:std::max<size_t>(A.indices.size() * 4, 4)
 			                                                   options:MTLResourceStorageModeShared]);
 			F.ccb = (void*)CFBridgingRetain([device newBufferWithBytes:A.records.data() length:std::max<size_t>(A.records.size(), 4)
@@ -24389,7 +24390,7 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 					uint32_t first, tris;
 					std::memcpy(&first, F.arena.records.data() + size_t(sl.cluFirst + k) * HE::ClusterArena::kRecordBytes + 14 * 4, 4);
 					std::memcpy(&tris, F.arena.records.data() + size_t(sl.cluFirst + k) * HE::ClusterArena::kRecordBytes + 15 * 4, 4);
-					c[0] = tris * 3; c[1] = 0; c[2] = first; c[3] = static_cast<uint32_t>(sl.baseVertex); c[4] = static_cast<uint32_t>(ctotal);
+					c[0] = tris * 3; c[1] = 0; c[2] = first; c[3] = 0; c[4] = static_cast<uint32_t>(ctotal);   // over the arena's own vertices
 					ctotal += cap[size_t(v) * S + s];
 				}
 		}
@@ -24486,6 +24487,7 @@ void MetalRenderer::DrawFoliageSlot(void* encPtr, const FoliageGpu::Cull& cull, 
 	const FoliageGpu::Slot& sl = F.slots[s];
 	if (sl.cslot0 != ~0u && cull.cargs && F.cib)
 	{
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)F.cvb offset:0 atIndex:0];
 		[enc setVertexBuffer:(__bridge id<MTLBuffer>)cull.clist offset:0 atIndex:5];
 		for (uint32_t k = 0; k < sl.cluCount; ++k)
 			[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -24494,6 +24496,7 @@ void MetalRenderer::DrawFoliageSlot(void* encPtr, const FoliageGpu::Cull& cull, 
 			         indexBufferOffset:0
 			            indirectBuffer:(__bridge id<MTLBuffer>)cull.cargs
 			      indirectBufferOffset:(v * F.cslots + sl.cslot0 + k) * 20];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];   // what the callers bound for the plain slots
 		m_counters.draws += sl.cluCount;
 		return;
 	}

@@ -13900,7 +13900,7 @@ void VulkanRenderer::destroyFoliageGpu()
         for (uint32_t f = 0; f < 2; ++f)
             for (GiBuffer* x : { &s.jobs[f], &s.layers[f], &s.mask[f], &s.args[f], &s.list[f], &s.planes[f],
                                  &s.cargs[f], &s.clist[f], &s.cviews[f], &s.cslots[f] }) destroyGiBuffer(*x);
-    destroyGiBuffer(m_fol.cib); destroyGiBuffer(m_fol.ccb);
+    destroyGiBuffer(m_fol.cvb); destroyGiBuffer(m_fol.cib); destroyGiBuffer(m_fol.ccb);
     m_fol = FoliageGpu{};   // the sets go with the pool
     if (m_folCluPipe) { vkDestroyPipeline(m_device, m_folCluPipe, nullptr); m_folCluPipe = VK_NULL_HANDLE; }
     if (m_folCluPL)   { vkDestroyPipelineLayout(m_device, m_folCluPL, nullptr); m_folCluPL = VK_NULL_HANDLE; }
@@ -14051,8 +14051,7 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
             if (folClusters && m_folCluPipe && m_contentManager)
                 if (const StaticMeshAsset* ma = m_contentManager->getStaticMesh(s.mesh); ma && !ma->clusters.empty())
                     if (const MaterialAsset* mat = m_contentManager->getMaterial(s.material); !mat || mat->blendMode == 0)
-                        if (const HE::ClusterArena::Mesh* cm = F.arena.ensureOwnVertices(s.mesh, ma);
-                            cm && cm->sourceVertices == ma->vertices.size() / 3)
+                        if (const HE::ClusterArena::Mesh* cm = F.arena.ensureWhole(s.mesh, ma))
                         {
                             s.cluFirst = cm->clusterFirst; s.cluCount = cm->clusterCount; s.cslot0 = F.cslots;
                             F.cslots += cm->clusterCount;
@@ -14235,7 +14234,8 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
         {
             const HE::ClusterArena& A = F.arena;
             // fresh: the frames in flight keep drawing the old copies
-            okc = uploadGiBuffer(F.cib, A.indices.data(), A.indices.size() * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 0, 0, true)
+            okc = uploadGiBuffer(F.cvb, A.verts.data(), A.verts.size() * 4, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 0, 0, true)
+               && uploadGiBuffer(F.cib, A.indices.data(), A.indices.size() * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 0, 0, true)
                && uploadGiBuffer(F.ccb, A.records.data(), A.records.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true);
             if (okc) F.arena.dirty = false;
         }
@@ -14257,7 +14257,7 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
                     uint32_t first, tris;
                     std::memcpy(&first, F.arena.records.data() + size_t(sl.cluFirst + k) * HE::ClusterArena::kRecordBytes + 14 * 4, 4);
                     std::memcpy(&tris, F.arena.records.data() + size_t(sl.cluFirst + k) * HE::ClusterArena::kRecordBytes + 15 * 4, 4);
-                    c[0] = tris * 3; c[1] = 0; c[2] = first; c[3] = static_cast<uint32_t>(sl.baseVertex); c[4] = static_cast<uint32_t>(ctotal);
+                    c[0] = tris * 3; c[1] = 0; c[2] = first; c[3] = 0; c[4] = static_cast<uint32_t>(ctotal);   // over the arena's own vertices
                     ctotal += cap[size_t(v) * SL + s];
                 }
         }
@@ -14358,8 +14358,9 @@ void VulkanRenderer::drawFoliageSlot(VkCommandBuffer cmd, int site, uint32_t v, 
     const FoliageGpu::Slot& sl = F.slots[s];
     const uint32_t f = m_currentFrame;
     const VkDeviceSize zero = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
-    if (sl.cslot0 != ~0u && S.clustered)
+    const bool clusters = sl.cslot0 != ~0u && S.clustered;
+    vkCmdBindVertexBuffers(cmd, 0, 1, clusters ? &F.cvb.buf : &m_geoV.buf, &zero);
+    if (clusters)
     {
         vkCmdBindVertexBuffers(cmd, 1, 1, &S.clist[f].buf, &zero);
         vkCmdBindIndexBuffer(cmd, F.cib.buf, 0, VK_INDEX_TYPE_UINT32);

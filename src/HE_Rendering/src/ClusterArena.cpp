@@ -15,8 +15,7 @@ namespace HE
 
 namespace
 {
-	// The DAG's clusters into the arena. `local`: indices relative to the mesh's own first vertex (ensureSkinned,
-	// ensureOwnVertices); `unbounded`: culling spheres unbounded (a skinned mesh's bind pose says nothing about its pose).
+	// The DAG's clusters into the arena. `local`: indices relative to the mesh's own first vertex (ensureSkinned); `unbounded`: culling spheres unbounded (a skinned mesh's bind pose says nothing about its pose).
 	void appendDag(ClusterArena& a, ClusterArena::Mesh& m, const ClusterMesh& dag, bool local, bool unbounded)
 	{
 		auto& verts = a.verts; auto& indices = a.indices; auto& records = a.records;
@@ -78,11 +77,11 @@ namespace
 
 namespace
 {
-	// Every DAG vertex is one of the mesh's own (the simplifier keeps source vertices): its indices point at the source
-	// vertices, so the clusters draw from the mesh's own vertex buffer (or a character's posed copy of it) and need no
-	// vertices of their own. False when a vertex finds no source.
+	// Every vertex of a character's DAG is one of the mesh's own (ClusterBuild moves none there): its indices point at the
+	// source vertices, so the clusters draw from the posed copy of the mesh's vertices and need none of their own. False when
+	// a vertex finds no source.
 	bool appendOnOwnVertices(ClusterArena& a, ClusterArena::Mesh& m, const ClusterMesh& dag, const std::string& name,
-	                         const std::vector<float>& pos, const std::vector<float>& nrm, const std::vector<float>& uv, bool unbounded)
+	                         const std::vector<float>& pos, const std::vector<float>& nrm, const std::vector<float>& uv)
 	{
 		const size_t n = pos.size() / 3;
 		const std::vector<uint32_t> src = clusterVertexSources(dag, pos.data(), nrm.size() >= n * 3 ? nrm.data() : nullptr,
@@ -93,7 +92,7 @@ namespace
 			return false;
 		}
 		const size_t firstIndex = a.indices.size(), vertsBefore = a.verts.size();
-		appendDag(a, m, dag, /*local=*/true, unbounded);
+		appendDag(a, m, dag, /*local=*/true, /*unbounded=*/true);
 		for (size_t i = firstIndex; i < a.indices.size(); ++i) a.indices[i] = src[a.indices[i]];
 		a.verts.resize(vertsBefore);
 		m.sourceVertices = static_cast<uint32_t>(n);
@@ -111,7 +110,7 @@ const ClusterArena::Mesh* ClusterArena::ensureSkinned(const UUID& id, const Skel
 	if (!asset || asset->clusters.empty() || !decodeClusterMesh(asset->clusters, dag) || dag.clusters.empty()) return nullptr;
 	const size_t n = asset->vertices.size() / 3;
 	if (asset->boneIDs.size() < n * 4 || asset->boneWeights.size() < n * 4) return nullptr;
-	if (!appendOnOwnVertices(*this, m, dag, asset->name, asset->vertices, asset->normals, asset->uvs, /*unbounded=*/true))
+	if (!appendOnOwnVertices(*this, m, dag, asset->name, asset->vertices, asset->normals, asset->uvs))
 	{
 		m = Mesh{};
 		return nullptr;
@@ -119,17 +118,14 @@ const ClusterArena::Mesh* ClusterArena::ensureSkinned(const UUID& id, const Skel
 	return &m;
 }
 
-const ClusterArena::Mesh* ClusterArena::ensureOwnVertices(const UUID& id, const StaticMeshAsset* asset)
+const ClusterArena::Mesh* ClusterArena::ensureWhole(const UUID& id, const StaticMeshAsset* asset)
 {
 	if (auto it = meshes.find(id); it != meshes.end()) return it->second.clusterCount ? &it->second : nullptr;
 	Mesh& m = meshes[id];
 	ClusterMesh dag;
 	if (!asset || asset->clusters.empty() || !decodeClusterMesh(asset->clusters, dag) || dag.clusters.empty()) return nullptr;
-	if (!appendOnOwnVertices(*this, m, dag, asset->name, asset->vertices, asset->normals, asset->uvs, /*unbounded=*/false))
-	{
-		m = Mesh{};
-		return nullptr;
-	}
+	appendDag(*this, m, dag, /*local=*/false, /*unbounded=*/false);
+	dirty = true;
 	return &m;
 }
 

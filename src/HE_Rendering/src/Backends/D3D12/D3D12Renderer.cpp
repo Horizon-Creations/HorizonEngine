@@ -1210,8 +1210,7 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
 
 // ─── GPU foliage on clusters (gpu-driven step 34), the twin of Vulkan's foliage_cluster.comp ─────────────────────────────────
 // After the foliage cull, one thread per plant the cull appended to a clustered slot (256 plants a group, groups of a (view, slot) in
-// x, the (view, slot) pairs in y): the plant against every cluster of its level mesh's DAG (ClusterArena::ensureOwnVertices: indices
-// into the mesh's own vertices). A cluster in the plant's cut (the camera's metric in every view, so a shadow casts the surface the
+// x, the (view, slot) pairs in y): the plant against every cluster of its level mesh's DAG (ClusterArena::ensureWhole). A cluster in the plant's cut (the camera's metric in every view, so a shadow casts the surface the
 // camera draws) and in the view copies the plant's {mvp, model} slot to its own run of cList; one instanced indexed draw per
 // (view, cluster) then draws it with the pipelines the plain slots use. The plant's world matrix comes back from the slot's model
 // half: the second clip of a view is the identity or the camera's view matrix, `unclip` holds its inverse. A record of cArgs is 32
@@ -13023,10 +13022,10 @@ float2 main(In i) : SV_Target
         std::vector<uint64_t>          cap;
         std::vector<glm::mat4>         vp, clips;
         std::vector<uint32_t>          keyNow;         // this call's memo key (swapped into the site's on a miss)
-        // The clustered slots (step 34): the level meshes' DAGs (indices into their own vertices, so the arena holds no vertices), and
+        // The clustered slots (step 34): the level meshes' DAGs with their vertices, and
         // its two GPU copies, rebuilt whole when a mesh joins.
         HE::ClusterArena               arena;
-        GpuBuf12                       cib, ccb;       // the arena's indices (an index buffer) and records
+        GpuBuf12                       cvb, cib, ccb;  // the arena's vertices, indices and records
         uint32_t                       cslots = 0;     // cluster slots of this frame's slots, the sum of their DAGs' clusters
         std::vector<FolCluSlot12>      cjs;            // scratch: the slots a call clusters
         std::vector<int>               shadowViewOf;   // per shadow view: its index among the foliage cull's views, -1 = none
@@ -13257,12 +13256,11 @@ float2 main(In i) : SV_Target
                 s.layer = static_cast<uint32_t>(F.layers.size());
                 s.indexCount = gm->indexCount; s.firstIndex = gm->geo.firstIndex(); s.baseVertex = static_cast<int32_t>(gm->geo.baseVertex());
                 // An opaque level mesh with a DAG draws its clusters; a cut-out one keeps its whole mesh (a coarser cut would thin the
-                // leaves, as Vulkan's). The DAG must be the drawn mesh's: its indices are for the asset's own vertices.
+                // leaves, as Vulkan's).
                 if (cluOk)
                     if (const StaticMeshAsset* ma = cm->getStaticMesh(s.mesh); ma && !ma->clusters.empty())
                         if (const MaterialAsset* mat = cm->getMaterial(s.material); !mat || mat->blendMode == 0)
-                            if (const HE::ClusterArena::Mesh* am = F.arena.ensureOwnVertices(s.mesh, ma);
-                                am && am->sourceVertices == ma->vertices.size() / 3 && ensureFoliageClusters())
+                            if (const HE::ClusterArena::Mesh* am = F.arena.ensureWhole(s.mesh, ma); am && ensureFoliageClusters())
                             {
                                 s.cluFirst = am->clusterFirst; s.cluCount = am->clusterCount; s.cslot0 = F.cslots;
                                 F.cslots += am->clusterCount;
@@ -13338,7 +13336,8 @@ float2 main(In i) : SV_Target
         }
         if (F.arena.dirty)   // whole, when a mesh has joined
         {
-            if (!uploadWhole(cl, F.cib, F.arena.indices.data(), F.arena.indices.size() * 4, D3D12_RESOURCE_STATE_INDEX_BUFFER)
+            if (!uploadWhole(cl, F.cvb, F.arena.verts.data(), F.arena.verts.size() * 4, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER)
+                || !uploadWhole(cl, F.cib, F.arena.indices.data(), F.arena.indices.size() * 4, D3D12_RESOURCE_STATE_INDEX_BUFFER)
                 || !uploadWhole(cl, F.ccb, F.arena.records.data(), F.arena.records.size(), k_sceneRest))
                 return;
             F.arena.dirty = false;
@@ -13374,7 +13373,7 @@ float2 main(In i) : SV_Target
                     uint32_t* x = a + (size_t(v) * F.cslots + j.cslot0 + k) * (k_cullRecord / 4);
                     const UINT64 va = listVA + prefix * k_instStride;
                     x[0] = static_cast<uint32_t>(va); x[1] = static_cast<uint32_t>(va >> 32);
-                    x[2] = c[15] * 3; x[3] = 0; x[4] = c[14]; x[5] = static_cast<uint32_t>(F.slots[j.slot].baseVertex);   // words 14, 15: firstIndex, triangles
+                    x[2] = c[15] * 3; x[3] = 0; x[4] = c[14]; x[5] = 0;   // words 14, 15: firstIndex, triangles; over the arena's own vertices
                     x[6] = static_cast<uint32_t>(prefix); x[7] = 0;
                     prefix += cap;
                 }
@@ -13667,6 +13666,14 @@ float2 main(In i) : SV_Target
         if (!encodeFoliageCull(cl, 1, true)) std::fill(F.shadowViewOf.begin(), F.shadowViewOf.end(), -1);
     }
 
+    void bindFoliageArena(ID3D12GraphicsCommandList* cl)
+    {
+        const FoliageGpu12& F = m_fol;
+        const D3D12_VERTEX_BUFFER_VIEW vbv{ F.cvb.res->GetGPUVirtualAddress(), static_cast<UINT>(F.cvb.cap), 8u * sizeof(float) };
+        const D3D12_INDEX_BUFFER_VIEW  ibv{ F.cib.res->GetGPUVirtualAddress(), static_cast<UINT>(F.cib.cap), DXGI_FORMAT_R32_UINT };
+        cl->IASetVertexBuffers(0, 1, &vbv);
+        cl->IASetIndexBuffer(&ibv);
+    }
     // The slots [first, first + count) of a view of site `ix` through a root SRV (the shadow depth pass, the SSAO pre-pass): the
     // caller has bound the pass's instanced pipeline and root signature.
     void drawFoliageSrv(ID3D12GraphicsCommandList* cl, int ix, uint32_t view, uint32_t first, uint32_t count, ID3D12RootSignature* rs, UINT srvParam)
@@ -13686,8 +13693,7 @@ float2 main(In i) : SV_Target
             plain(first, first + count);
             return;
         }
-        // A clustered slot's whole-mesh record stays out: its clusters' runs draw instead, from the arena's index buffer.
-        const D3D12_INDEX_BUFFER_VIEW cibv{ F.cib.res->GetGPUVirtualAddress(), static_cast<UINT>(F.cib.cap), DXGI_FORMAT_R32_UINT };
+        // A clustered slot's whole-mesh record stays out: its clusters' runs draw instead, from the arena's buffers.
         uint32_t from = first;
         bool poolIB = true;
         for (uint32_t s = first; s < first + count; ++s)
@@ -13697,7 +13703,7 @@ float2 main(In i) : SV_Target
             plain(from, s);
             from = s + 1;
             const FolSlot12& sl = F.slots[s];
-            cl->IASetIndexBuffer(&cibv);
+            bindFoliageArena(cl);
             poolIB = false;
             cl->ExecuteIndirect(sig, sl.cluCount, S.cargs.res.Get(), (UINT64(view) * F.cslots + sl.cslot0) * k_cullRecord, nullptr, 0);
         }
@@ -13717,9 +13723,8 @@ float2 main(In i) : SV_Target
         {
             const FolSlot12& sl = F.slots[slot];
             const D3D12_VERTEX_BUFFER_VIEW cvb{ S.clist.res->GetGPUVirtualAddress(), static_cast<UINT>(S.clist.cap), k_instStride };
-            const D3D12_INDEX_BUFFER_VIEW  cibv{ F.cib.res->GetGPUVirtualAddress(), static_cast<UINT>(F.cib.cap), DXGI_FORMAT_R32_UINT };
+            bindFoliageArena(cl);
             cl->IASetVertexBuffers(1, 1, &cvb);
-            cl->IASetIndexBuffer(&cibv);
             cl->ExecuteIndirect(m_skinClu.sig.Get(), sl.cluCount, S.cargs.res.Get(), UINT64(sl.cslot0) * k_cullRecord + 8, nullptr, 0);   // view 0
             return;
         }

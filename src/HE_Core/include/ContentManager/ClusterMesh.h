@@ -34,6 +34,7 @@ namespace HE
 
 inline constexpr uint32_t kClusterPageBytes   = 128u * 1024u;
 inline constexpr uint32_t kClusterNormalBits  = 10u;
+inline constexpr uint32_t kClusterMeshVersion = 4u;   // what ClusterBuild writes; ClusterMesh.cpp says what each version means
 
 struct ClusterMesh
 {
@@ -61,6 +62,7 @@ struct ClusterMesh
 		uint32_t triangleCount = 0;
 	};
 
+	uint32_t version = kClusterMeshVersion;   // the chunk's; kept when a pack splits an older one
 	uint32_t sourceTriangles = 0;  // the LOD0 mesh it was built from; a mismatch = stale
 	uint32_t sourceVertices  = 0;
 	float    posOrigin[3] = {};
@@ -113,6 +115,8 @@ HE_API std::vector<uint8_t> encodeClusterMesh(const ClusterMesh& cm);
 HE_API bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out);
 // The source triangle/vertex counts from the chunk's head, without decoding the rest.
 HE_API bool clusterMeshSource(const std::vector<uint8_t>& bytes, uint32_t& triangles, uint32_t& vertices);
+// The chunk's version (0 for an empty one): below kClusterMeshVersion a rebuild draws better.
+HE_API uint32_t clusterMeshVersion(const std::vector<uint8_t>& bytes);
 
 // gpu-driven step 16d: a packed mesh's DAG with its pages apart (HAsset::CHUNK_CLDH). The head is CHUNK_CLOD's layout
 // with every page but the roots' closure written empty; each other page is a pak entry of its own, raw page bytes, under

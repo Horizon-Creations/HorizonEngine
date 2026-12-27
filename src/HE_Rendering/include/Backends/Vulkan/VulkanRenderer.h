@@ -2424,7 +2424,7 @@ private:
 		Site site[2];
 		// Opaque level meshes with a DAG (HE_FOLIAGE_DAG=0: none): indices (index buffer) and records on the GPU.
 		HE::ClusterArena arena;
-		GiBuffer cib, ccb;
+		GiBuffer cvb, cib, ccb;
 		uint32_t cslots = 0;                    // this frame's cluster draw slots per view
 		bool active = false;
 		uint64_t frame = 0;

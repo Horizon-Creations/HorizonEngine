@@ -701,6 +701,134 @@ TEST_CASE("ClusterBuild: a simplified cluster stays within the error it is selec
 	CHECK(over == 0);
 }
 
+TEST_CASE("ClusterBuild: a field of loose blades keeps its area at every cut, a character's DAG moves no vertex")
+{
+	// 6000 separate blades, two quads each, strewn over 4 x 4 m: edge collapse alone let them vanish one by one.
+	StaticMeshAsset mesh;
+	mesh.type = HE::AssetType::StaticMesh; mesh.name = "field"; mesh.path = "field.hasset";
+	uint32_t seed = 1;
+	auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / float(1u << 24); };
+	for (int b = 0; b < 6000; ++b)
+	{
+		const float x = rnd() * 4.0f, z = rnd() * 4.0f, a = rnd() * 6.2831853f, w = 0.004f, h = 0.3f, lean = rnd() * 0.1f;
+		const uint32_t v0 = static_cast<uint32_t>(mesh.vertices.size() / 3);
+		for (int r = 0; r < 3; ++r)
+			for (int s = 0; s < 2; ++s)
+			{
+				const float o = s ? w : -w, t = float(r) * 0.5f;
+				mesh.vertices.insert(mesh.vertices.end(), { x + std::cos(a) * o - std::sin(a) * lean * t * t, t * h, z + std::sin(a) * o + std::cos(a) * lean * t * t });
+				mesh.normals.insert(mesh.normals.end(), { -std::sin(a), 0.0f, std::cos(a) });
+				mesh.uvs.insert(mesh.uvs.end(), { float(s), t });
+			}
+		for (uint32_t r = 0; r < 2; ++r)
+			mesh.indices.insert(mesh.indices.end(), { v0 + r * 2, v0 + r * 2 + 1, v0 + r * 2 + 3, v0 + r * 2, v0 + r * 2 + 3, v0 + r * 2 + 2 });
+	}
+	auto area = [](const std::vector<Tri>& tris) {
+		double sum = 0.0;
+		for (const Tri& t : tris)
+		{
+			const auto& [ax, ay, az] = t[0]; const auto& [bx, by, bz] = t[1]; const auto& [cx, cy, cz] = t[2];
+			const double ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+			sum += 0.5 * std::sqrt((uy * vz - uz * vy) * (uy * vz - uz * vy) + (uz * vx - ux * vz) * (uz * vx - ux * vz) + (ux * vy - uy * vx) * (ux * vy - uy * vx));
+		}
+		return sum;
+	};
+	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+	const double full = area(cut(cm, -1.0f));
+	size_t before = mesh.indices.size() / 3;
+	for (float t : { 0.01f, 0.03f, 0.1f, 0.2f })   // a pixel at about 9, 28, 94 and 187 m (1080 lines, 60 degrees)
+	{
+		const std::vector<Tri> c = cut(cm, t);
+		INFO("threshold " << t << ": " << c.size() << " triangles, area " << area(c) / full);
+		CHECK(c.size() <= before);
+		CHECK(area(c) > 0.8 * full);
+		CHECK(area(c) < 1.2 * full);
+		before = c.size();
+	}
+	CHECK(before < mesh.indices.size() / 3 / 12);
+	// The same mesh as a character's: every vertex of its DAG is still one of the mesh's.
+	SkeletalMeshAsset skin;
+	skin.vertices = mesh.vertices; skin.normals = mesh.normals; skin.uvs = mesh.uvs; skin.indices = mesh.indices;
+	const std::vector<uint32_t> src = HE::clusterVertexSources(ClusterBuild::build(skin), skin.vertices.data(), skin.normals.data(), skin.uvs.data(), skin.vertices.size() / 3);
+	CHECK(std::count(src.begin(), src.end(), ~0u) == 0);
+}
+
+TEST_CASE("ClusterBuild: separate bevelled stones get coarser instead of keeping every bevel")
+{
+	// 400 boxes with 4 mm bevels, a face's UVs starting at zero: each edge is a normal and a UV seam. The simplifier's normal
+	// error, read against the size of the whole group, kept 96 % of such a mesh's triangles at 80 m.
+	StaticMeshAsset mesh;
+	mesh.type = HE::AssetType::StaticMesh; mesh.name = "wall"; mesh.path = "wall.hasset";
+	auto quad = [&](const std::array<std::array<float, 3>, 4>& p, const std::array<float, 3>& n) {
+		const uint32_t v0 = static_cast<uint32_t>(mesh.vertices.size() / 3);
+		for (int k = 0; k < 4; ++k)
+		{
+			mesh.vertices.insert(mesh.vertices.end(), p[k].begin(), p[k].end());
+			mesh.normals.insert(mesh.normals.end(), n.begin(), n.end());
+			mesh.uvs.insert(mesh.uvs.end(), { float(k == 1 || k == 2), float(k > 1) });
+		}
+		mesh.indices.insert(mesh.indices.end(), { v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3 });
+	};
+	const float e = 0.004f, half[3] = { 0.2f, 0.1f, 0.15f };
+	for (int i = 0; i < 400; ++i)
+	{
+		const float c[3] = { float(i % 20) * 0.45f, float(i / 20) * 0.25f, 0.0f };
+		for (int ax = 0; ax < 3; ++ax)
+			for (int sgn = -1; sgn <= 1; sgn += 2)
+			{
+				const int u = (ax + 1) % 3, v = (ax + 2) % 3;
+				auto at = [&](float du, float dv, float dn) {
+					std::array<float, 3> p{};
+					p[ax] = c[ax] + float(sgn) * (half[ax] - dn); p[u] = c[u] + du; p[v] = c[v] + dv;
+					return p;
+				};
+				std::array<float, 3> n{};
+				n[ax] = float(sgn);
+				const float a = half[u] - e, b = half[v] - e;
+				quad({ at(-a, -b, 0), at(a, -b, 0), at(a, b, 0), at(-a, b, 0) }, n);
+				// The bevel towards +-u belongs to this face's side of the edge.
+				for (int s = -1; s <= 1; s += 2)
+				{
+					std::array<float, 3> m{};
+					m[ax] = float(sgn) * 0.7071f; m[u] = float(s) * 0.7071f;
+					quad({ at(float(s) * a, -b, 0), at(float(s) * half[u], -b, e), at(float(s) * half[u], b, e), at(float(s) * a, b, 0) }, m);
+				}
+			}
+	}
+	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+	const size_t full = mesh.indices.size() / 3;
+	const size_t at40m = cut(cm, 0.043f).size(), at160m = cut(cm, 0.171f).size();
+	MESSAGE("bevelled wall: " << full << " triangles, " << at40m << " at 40 m, " << at160m << " at 160 m");
+	CHECK(at40m < full * 75 / 100);    // before: 92.6 % at 40 m, 58.8 % at 160 m
+	CHECK(at160m < full * 45 / 100);
+}
+
+TEST_CASE("ClusterBuild: a version 3 chunk still loads and packs as version 3")
+{
+	std::vector<uint8_t> old = HE::encodeClusterMesh(ClusterBuild::build(icosphere(5)));
+	CHECK(HE::clusterMeshVersion(old) == HE::kClusterMeshVersion);
+	const uint32_t three = 3, two = 2;
+	std::memcpy(old.data(), &three, 4);
+	HE::ClusterMesh cm;
+	REQUIRE(HE::decodeClusterMesh(old, cm));
+	CHECK(cm.version == 3);
+	CHECK(HE::encodeClusterMesh(cm) == old);
+	uint32_t tris = 0, verts = 0;
+	CHECK(HE::clusterMeshSource(old, tris, verts));
+	CHECK(tris == 20480);
+	std::vector<uint8_t> head;
+	std::vector<std::pair<HE::UUID, std::vector<uint8_t>>> pages;
+	if (HE::splitClusterPages(old, HE::UUID{ 1, 2 }, head, pages))
+	{
+		std::vector<uint8_t> clod;
+		std::vector<HE::ClusterPageRef> refs;
+		REQUIRE(HE::decodeClusterHead(head, clod, refs));
+		CHECK(HE::clusterMeshVersion(clod) == 3);
+	}
+	std::memcpy(old.data(), &two, 4);
+	CHECK_FALSE(HE::decodeClusterMesh(old, cm));
+}
+
 TEST_CASE("ClusterBuild: two builds are byte-identical, the chunk round-trips and a truncated one is refused")
 {
 	const StaticMeshAsset mesh = icosphere(4);
@@ -874,19 +1002,16 @@ TEST_CASE("ClusterBuild: a skeletal mesh's DAG, its vertices' sources, kept by f
 		skin.clusters.clear();
 		CHECK(arena.ensureSkinned(HE::UUID{ 8, 8 }, &skin) == nullptr);   // no DAG: drawn whole
 	}
-	// The same arena for a static mesh on its own vertices (GPU foliage): the same indices, bounded culling spheres.
+	// A static mesh whole, with the DAG's own vertices (GPU foliage): every index inside them, bounded culling spheres.
 	{
 		StaticMeshAsset st;
 		st.vertices = skin.vertices; st.normals = skin.normals; st.uvs = skin.uvs; st.indices = skin.indices;
 		st.clusters = HE::encodeClusterMesh(dag);
-		HE::ClusterArena own, skinned;
-		skin.clusters = st.clusters;
-		const HE::ClusterArena::Mesh* a = own.ensureOwnVertices(HE::UUID{ 9, 9 }, &st);
-		const HE::ClusterArena::Mesh* b = skinned.ensureSkinned(HE::UUID{ 9, 9 }, &skin);
-		skin.clusters.clear();
-		REQUIRE(a); REQUIRE(b);
-		CHECK(own.indices == skinned.indices);
-		CHECK(a->sourceVertices == n);
+		HE::ClusterArena own;
+		const HE::ClusterArena::Mesh* a = own.ensureWhole(HE::UUID{ 9, 9 }, &st);
+		REQUIRE(a);
+		CHECK(own.verts.size() == dagVerts * 8);
+		CHECK(*std::max_element(own.indices.begin(), own.indices.end()) < dagVerts);
 		size_t unbounded = 0;
 		for (uint32_t c = 0; c < a->clusterCount; ++c)
 		{
@@ -896,7 +1021,7 @@ TEST_CASE("ClusterBuild: a skeletal mesh's DAG, its vertices' sources, kept by f
 		}
 		CHECK(unbounded == 0);
 		st.clusters.clear();
-		CHECK(own.ensureOwnVertices(HE::UUID{ 10, 10 }, &st) == nullptr);
+		CHECK(own.ensureWhole(HE::UUID{ 10, 10 }, &st) == nullptr);
 	}
 	// Negative control: other geometry finds nothing.
 	std::vector<float> moved = skin.vertices;

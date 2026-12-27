@@ -52,7 +52,7 @@ struct HE_RENDERING_API ClusterArena
 	// The mesh's clusters, decoding `asset`'s DAG on first use; null without a usable one.
 	const Mesh* ensure(const UUID& id, const StaticMeshAsset* asset);
 
-	// gpu-driven step 16, cluster streaming (the meshes of ensure() only; ensureSkinned/ensureOwnVertices stay whole,
+	// gpu-driven step 16, cluster streaming (the meshes of ensure() only; ensureSkinned/ensureWhole stay whole,
 	// shortcut: a character's or a plant's DAG is small next to the scenery, stream them too when one is not). Every
 	// record is resident; a page's vertices and indices sit in verts/indices (pools with free ranges then) only while the
 	// page is resident. A record's pad words: [0] what is missing (kMissSelf: its own group's page, the cluster is not
@@ -145,9 +145,9 @@ public:
 	// buffer), so it adds no vertices. A cluster's culling sphere is unbounded: it holds the bind pose only, so a character
 	// is culled whole by its pose's box. Null without a DAG whose every vertex finds its source.
 	const Mesh* ensureSkinned(const UUID& id, const SkeletalMeshAsset* asset);
-	// The same for a static mesh drawn from its own vertices (GPU foliage: the pose is an instance attribute of the plain
-	// pipelines), with bounded culling spheres.
-	const Mesh* ensureOwnVertices(const UUID& id, const StaticMeshAsset* asset);
+	// A static mesh's DAG whole, outside the streaming, with its vertices (GPU foliage: an arena of its own, bound in place of
+	// the geometry pool; ClusterBuild lets loose leaves grow between levels, so the mesh's own vertices are not enough).
+	const Mesh* ensureWhole(const UUID& id, const StaticMeshAsset* asset);
 	void clear() { auto reader = std::move(pageReader); *this = ClusterArena{}; pageReader = std::move(reader); dirty = true; }
 };
 
