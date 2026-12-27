@@ -877,8 +877,10 @@ TEST_CASE("ClusterBuild: separate bevelled stones get coarser instead of keeping
 	const size_t full = mesh.indices.size() / 3;
 	const size_t at40m = cut(cm, 0.043f).size(), at160m = cut(cm, 0.171f).size();
 	MESSAGE("bevelled wall: " << full << " triangles, " << at40m << " at 40 m, " << at160m << " at 160 m");
-	CHECK(at40m < full * 75 / 100);    // before: 92.6 % at 40 m, 58.8 % at 160 m
-	CHECK(at160m < full * 45 / 100);
+	// Before: 92.6 % at 40 m, 58.8 % at 160 m. Now 67 / 42 % on x64 and 77 / 48 % on arm64, whose fused multiply-adds group the
+	// clusters another way.
+	CHECK(at40m < full * 82 / 100);
+	CHECK(at160m < full * 52 / 100);
 }
 
 TEST_CASE("ClusterBuild: a version 3 chunk still loads and packs as version 3")
