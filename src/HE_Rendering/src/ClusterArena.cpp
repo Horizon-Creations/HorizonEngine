@@ -780,7 +780,7 @@ size_t clusterListEntries()
 float clusterShadowTexels()
 {
 	static const float t = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_TEXELS");
-	                            return e && std::atof(e) > 0.0 ? float(std::atof(e)) : 0.125f; }();
+	                            return e && std::atof(e) > 0.0 ? float(std::atof(e)) : 0.25f; }();
 	return t;
 }
 

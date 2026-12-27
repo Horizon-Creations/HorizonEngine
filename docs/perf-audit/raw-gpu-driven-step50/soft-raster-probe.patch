@@ -1,0 +1,208 @@
+diff --git a/src/HE_Rendering/include/Backends/Vulkan/VulkanRenderer.h b/src/HE_Rendering/include/Backends/Vulkan/VulkanRenderer.h
+index b39e3b2f1..a98acead5 100644
+--- a/src/HE_Rendering/include/Backends/Vulkan/VulkanRenderer.h
++++ b/src/HE_Rendering/include/Backends/Vulkan/VulkanRenderer.h
+@@ -2346,7 +2346,13 @@ private:
+ 		std::vector<uint8_t> on;                             // per camera slot: in the ID (drawn by a resolve)
+ 		uint32_t onCount = 0, drawn = 0;
+ 		bool failed = false, logged = false;
++		// The software raster of small clusters (vis_soft.comp, HE_VISBUFFER_SW=<px>).
++		VkDescriptorSetLayout softDsl = VK_NULL_HANDLE; VkDescriptorPool softPool = VK_NULL_HANDLE; VkDescriptorSet softSet[2] = {};
++		VkPipelineLayout softPL = VK_NULL_HANDLE; VkPipeline softPipe = VK_NULL_HANDLE;
++		GiBuffer softOut, softArgs[2];
+ 	} m_vis;
++	bool m_int64Atomics = false;   // enabled on the device
++	void visSoftRaster(VkCommandBuffer cmd);
+ 	bool visWanted() const;
+ 	bool ensureVis(uint32_t w, uint32_t h);
+ 	void destroyVisTargets();
+diff --git a/src/HE_Rendering/shaders/vis_soft.comp b/src/HE_Rendering/shaders/vis_soft.comp
+new file mode 100644
+index 000000000..04f4644a3
+--- /dev/null
++++ b/src/HE_Rendering/shaders/vis_soft.comp
+@@ -0,0 +1,76 @@
++#version 450
++#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
++#extension GL_EXT_shader_atomic_int64 : require
++
++// The visibility buffer's software raster (gpu-driven step 50), Metal's visSoftRaster: the triangles of the selected clusters
++// that are small on the screen, one thread each, into 64 bits a pixel: the depth above (reversed z, the largest wins), the ID
++// below. Coverage as the hardware's: pixel centres, 8 sub-pixel bits, the top-left rule.
++layout(local_size_x = 64) in;
++
++struct HeCluster
++{
++    vec4  cull; vec4 self; vec4 parent;
++    float selfError; float parentError; uint firstIndex; uint triangles;
++    uint  section; uint miss; uint page; uint level;
++};
++layout(std430, set = 0, binding = 0) readonly buffer Counters { uint counters[]; };
++layout(std430, set = 0, binding = 1) readonly buffer Lists    { uvec2 list[]; };     // S: (row, cluster)
++layout(std430, set = 0, binding = 2) readonly buffer Clusters { HeCluster cl[]; };
++layout(std430, set = 0, binding = 3) readonly buffer PoolIdx  { uint poolIdx[]; };
++layout(std430, set = 0, binding = 4) readonly buffer Verts    { float vtx[]; };
++layout(std430, set = 0, binding = 5) readonly buffer Cmds     { uint cmds[]; };
++layout(std430, set = 0, binding = 6) readonly buffer Ring     { mat4 ring[]; };      // per slot {mvp, model}
++layout(std430, set = 0, binding = 7) buffer Out               { uint64_t px[]; };
++layout(std430, set = 0, binding = 8) buffer Args              { uint args[4]; };     // the raster's dispatch, triangles rasterised
++layout(push_constant) uniform Dims { uint stage; uint sBase; uint sCap; uint width; uint height; float maxPx; float pxPerUnit; } dims;
++
++bool topLeft(ivec2 a, ivec2 b) { return (b.y == a.y && b.x > a.x) || b.y < a.y; }
++int  edge(ivec2 a, ivec2 b, ivec2 p) { return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x); }
++
++void main()
++{
++    const uint n = min(counters[6], dims.sCap);
++    if (dims.stage == 0u)
++    {
++        if (gl_GlobalInvocationID.x == 0u) { args[0] = n * 2u; args[1] = 1u; args[2] = 1u; args[3] = 0u; }
++        return;
++    }
++    const uint entry = gl_GlobalInvocationID.x >> 7, t = gl_GlobalInvocationID.x & 127u;
++    const uvec2 e = list[dims.sBase + entry];
++    const HeCluster c = cl[e.y];
++    if (t >= c.triangles) return;
++    const uint slot = cmds[e.x * 5u + 4u] * 2u;
++    const mat4 mvp = ring[slot], model = ring[slot + 1u];
++    const float r = c.cull.w * max(length(model[0].xyz), max(length(model[1].xyz), length(model[2].xyz)));
++    const float near = (mvp * vec4(c.cull.xyz, 1.0)).w - r;
++    if (near < 1.0 || 2.0 * r * dims.pxPerUnit > dims.maxPx * near) return;   // the hardware's
++    if (t == 0u) atomicAdd(args[3], c.triangles);
++    vec2 s[3]; float z[3];
++    for (uint k = 0u; k < 3u; ++k)
++    {
++        const uint v = poolIdx[c.firstIndex + t * 3u + k] * 8u;
++        const vec4 p = mvp * vec4(vtx[v], vtx[v + 1u], vtx[v + 2u], 1.0);
++        s[k] = (p.xy / p.w * 0.5 + 0.5) * vec2(dims.width, dims.height);
++        z[k] = p.z / p.w;
++    }
++    const ivec2 lo = ivec2(max(ceil(min(min(s[0], s[1]), s[2]) - 0.5), vec2(0.0)));
++    const ivec2 hi = ivec2(min(floor(max(max(s[0], s[1]), s[2]) - 0.5), vec2(dims.width, dims.height) - 1.0));
++    if (lo.x > hi.x || lo.y > hi.y) return;   // between the pixel centres
++    ivec2 q[3];
++    for (uint k = 0u; k < 3u; ++k) q[k] = ivec2(round((s[k] - vec2(lo)) * 256.0));
++    int area = edge(q[0], q[1], q[2]);
++    if (area == 0) return;
++    if (area < 0) { const ivec2 tq = q[1]; q[1] = q[2]; q[2] = tq; const float tz = z[1]; z[1] = z[2]; z[2] = tz; area = -area; }
++    const int b0 = topLeft(q[1], q[2]) ? 0 : 1, b1 = topLeft(q[2], q[0]) ? 0 : 1, b2 = topLeft(q[0], q[1]) ? 0 : 1;
++    const uint id = ((entry << 7) | t) + 1u;
++    const float inv = 1.0 / float(area);
++    for (int y = lo.y; y <= hi.y; ++y)
++        for (int x = lo.x; x <= hi.x; ++x)
++        {
++            const ivec2 p = (ivec2(x, y) - lo) * 256 + 128;
++            const int w0 = edge(q[1], q[2], p), w1 = edge(q[2], q[0], p), w2 = edge(q[0], q[1], p);
++            if (w0 < b0 || w1 < b1 || w2 < b2) continue;
++            const float d = (float(w0) * z[0] + float(w1) * z[1] + float(w2) * z[2]) * inv;
++            atomicMax(px[uint(y) * dims.width + uint(x)], (uint64_t(floatBitsToUint(d)) << 32) | uint64_t(id));
++        }
++}
+diff --git a/src/HE_Rendering/src/Backends/Vulkan/VulkanRenderer.cpp b/src/HE_Rendering/src/Backends/Vulkan/VulkanRenderer.cpp
+index d0132c8c5..38ec37000 100644
+--- a/src/HE_Rendering/src/Backends/Vulkan/VulkanRenderer.cpp
++++ b/src/HE_Rendering/src/Backends/Vulkan/VulkanRenderer.cpp
+@@ -2846,6 +2846,8 @@ void VulkanRenderer::createDevice()
+         v12.bufferDeviceAddress |= wantHwRt ? VK_TRUE : VK_FALSE;
+         timeline = timeline || v12.timelineSemaphore;
+         rqEnable.pNext = nullptr;   // bdaEnable: in v12 now
++        if (const char* e = std::getenv("HE_VISBUFFER_SW"); e && *e)
++        { coreEnable.shaderInt64 = VK_TRUE; v12.shaderBufferInt64Atomics = VK_TRUE; m_int64Atomics = true; }
+         v12.pNext = chain;
+         chain = &v12;
+         if (dlssgDevice && sync2.synchronization2) { sync2.pNext = chain; chain = &sync2; }
+@@ -13212,6 +13214,86 @@ void VulkanRenderer::destroyVis()
+     m_vis.failed = failed;
+ }
+ 
++void VulkanRenderer::visSoftRaster(VkCommandBuffer cmd)
++{
++    static const float maxPx = [] { const char* e = std::getenv("HE_VISBUFFER_SW"); return e && *e ? float(std::atof(e)) : 0.0f; }();
++    const ClusterSelVk& S = m_clu.cam;
++    const uint32_t f = m_currentFrame;
++    if (maxPx <= 0.0f || !m_int64Atomics) return;
++    if (!m_vis.softPipe)
++    {
++        VkDescriptorSetLayoutBinding b[9]{};
++        for (uint32_t i = 0; i < 9; ++i) b[i] = { i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
++        VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
++        slci.bindingCount = 9; slci.pBindings = b;
++        const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 28 };
++        VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
++        plci.setLayoutCount = 1; plci.pSetLayouts = &m_vis.softDsl; plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
++        const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 18 };
++        VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
++        dpci.maxSets = 2; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
++        VkShaderModule cs = VK_NULL_HANDLE;
++        bool ok = vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &m_vis.softDsl) == VK_SUCCESS
++               && vkCreatePipelineLayout(m_device, &plci, nullptr, &m_vis.softPL) == VK_SUCCESS
++               && vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_vis.softPool) == VK_SUCCESS
++               && (cs = loadShaderModule("vis_soft.comp.spv")) != VK_NULL_HANDLE;
++        for (uint32_t i = 0; ok && i < 2; ++i)
++        {
++            VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
++            dsai.descriptorPool = m_vis.softPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_vis.softDsl;
++            ok = vkAllocateDescriptorSets(m_device, &dsai, &m_vis.softSet[i]) == VK_SUCCESS;
++        }
++        if (ok)
++        {
++            VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
++            cpi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr };
++            cpi.layout = m_vis.softPL;
++            ok = createComputePipelines(1, &cpi, nullptr, &m_vis.softPipe) == VK_SUCCESS;
++        }
++        if (cs) vkDestroyShaderModule(m_device, cs, nullptr);
++        if (!ok) { HE_LOG_WARN(RHI, "%s", "VulkanRenderer: software raster off"); m_int64Atomics = false; return; }
++    }
++    if (m_vis.softArgs[f].mapped)
++    {
++        static uint32_t n = 0;
++        const uint32_t* r = static_cast<const uint32_t*>(m_vis.softArgs[f].mapped);
++        if (n++ % 60 == 0) HE_LOG_INFO(RHI, "VulkanRenderer: software raster: %u clusters looked at, %u triangles under %.0f px", r[0] / 2, r[3], maxPx);
++    }
++    const VkDeviceSize outBytes = VkDeviceSize(m_vis.w) * m_vis.h * 8;
++    if (!uploadGiBuffer(m_vis.softOut, nullptr, outBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, outBytes)
++        || !uploadGiBuffer(m_vis.softArgs[f], nullptr, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, 16)) return;
++    const VkBuffer bufs[9] = { S.counters[f].buf, S.lists[f].buf, m_clu.cb.buf, S.pool[f].buf, m_clu.vb.buf, S.cmds[f].buf,
++                               m_cameraGpu.ring[0].out[f].buf, m_vis.softOut.buf, m_vis.softArgs[f].buf };
++    VkDescriptorBufferInfo bi[9]; VkWriteDescriptorSet w[9]{};
++    for (uint32_t i = 0; i < 9; ++i)
++    {
++        bi[i] = { bufs[i], 0, VK_WHOLE_SIZE };
++        w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
++        w[i].dstSet = m_vis.softSet[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
++        w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i];
++    }
++    vkUpdateDescriptorSets(m_device, 9, w, 0, nullptr);
++    struct { uint32_t stage, sBase, sCap, w, h; float maxPx, pxPerUnit; } d{ 0, S.capN + S.capG + S.capC, S.capC, m_vis.w, m_vis.h, maxPx,
++        m_renderWorld.camera.projection[1][1] * 0.5f * float(m_vis.h) };
++    auto barrier = [&](VkPipelineStageFlags a, VkAccessFlags aa, VkPipelineStageFlags b, VkAccessFlags ba) {
++        VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER }; mb.srcAccessMask = aa; mb.dstAccessMask = ba;
++        vkCmdPipelineBarrier(cmd, a, b, 0, 1, &mb, 0, nullptr, 0, nullptr);
++    };
++    GpuPassScope _t(this, "VisSoft");
++    vkCmdFillBuffer(cmd, m_vis.softOut.buf, 0, VK_WHOLE_SIZE, 0);
++    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_vis.softPipe);
++    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_vis.softPL, 0, 1, &m_vis.softSet[f], 0, nullptr);
++    vkCmdPushConstants(cmd, m_vis.softPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof d, &d);
++    vkCmdDispatch(cmd, 1, 1, 1);
++    barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
++            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
++            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
++    d.stage = 1;
++    vkCmdPushConstants(cmd, m_vis.softPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof d, &d);
++    vkCmdDispatchIndirect(cmd, m_vis.softArgs[f].buf, 0);
++    barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
++}
++
+ bool VulkanRenderer::ensureVis(uint32_t w, uint32_t h)
+ {
+     if (!visWanted() || !m_gbufferRP || !m_viewportDepthView || !m_gbFB) return false;
+@@ -17892,6 +17974,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
+                 VkRenderPassBeginInfo vbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+                 vbi.renderPass = m_vis.rp; vbi.framebuffer = m_vis.fb; vbi.renderArea.extent = { width, height };
+                 vbi.clearValueCount = 2; vbi.pClearValues = visClears;
++                visSoftRaster(cmd);
+                 {
+                     GpuPassScope _idTimer(this, "VisId");   // all that a software raster could save
+                     vkCmdBeginRenderPass(cmd, &vbi, VK_SUBPASS_CONTENTS_INLINE);
