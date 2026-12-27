@@ -1,9 +1,9 @@
-"""roh.py: the raw rows of the series S, M, A (last run per label) into the repo; M's table as Markdown"""
+"""roh.py: the raw rows of the series S, M, G (last run per label) into the repo; M's table as Markdown"""
 import csv, statistics as st
 from pathlib import Path
 R = {r["label"]: r for r in csv.DictReader(open("F:/hw384x/runs.csv", newline="")) if r["pic"] == "0" and r["rc"] == "0"}
 done = {}
-for p in "SMA":
+for p in "SMG":
     f = Path(f"F:/hw384x/plans/{p}.done")
     for l in f.read_text().splitlines() if f.exists() else []:
         a = l.split(); g = lambda k, d=None: a[a.index(k) + 1] if k in a else d

@@ -13,16 +13,11 @@ def busy(gate=True):
 def left():
     ok = set(done.read_text().splitlines()) if done.exists() else set()
     return [l for l in plan.read_text().splitlines() if l.strip() and l not in ok]
-off = 0.0
 try:
     while time.time() < end and (todo := left()):
         b = busy()
         if b == "game": P.unlink(missing_ok=True); time.sleep(20); continue
-        # bl.sh waits 90 s at most for PAUSE: held in turns, so that what starts in a turn still waits when the running ones end.
-        now = time.time()
-        if now > off: off = now + 125
-        if off - now > 40: P.touch()
-        else: P.unlink(missing_ok=True)
+        P.touch()   # bl.sh waits while it is younger than 5 minutes
         if b: time.sleep(1); continue
         (X / "RUN").touch()
         if (X / "LOCK").exists(): (X / "RUN").unlink(); continue   # taken in between
