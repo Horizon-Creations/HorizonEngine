@@ -42,7 +42,7 @@ namespace HE
 	HE_RENDERING_API void buildShadowBuckets(const RenderWorld& world, std::span<const GpuInstance> inst,
 	                                         std::span<const GpuMeshEntry> meshes, CullBuckets& out, bool maskedToCpu = false);
 
-	// The camera passes' buckets: one per what GeometryPass batches by (mesh, material, tint, shadow opt-out), over the
+	// The camera passes' buckets: one per what GeometryPass batches by (mesh, materials, tint, shadow opt-out), over the
 	// objects `drawable(obj)` takes; every other object of the prefix that the pass draws goes to cpuPrefix.
 	template <class Drawable>
 	void buildCameraBuckets(const RenderWorld& world, std::span<const GpuInstance> inst, std::span<const GpuMeshEntry> meshes,
@@ -66,6 +66,15 @@ namespace HE
 			key.append(reinterpret_cast<const char*>(&obj.materialAssetId), sizeof(obj.materialAssetId));
 			key.append(reinterpret_cast<const char*>(&obj.instanceTint), sizeof(obj.instanceTint));
 			key.push_back(obj.receivesShadow ? 1 : 0);
+			// A mesh of several materials: its sections' ranges and materials; a graph material's per-entity values.
+			for (const RenderSection& s : obj.sections)
+			{
+				key.append(reinterpret_cast<const char*>(&s.indexOffset), sizeof(s.indexOffset));
+				key.append(reinterpret_cast<const char*>(&s.indexCount), sizeof(s.indexCount));
+				key.append(reinterpret_cast<const char*>(&s.materialAssetId), sizeof(s.materialAssetId));
+			}
+			key.push_back('|');
+			key.append(reinterpret_cast<const char*>(obj.paramOverride.data()), obj.paramOverride.size() * sizeof(obj.paramOverride[0]));
 			auto [it, fresh] = keyOf.try_emplace(key, 0u);
 			if (fresh) it->second = out.add(m, i);
 			out.bucketOf[i] = it->second;

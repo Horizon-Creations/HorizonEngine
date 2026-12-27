@@ -83,6 +83,7 @@ GL_REVERSED_Z_PRELUDES = [
     ("revz", "#define HE_REVERSED_Z 1\n#define heGlNdcZ(d) (d)\n#define heGlIsFar(d) ((d) <= 0.0)\n#define HE_GL_NEAR_NDC_Z 1.0\n"),
 ]
 GLSL_SOURCES = [RENDER / "OpenGL" / "OpenGLRenderer.cpp", SKY_SOURCE, LANDSCAPE_SOURCE]
+CLUSTER_SELECT_COMP = REPO / "src" / "HE_Rendering" / "shaders" / "cluster_select.comp"
 MSL_SOURCE = RENDER / "Metal" / "MetalRenderer.mm"
 # kGlCluster*SsboBinding — the SSBO bindings the clustered kUnlitFS build defines.
 MATERIAL_LIB_H = REPO / "src" / "HE_Rendering" / "include" / "material" / "MaterialShaderLibrary.h"
@@ -94,7 +95,7 @@ MATERIAL_LIB_H = REPO / "src" / "HE_Rendering" / "include" / "material" / "Mater
 # kGiShadowCSHLSL/kGiShadowCS job below does NOT exercise them, so leaving them out
 # of a compile job entirely (just marking them "covered") would be the same mistake
 # this script exists to catch.
-PRELUDES = {"kGiTraversalHLSL", "kSkyFuncHLSL", "kGiTraversalGLSL", "kSkyFuncGLSL",
+PRELUDES = {"kGiTraversalHLSL", "kHizTestHLSL","kSkyFuncHLSL", "kGiTraversalGLSL", "kSkyFuncGLSL",
             "kSkyVulkanPrelude", "kSkyFuncMSL", "kGiHeightfieldHLSL", "kGiHeightfieldGLSL",
             "kLandscapeVulkanVertexPrelude", "kLandscapeVulkanFragmentPrelude", "kFsr1ShimGLSL"}
 
@@ -118,6 +119,8 @@ HLSL_PRELUDE_OF = {
     "kSkyPSHLSL": "kSkyFuncHLSL",
     "kSkyPSHLSL12": "kSkyFuncHLSL",  # D3D12Renderer.cpp:1564 — D3D12's own sky PS copy
     "kSceneHLSL": "kSkyFuncHLSL",
+    "kInstCullHLSL": "kHizTestHLSL",
+    "kClusterSelectHLSL": "kHizTestHLSL",
 }
 # GL's kGiShadowCS and kGiReflCS both carry the heightfield prelude (OpenGLRenderer.cpp's
 # m_giShadowCSProgram/m_giReflCSProgram link lines) — kGiReflCS's own hfClosestHit call
@@ -154,7 +157,8 @@ HLSL_ENTRY_PROFILE = {
 HLSL_PROFILE_OVERRIDE = {
     ("kFSTriangleVS", "main"): "vs_5_0",
     ("kInstCullHLSL", "main"): "cs_5_0",  # HlslSources.h, compiled by D3D12Renderer.cpp and D3D11Renderer.cpp as ("main", "cs_5_0")
-    ("kClusterSelectHLSL", "main"): "cs_5_0",  # ClusterSelectHlsl.h, the cluster LOD select, compiled the same way
+    ("kHizReduceHLSL", "main"): "cs_5_0",  # HlslSources.h, the depth pyramid of both
+    ("kClusterSelectHLSL", "main"): "cs_5_0", # ClusterSelectHlsl.h, the cluster LOD select, compiled the same way
     ("kFoliageCullHLSL12", "main"): "cs_5_0",  # the foliage cull (gpu-driven step 25), compiled the same way
     ("kFoliageClusterHLSL12", "main"): "cs_5_0",  # the foliage clusters' cut (gpu-driven step 34), compiled the same way
 }
@@ -269,6 +273,10 @@ def run(cmd: list[str]) -> tuple[bool, str]:
 EXTRA_HLSL_CHECKS = [
     ("kGiShadowCSHLSL", ["kGiTraversalHLSL", "kGiHeightfieldHLSL"], "GiShadowCS", "cs_5_0",
      "D3D11 + heightfield"),
+    # D3D11's forms of the shared strings (D3D11Renderer.cpp: ensureClusterSelect, kPosHLSL11, kGiGBufHLSL11).
+    ("kClusterSelectHLSL", ["#define HE_D3D11 1\n", "kHizTestHLSL"], "main", "cs_5_0", "D3D11"),
+    ("kSSAOPosHLSL", ["#define HE_INSTANCE_ID INSTANCEIX\n"], "VSPosInstanced", "vs_5_0", "D3D11"),
+    ("kGiGBufHLSL", ["#define HE_INSTANCE_ID INSTANCEIX\n"], "GiGBufVSInstanced", "vs_5_0", "D3D11"),
 ]
 
 
@@ -319,6 +327,9 @@ def check_hlsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
             continue
         pre, missing = "", None
         for p in prelude_names:
+            if p.startswith("#"):   # a define the renderer puts in front
+                pre += p
+                continue
             pmatch = [v for k, v in strings.items() if origin[k] == p]
             if not pmatch:
                 missing = p
@@ -360,6 +371,8 @@ def check_glsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
         if not path.exists():
             return 0, 1, [f"missing {path}"]
         strings.update(extract(path, "GLSL"))
+    # OpenGL's form of the cluster selection (CMake embeds the file, OpenGLRenderer::EnsureClusterSelect swaps the #version line).
+    strings["kClusterSelectCS"] = "#define HE_GL 1\n" + CLUSTER_SELECT_COMP.read_text(encoding="utf-8").split("\n", 1)[1]
     skyfunc = strings.get("kSkyFuncGLSL", "")
     ok_n, failures = 0, unhandled_placeholders(strings)
     fsr1_headers = [FSR1_DIR / "ffx_a.h", FSR1_DIR / "ffx_fsr1.h"]

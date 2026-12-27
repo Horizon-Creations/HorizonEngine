@@ -156,6 +156,13 @@ namespace HE
 		uint64_t drawVersion() const { return m_drawVersion; }
 
 		const std::vector<GpuInstance>& instances() const { return m_inst; }
+		// The objects that moved in the last update (prevWorld differs from world): what draws a velocity of its own.
+		const std::vector<uint32_t>& movedObjects() const { return m_prevPending; }
+		glm::mat4 prevModel(uint32_t slot) const
+		{
+			const glm::vec4* r = m_inst[slot].prevWorld;
+			return glm::transpose(glm::mat4(r[0], r[1], r[2], glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)));
+		}
 		const std::vector<float>&       params() const    { return m_params; }
 		const std::vector<GpuSection>&  sections() const  { return m_sections; }
 		const std::vector<GpuInstanceExtra>& extras() const { return m_extra; }

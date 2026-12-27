@@ -32,6 +32,12 @@
 #include <HorizonRendering/SkyEnvBake.h>     // shared CPU sky bake for the IBL ambient cubemap
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
 #include <HorizonRendering/Fsr1.h>           // FSR 1's constant blocks and AMD's header text (render scale < 1)
+#include <HorizonRendering/ClusterArena.h>   // cluster LOD: the DAGs' arena and the select's tables (gpu-driven step 46)
+#include <HorizonRendering/MotionBlurShared.h> // HE::motionBlurReproject
+#include <ContentManager/ClusterMesh.h>      // HE::clusterLodActive
+#include <numeric>
+#include <span>
+#include <unordered_set>
 #include <Renderer/UIFont.h>             // shared baked UI font atlas
 #include <glad/glad.h>
 #include <SDL3/SDL.h>
@@ -1463,6 +1469,26 @@ void main()
 	vec2 ndcNow  = vClipNow.xy  / max(vClipNow.w,  1e-6);
 	vec2 ndcPrev = vClipPrev.xy / max(vClipPrev.w, 1e-6);
 	FragColor = (ndcNow - ndcPrev) * 0.5;
+}
+)GLSL";
+
+// The velocity of what stands still, from the depth (D3D12's kTaaStaticVelHLSL): uNow = clean viewProj * inverse(jittered
+// viewProj), uPrev = last frame's * the same inverse. The sky keeps the clear's zero.
+static const char* kTaaStaticVelFS = R"GLSL(
+#version 410 core
+in vec2 vUV;
+uniform sampler2D uDepth;
+uniform mat4 uNow;
+uniform mat4 uPrev;
+out vec2 FragColor;
+void main()
+{
+	float d = texelFetch(uDepth, ivec2(gl_FragCoord.xy), 0).r;
+	if (heGlIsFar(d)) discard;
+	vec4 ndc  = vec4(vUV * 2.0 - 1.0, heGlNdcZ(d), 1.0);
+	vec4 now  = uNow * ndc;
+	vec4 prev = uPrev * ndc;
+	FragColor = (now.xy / max(now.w, 1e-6) - prev.xy / max(prev.w, 1e-6)) * 0.5;
 }
 )GLSL";
 
@@ -3629,8 +3655,32 @@ static void APIENTRY HeGLDebugMessage(GLenum source, GLenum type, GLuint id, GLe
 // second kernel (kInstCompactCS) packs each view's non-empty commands and counts them in a GL_PARAMETER_BUFFER; elsewhere the
 // plain multi-draw runs every bucket's command, an empty one included. The camera route draws one indirect per bucket (each
 // sets its own state), so it has no count draw. HE_GL_INDIRECT_COUNT=0 keeps the plain multi-draw.
-// shortcut: no cluster LOD, no foliage on the GPU (D3D12's steps 24, 25, 34), no graph-material / section / masked buckets, and a
-// TAA, GI, SSR or occlusion frame keeps the CPU camera (their passes read the sorted list). Upgrade = those steps on GL.
+// Step 46 brings the cluster LOD (RunClusters, cluster_select.comp) and the camera's depth pyramid (EncodeCameraHiZ) here.
+// shortcut: no foliage on the GPU (D3D12's step 25), no masked buckets. Upgrade = that step on GL.
+extern const char kClusterSelectComp[];   // shaders/cluster_select.comp, embedded by CMake
+
+// The camera's depth pyramid, hiz_reduce.comp's twin: level 0 copies the occluders' depth, every other texel is the farthest
+// (smallest, reversed-Z) of the 2 x 2 under it in the level above, and of the row or column an odd size leaves at its edge.
+static const char* kHizReduceCS = R"GLSL(
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D uSrc;
+layout(binding = 0, r32f) uniform writeonly image2D uDst;
+uniform int uLevel;   // the level written
+
+void main()
+{
+    const ivec2 dd = imageSize(uDst), g = ivec2(gl_GlobalInvocationID.xy);
+    if (g.x >= dd.x || g.y >= dd.y) return;
+    if (uLevel == 0) { imageStore(uDst, g, vec4(texelFetch(uSrc, g, 0).r)); return; }
+    const ivec2 sd = textureSize(uSrc, uLevel - 1), b = g * 2;
+    const int nx = (g.x == dd.x - 1 && (sd.x & 1) != 0) ? 3 : 2, ny = (g.y == dd.y - 1 && (sd.y & 1) != 0) ? 3 : 2;
+    float m = 1.0;
+    for (int y = 0; y < ny; ++y)
+        for (int x = 0; x < nx; ++x) m = min(m, texelFetch(uSrc, min(b + ivec2(x, y), sd - 1), uLevel - 1).r);
+    imageStore(uDst, g, vec4(m));
+}
+)GLSL";
+
 static const char* kInstCullCS = R"GLSL(
 layout(local_size_x = 64) in;
 struct GpuInstance
@@ -3647,18 +3697,49 @@ layout(std430, binding = 2) readonly buffer Planes    { vec4 planes[]; };   // s
 // Five uints per (view, bucket): {indexCount, instanceCount, firstIndex, baseVertex, baseInstance}.
 layout(std430, binding = 3) buffer Args               { uint args[]; };
 layout(std430, binding = 7) writeonly buffer Out      { mat4 outMat[]; };
+layout(binding = 0) uniform sampler2D uHiz;   // the camera's depth pyramid, seen with uRaster (uHizDims.z levels, 0: none)
 uniform uvec4 uDims;   // instances, buckets, views
+uniform uvec4 uHizDims;
+uniform mat4  uRaster;
+
+// cluster_select.comp's hizVisible: the box's nearest depth (reversed z) against the pyramid's farthest over its screen rectangle.
+bool hizVisible(vec3 lo, vec3 hi)
+{
+    if (uHizDims.z == 0u) return true;
+    vec2 nlo = vec2(1e30), nhi = vec2(-1e30);
+    float zNear = 0.0;
+    for (uint k = 0u; k < 8u; ++k)
+    {
+        const vec4 p = uRaster * vec4((k & 1u) != 0u ? hi.x : lo.x, (k & 2u) != 0u ? hi.y : lo.y, (k & 4u) != 0u ? hi.z : lo.z, 1.0);
+        if (p.w <= 1e-5) return true;
+        const vec3 n = p.xyz / p.w;
+        nlo = min(nlo, n.xy); nhi = max(nhi, n.xy); zNear = max(zNear, n.z);
+    }
+    const vec2 size = vec2(uHizDims.xy);
+    const vec2 p0 = clamp((nlo * 0.5 + 0.5) * size - 1.0, vec2(0.0), size);
+    const vec2 p1 = clamp((nhi * 0.5 + 0.5) * size + 1.0, vec2(0.0), size);
+    const float ext = max(p1.x - p0.x, p1.y - p0.y);
+    const uint  L   = min(ext <= 1.0 ? 0u : uint(ceil(log2(ext))), uHizDims.z - 1u);
+    const uvec2 dim = max(uHizDims.xy >> L, uvec2(1u));
+    const uvec2 t0  = min(uvec2(p0) >> L, dim - 1u);
+    const uvec2 t1  = min(uvec2(min(p1, size - 1.0)) >> L, dim - 1u);
+    float farthest = 1.0;
+    for (uint y = t0.y; y <= t1.y; ++y)
+        for (uint x = t0.x; x <= t1.x; ++x) farthest = min(farthest, texelFetch(uHiz, ivec2(x, y), int(L)).r);
+    return zNear >= farthest;
+}
 
 void main()
 {
     const uint i = gl_GlobalInvocationID.x;
     if (i >= uDims.x) return;
     const uint b = bucketOf[i];
-    if (b == 0xFFFFFFFFu) return;
+    if (b == 0xFFFFFFFFu || (b & 0x80000000u) != 0u) return;   // no bucket, or a cluster bucket: cluster_select.comp draws its cut
     const bool tested = (inst[i].flags & 4u) != 0u;   // kInstBoundsValid; an invalid bound is always visible, as on the CPU
     const vec3 lo = vec3(inst[i].boundsMin[0], inst[i].boundsMin[1], inst[i].boundsMin[2]);
     const vec3 hi = vec3(inst[i].boundsMax[0], inst[i].boundsMax[1], inst[i].boundsMax[2]);
     const vec3 c = (lo + hi) * 0.5, e = (hi - lo) * 0.5;
+    if (tested && !hizVisible(lo, hi)) return;
     bool haveModel = false;
     mat4 model = mat4(1.0);
     for (uint v = 0u; v < uDims.z; ++v)
@@ -3699,10 +3780,60 @@ void main()
 }
 )GLSL";
 
+struct GlBuf { GLuint buf = 0; size_t cap = 0; };
+
+// The cluster LOD of a site's buckets: D3D12's ClusterSite12 (its members' comments say more).
+struct OpenGLRenderer::ClusterSel
+{
+	HE::ClusterTables       T;
+	HE::ClusterTables::Rows R;
+	uint64_t tablesFor = ~0ull;   // GpuCullSite::serial the tables are for
+	bool     marked = false;      // site.list carries the cluster buckets' high bit: kInstCullCS leaves them out
+	bool     on = false;          // this frame's select ran: the site's draws take the cluster rows
+	uint64_t frame = ~0ull;       // the GpuDriven::frame it ran in
+	uint32_t views = 0, poolCap = 0, dynBase = 0;
+	uint64_t poolGen = 0, poolGeo = ~0ull;
+	uint32_t capN = 0, capG = 0, capC = 0;
+	uint64_t shortfalls = 0;      // selections that ran out of room: a kept shadow map drawn from one is drawn again
+	GlBuf    works, info, cmds, pool, stat, dbg, args, lists, rows, viewsB;
+	GlBuf    models;              // a model matrix per instance, the instance-rate attribs of `vao`
+	GLuint   vao = 0;             // the arena's vertices, the pool, `models`
+	struct Readback { GlBuf b; GLsync fence = nullptr; uint32_t views = 0, words = 0; uint64_t gen = 0; } rb[4];   // `stat` on its way back
+	uint32_t rbAt = 0;
+	std::vector<uint32_t> fbBits;
+
+	void release()
+	{
+		for (GlBuf* b : { &works, &info, &cmds, &pool, &stat, &dbg, &args, &lists, &rows, &viewsB, &models }) if (b->buf) glDeleteBuffers(1, &b->buf);
+		for (Readback& r : rb) { if (r.b.buf) glDeleteBuffers(1, &r.b.buf); if (r.fence) glDeleteSync(r.fence); }
+		if (vao) glDeleteVertexArrays(1, &vao);
+		*this = ClusterSel{};
+	}
+	// The rows of a cluster bucket (of one section, or of all: a bucket's slots are one run); {0, 0} when it draws no clusters.
+	std::pair<uint32_t, uint32_t> rowRun(uint32_t bucket, int section) const
+	{
+		if (!on || !T.drawsBucket(bucket) || section >= static_cast<int>(T.slotCount[bucket])) return { 0, 0 };
+		const uint32_t k = T.slotBase[bucket] + static_cast<uint32_t>(std::max(section, 0));
+		return { R.slotRow[k], section < 0 ? T.slotCount[bucket] * R.rowCount[k] : R.rowCount[k] };
+	}
+};
+struct OpenGLRenderer::ClusterArenaGl
+{
+	HE::ClusterArena arena;
+	GlBuf            vb, cb, nb;
+	uint64_t         gen = 1, vbGeo = 0;
+	void release()
+	{
+		for (GlBuf* b : { &vb, &cb, &nb }) if (b->buf) glDeleteBuffers(1, &b->buf);
+		*this = ClusterArenaGl{};
+	}
+};
+
 // One pass kind's GPU route: the bucket list of its objects, what the cull writes (the commands, the survivors' matrices) and
 // the vertex array that reads them over the pool.
 struct OpenGLRenderer::GpuCullSite
 {
+	ClusterSel      clu;
 	HE::CullBuckets b;
 	GLuint          list = 0;   size_t listCap = 0;   // bucketOf per object
 	GLuint          args = 0;   size_t argsCap = 0;   // one DrawElementsIndirectCommand per (view, bucket)
@@ -3744,7 +3875,33 @@ struct OpenGLRenderer::GpuDriven
 	std::vector<DrawCall>  camDraws;       // the camera route: one draw per bucket, DrawCall::gpuArgs = bucket
 	uint64_t               camDrawsSerial = ~0ull;
 	bool                   camActive = false;
-	std::unordered_map<HE::UUID, std::pair<uint64_t, bool>> graphShaderOf;   // material -> {frame asked in, has a graph shader}
+	std::unordered_map<HE::UUID, bool> camMatOk;   // scratch: PlanCameraGpu's answer per material
+	GLint                  uHizDims = -1, uRaster = -1;
+
+	// Cluster LOD (step 46).
+	ClusterArenaGl         clu;
+	std::unordered_set<HE::UUID> cluChanged;   // meshes whose streamed pages changed: their shadows are drawn again
+	GLuint                 cluProg = 0; GLint cluDims[15] = {}; bool cluFailed = false;
+	int                    sceneW = 0, sceneH = 0;
+	std::vector<float>     shadowViewTexels, cluShadowTexels;   // per shadow view, per GPU shadow view: a sun cascade's texels per unit, 0 = by pixels
+	struct Skin
+	{
+		ClusterArenaGl A;
+		ClusterSel     S;
+		GlBuf          inst;
+		std::vector<const HE::ClusterArena::Mesh*> mesh;   // per skinned object this frame; null = drawn whole
+		std::vector<uint32_t> bucketOf;
+	} skin;
+	// The camera's depth pyramid (step 48).
+	struct HiZ
+	{
+		GLuint   fbo = 0, depth = 0, pyr = 0, prog = 0;
+		GLint    uLevel = -1;
+		uint32_t w = 0, h = 0, levels = 0;
+		uint64_t frame = ~0ull;    // the GpuDriven::frame the pyramid was built in
+		glm::mat4 raster{ 1.0f };  // ... and the matrix it is seen with
+		bool     failed = false;
+	} hiz;
 	uint64_t               instVerifyFrame = ~0ull, instVerifyCount = 0;
 
 	// The GL objects go while the context is current (Shutdown); the destructor frees only the CPU side.
@@ -3754,8 +3911,18 @@ struct OpenGLRenderer::GpuDriven
 		{
 			for (GLuint* buf : { &s->list, &s->args, &s->out, &s->cmds }) if (*buf) glDeleteBuffers(1, buf);
 			if (s->vao) glDeleteVertexArrays(1, &s->vao);
+			s->clu.release();
 			*s = GpuCullSite{};
 		}
+		clu.release(); skin.A.release(); skin.S.release();
+		if (skin.inst.buf) glDeleteBuffers(1, &skin.inst.buf);
+		skin = Skin{};
+		if (cluProg) glDeleteProgram(cluProg);
+		cluProg = 0;
+		if (hiz.fbo) glDeleteFramebuffers(1, &hiz.fbo);
+		for (GLuint* t : { &hiz.depth, &hiz.pyr }) if (*t) glDeleteTextures(1, t);
+		if (hiz.prog) glDeleteProgram(hiz.prog);
+		hiz = HiZ{};
 		for (GLuint* buf : { &geoV, &geoI, &instBuf, &planesBuf }) if (*buf) glDeleteBuffers(1, buf);
 		for (GLuint* prog : { &cullProg, &compactProg }) if (*prog) glDeleteProgram(*prog);
 		cullProg = compactProg = 0;
@@ -4755,9 +4922,12 @@ void OpenGLRenderer::DrawGraphBatchInstanced(const DrawCall& dc,
                                              float opacity, int indexCount, const void* indexOffset)
 {
 	const size_t total = dc.instanceTotal();
-	glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
-	BufferInstances(dc);
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	if (dc.gpuArgs < 0)
+	{
+		glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
+		BufferInstances(dc);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+	}
 	// Same block as the per-instance loops write, with the batch-constant half:
 	// the instanced vertex forms mvp = U.mvp * model itself.
 	struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } obj;
@@ -4769,6 +4939,12 @@ void OpenGLRenderer::DrawGraphBatchInstanced(const DrawCall& dc,
 	glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
 	glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(obj), &obj);
 	glBindBuffer(GL_UNIFORM_BUFFER, 0);
+	if (dc.gpuArgs >= 0)   // a bucket of the GPU cull: its survivors are the batch
+	{
+		DrawCullBucket(static_cast<uint32_t>(dc.gpuArgs), dc.sectionIndex);
+		++m_counters.draws;
+		return;
+	}
 	glDrawElementsInstanced(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, indexOffset,
 	                        static_cast<GLsizei>(total));
 	++m_counters.draws;
@@ -5566,6 +5742,8 @@ void OpenGLRenderer::CreateTaaPipeline()
 		m_uTaaVelMvpNow    = glGetUniformLocation(m_taaVelocityProgram, "uMvpNow");
 		m_uTaaVelMvpPrev   = glGetUniformLocation(m_taaVelocityProgram, "uMvpPrev");
 	}
+	// Optional: without it every object draws its own velocity, and the GPU cull leaves TAA frames to the CPU.
+	m_taaStaticVelProgram = link(kTonemapVS, ReversedZSource(kTaaStaticVelFS).c_str(), "static velocity");
 	m_taaProgram = link(kTonemapVS, kTaaResolveFS, "resolve");
 	if (m_taaProgram)
 	{
@@ -5694,7 +5872,26 @@ void OpenGLRenderer::RenderVelocity(int pw, int ph, const glm::mat4& viewProjCle
 	// floating-origin hop it takes the origin's step (HE::taaPrevViewProjAt). A remembered model keeps m_taaPrevViewProj.
 	const glm::dvec3 originNow = m_renderWorld.worldOrigin;
 	const glm::mat4 prevHere = m_taaPrevOriginKnown ? HE::taaPrevViewProjAt(m_taaPrevViewProj, originNow, m_taaPrevOrigin) : m_taaPrevViewProj;
-	// The tile landscape's ground first: the pass writes no depth, so what stands on the ground overwrites it.
+	// What stands still first, from the depth (as D3D12): what moves of itself draws over it below, and plants and unmoved objects
+	// need no draw. The depth is read, so it comes off the framebuffer for this one triangle.
+	const bool staticVel = m_taaStaticVelProgram && StaticVelocityOn();
+	if (staticVel)
+	{
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+		glDisable(GL_DEPTH_TEST);
+		glUseProgram(m_taaStaticVelProgram);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, m_hdrDepth);
+		glUniform1i(glGetUniformLocation(m_taaStaticVelProgram, "uDepth"), 0);
+		glUniformMatrix4fv(glGetUniformLocation(m_taaStaticVelProgram, "uNow"),  1, GL_FALSE, glm::value_ptr(HE::motionBlurReproject(viewProjClean, viewProjJit)));
+		glUniformMatrix4fv(glGetUniformLocation(m_taaStaticVelProgram, "uPrev"), 1, GL_FALSE, glm::value_ptr(HE::motionBlurReproject(prevHere, viewProjJit)));
+		glBindVertexArray(m_fsVAO);
+		glDrawArrays(GL_TRIANGLES, 0, 3);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_hdrDepth, 0);
+		glEnable(GL_DEPTH_TEST);
+	}
+	// The tile landscape's ground: the pass writes no depth, so what stands on the ground overwrites it.
 	DrawLandscapeVelocity(viewProjJit, viewProjClean, prevHere);
 	glUseProgram(m_taaVelocityProgram);
 
@@ -5711,6 +5908,7 @@ void OpenGLRenderer::RenderVelocity(int pw, int ph, const glm::mat4& viewProjCle
 		// is all a cluster must not use: every plant of a layer shares the terrain's id.
 		if (obj.isCluster())
 		{
+			if (staticVel) continue;
 			glBindVertexArray(mesh->vao);
 			m_renderWorld.forEachInstance(obj, [&](const glm::mat4& model)
 			{
@@ -5728,6 +5926,7 @@ void OpenGLRenderer::RenderVelocity(int pw, int ph, const glm::mat4& viewProjCle
 		const auto it = m_taaPrevTransforms.find(obj.entityId);
 		const bool known = it != m_taaPrevTransforms.end();
 		m_taaCurTransforms[obj.entityId] = obj.transform;
+		if (staticVel && (!known || it->second == obj.transform)) continue;   // the static velocity measured it already
 
 		glUniformMatrix4fv(m_uTaaVelMvpJitter, 1, GL_FALSE, glm::value_ptr(viewProjJit * obj.transform));
 		glUniformMatrix4fv(m_uTaaVelMvpNow,    1, GL_FALSE, glm::value_ptr(viewProjClean * obj.transform));
@@ -5736,6 +5935,7 @@ void OpenGLRenderer::RenderVelocity(int pw, int ph, const glm::mat4& viewProjCle
 		glBindVertexArray(mesh->vao);
 		glDrawElements(GL_TRIANGLES, mesh->indexCount, GL_UNSIGNED_INT, mesh->indices());
 	}
+	DrawMovedVelocity(viewProjJit, viewProjClean, prevHere);
 
 	// Advance the history HERE, at the end of the one pass that consumed it —
 	// not at some "frame end" further out, so a frame is never compared
@@ -7625,8 +7825,12 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 	{
 		unsigned int boundProgram = m_giGBufProgram;
 		HE::UUID lastId{}; const GpuMesh* cMesh = nullptr; bool valid = false;
-		for (const DrawCall& dc : cmds.drawCalls())
+		// The GPU cull's buckets (PlanCameraGpu) draw after the CPU's list.
+		const std::vector<DrawCall>& camDraws = CameraBucketDraws();
+		const size_t nCmd = cmds.drawCalls().size();
+		for (size_t di = 0; di < nCmd + camDraws.size(); ++di)
 		{
+			const DrawCall& dc = di < nCmd ? cmds.drawCalls()[di] : camDraws[di - nCmd];
 			if (!dc.contributesAO) continue; // precip/particles don't shade the mask
 			if (!valid || dc.meshAssetId != lastId)
 			{ cMesh = ResolveMesh(dc.meshAssetId); lastId = dc.meshAssetId; valid = true; }
@@ -7644,11 +7848,14 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 			// A GeometryPass batch (instanceTransforms non-empty ⇔ run > 1) is one
 			// instanced draw: the transforms go through the scene pass's scratch
 			// VBO, which every mesh VAO reads at attribs 4–7 with divisor 1.
-			if (dc.instanceTotal() > 0 && canInstance)
+			if ((dc.gpuArgs >= 0 || dc.instanceTotal() > 0) && canInstance)
 			{
-				glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
-				BufferInstances(dc);   // spans straight from where they live, or the copied list
-				glBindBuffer(GL_ARRAY_BUFFER, 0);
+				if (dc.gpuArgs < 0)
+				{
+					glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
+					BufferInstances(dc);   // spans straight from where they live, or the copied list
+					glBindBuffer(GL_ARRAY_BUFFER, 0);
+				}
 				if (boundProgram != m_giGBufInstancedProgram)
 				{
 					glUseProgram(m_giGBufInstancedProgram);
@@ -7656,6 +7863,7 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 					glUniformMatrix4fv(m_uGiGBufInstViewProj, 1, GL_FALSE, glm::value_ptr(viewProj));
 				}
 				if (uInstRoughMetal >= 0) glUniform2f(uInstRoughMetal, dcRough, dcMetal);
+				if (dc.gpuArgs >= 0) { DrawCullBucket(static_cast<uint32_t>(dc.gpuArgs), dc.sectionIndex); continue; }
 				glDrawElementsInstanced(GL_TRIANGLES, range.count, GL_UNSIGNED_INT, range.offset,
 				                        static_cast<GLsizei>(dc.instanceTotal()));
 				static bool loggedOnce = false; // once per session, like the shadow pass
@@ -8495,7 +8703,7 @@ unsigned int OpenGLRenderer::RenderSSAO(const CommandBuffer& cmds, int pw, int p
 		? (reflMrt ? m_reflPrepassInstProgram : m_ssaoPosInstancedProgram) : 0u;
 	unsigned int boundProgram = plainProgram;
 	HE::UUID lastId{}; const GpuMesh* cMesh = nullptr; bool valid = false;
-	// The GPU cull's buckets (PlanCameraGpu, never on a reflection frame) draw after the CPU's list.
+	// The GPU cull's buckets (PlanCameraGpu) draw after the CPU's list.
 	const std::vector<DrawCall>& camDraws = CameraBucketDraws();
 	const size_t nCmd = cmds.drawCalls().size();
 	for (size_t di = 0; di < nCmd + camDraws.size(); ++di)
@@ -8545,7 +8753,7 @@ unsigned int OpenGLRenderer::RenderSSAO(const CommandBuffer& cmds, int pw, int p
 				}
 			}
 			if (dc.gpuArgs >= 0)
-				DrawCullBucket(static_cast<uint32_t>(dc.gpuArgs));
+				DrawCullBucket(static_cast<uint32_t>(dc.gpuArgs), dc.sectionIndex);
 			else
 				glDrawElementsInstanced(GL_TRIANGLES, range.count, GL_UNSIGNED_INT, range.offset,
 				                        static_cast<GLsizei>(dc.instanceTotal()));
@@ -10673,6 +10881,8 @@ bool OpenGLRenderer::EnsureInstanceCull()
 	{
 		g.cullProg = LinkComputeProgram(std::string("#version 430 core\n") + kInstCullCS);
 		g.uDims = glGetUniformLocation(g.cullProg, "uDims");
+		g.uHizDims = glGetUniformLocation(g.cullProg, "uHizDims");
+		g.uRaster = glGetUniformLocation(g.cullProg, "uRaster");
 		// The count draw (m_gpuDriven.drawIndirectCount: 4.6, or ARB_indirect_parameters; glad loads the 4.6 name on a 4.6 context
 		// only). Without it, or when its kernel does not build, the shadow views draw with the plain multi-draw.
 		const char* off = std::getenv("HE_GL_INDIRECT_COUNT");
@@ -10786,6 +10996,14 @@ bool OpenGLRenderer::EncodeInstanceCull(GpuCullSite& site, const std::vector<glm
 	glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
 	glUseProgram(g.cullProg);
 	glUniform4ui(g.uDims, n, B, V, 0);
+	const bool hiz = &site == &g.camera && g.hiz.frame == g.frame;
+	glUniform4ui(g.uHizDims, g.hiz.w, g.hiz.h, hiz ? g.hiz.levels : 0u, 0);
+	if (hiz)
+	{
+		glUniformMatrix4fv(g.uRaster, 1, GL_FALSE, glm::value_ptr(g.hiz.raster));
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, g.hiz.pyr);
+	}
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, g.instBuf);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, site.list);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, g.planesBuf);
@@ -10810,7 +11028,8 @@ bool OpenGLRenderer::EncodeInstanceCull(GpuCullSite& site, const std::vector<glm
 	// The draws read the commands (and the counts) and the survivors as vertex attribs; the verify readback reads the commands.
 	glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 	site.culledFor = g.frame;
-	if (CullVerify())   // HE_GPU_CULL_VERIFY: the counts the kernel made, against what the CPU culls the same buckets with
+	if (hiz) glBindTexture(GL_TEXTURE_2D, 0);
+	if (CullVerify() && !hiz)   // HE_GPU_CULL_VERIFY: the counts the kernel made, against what the CPU culls the same buckets with (which knows no pyramid)
 	{
 		std::vector<uint32_t> got(size_t(V) * B * 5);
 		glBindBuffer(GL_COPY_READ_BUFFER, site.args);
@@ -10827,7 +11046,8 @@ bool OpenGLRenderer::EncodeInstanceCull(GpuCullSite& site, const std::vector<glm
 		{
 			uint32_t sum = 0, live = 0;
 			for (uint32_t b = 0; b < B; ++b) { const uint32_t c = got[(size_t(v) * B + b) * 5 + 1]; sum += c; live += c != 0; }
-			const uint32_t cpu = HE::countVisibleBucketed(m_culler, m_renderWorld, cullVp[v], cb, g.vis);
+			const uint32_t cpu = HE::countVisibleBucketed(m_culler, m_renderWorld, cullVp[v], cb, g.vis,
+			                                              site.clu.marked ? std::span<const uint32_t>(site.clu.T.slotBase) : std::span<const uint32_t>{});
 			const bool bad = sum != cpu || (!packed.empty() && packed[v] != live);
 			if (bad || site.verifyFrame % 120 < 2)
 				HE_LOG_INFO(RHI, "OpenGLRenderer: GPU cull frame %llu %s %u: GPU %u, CPU %u, %u of %u commands live%s%s",
@@ -10859,21 +11079,534 @@ void OpenGLRenderer::VerifyInstancesTable()
 	++g.instVerifyCount;
 }
 
-// Does the material draw through a graph shader (the camera route draws built-in materials only)? Asked once per material per DrawScene.
-bool OpenGLRenderer::HasGraphShader(const HE::UUID& materialId)
+// Opaque enough, and built-in, or (deferred) a graph with a G-buffer tail and its instanced twin; on the forward path built-in only.
+bool OpenGLRenderer::BucketMaterialReady(const HE::UUID& materialId, bool deferred)
+{
+	glm::vec3 bc; float metallic, roughness, opacity = 1.0f;
+	ResolveMaterialParams(materialId, bc, metallic, roughness, opacity);
+	if (opacity < RenderSorter::kOpaqueOpacityThreshold) return false;
+#if defined(HE_HAVE_SHADERC)
+	uint64_t key = 0; std::string frag, vert;
+	if (!resolveMaterialShader(materialId, key, frag, vert)) return true;
+	if (!deferred || !RenderSorter::graphInstancingEnabled() || !resolveMaterialShaderGB(materialId, key, frag, vert)) return false;
+	const MaterialAsset* ma = m_contentManager->getMaterial(materialId);
+	if (!ma || !ma->customShaderDispGlsl.empty()) return false;   // the twin is never tessellated
+	const MaterialShaderVariant* pre = nullptr;
+	for (const auto& var : ma->precompiledShaders)
+		if (var.backend == static_cast<uint8_t>(HE::RendererBackend::OpenGL)) { pre = &var; break; }
+	return GetOrBuildMaterialProgram(key, frag, vert, pre, /*gbuffer=*/true)
+	    && GetOrBuildMaterialProgram(key, frag, vert, pre, /*gbuffer=*/true, /*instanced=*/true);
+#else
+	return true;
+#endif
+}
+
+bool OpenGLRenderer::StaticVelocityOn()
+{
+	static const bool on = [] { const char* e = std::getenv("HE_TAA_STATICVEL"); return !(e && *e == '0'); }();
+	return on;
+}
+
+// ── Cluster LOD (gpu-driven step 46): D3D12's runClusters on GL 4.3 ───────────────────────────────────────────────────
+// cluster_select.comp (its HE_GL form) cuts the cluster buckets' instances per view and copies the cut's triangles into the
+// site's index pool; a row is a DrawElementsIndirectCommand whose baseInstance is the instance's place in `models`, which the
+// instance-rate attribs of the site's vertex array read, so every pass draws it with its own instanced program and viewProj.
+// Tables, arena, streaming and the marks in the bucket list are D3D12's, step by step; the camera's feedback comes back
+// through a ring of buffers behind fences. The kernel writes SSBO bindings 4-6 too, the clustered lights' own: they are bound
+// again after it. A context with fewer than 14 storage blocks in a compute shader keeps whole meshes.
+static void Upload(GlBuf& b, const void* data, size_t bytes)
+{
+	EnsureBytes(b.buf, b.cap, bytes, 256);
+	glBindBuffer(GL_COPY_WRITE_BUFFER, b.buf);
+	glBufferSubData(GL_COPY_WRITE_BUFFER, 0, static_cast<GLsizeiptr>(bytes), data);
+	glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+}
+
+bool OpenGLRenderer::EnsureClusterSelect()
 {
 	GpuDriven& g = *m_gd;
-	auto& e = g.graphShaderOf[materialId];
-	if (e.first != g.frame)
+	if (g.cluProg) return true;
+	if (g.cluFailed) return false;
+	HE_PROFILE_SCOPE_N("GL::ClusterInit");
+	GLint blocks = 0, bindings = 0;
+	glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &blocks);
+	glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
+	try
 	{
-		bool has = false;
-#if defined(HE_HAVE_SHADERC)
-		uint64_t key = 0; std::string frag, vert;
-		has = resolveMaterialShader(materialId, key, frag, vert);
-#endif
-		e = { g.frame, has };
+		if (std::min(blocks, bindings) < 14) throw std::runtime_error("the context has " + std::to_string(std::min(blocks, bindings)) + " storage blocks, it needs 14");
+		const std::string src = kClusterSelectComp;
+		g.cluProg = LinkComputeProgram("#version 430 core\n#define HE_GL 1\n" + src.substr(src.find('\n') + 1));
+		static const char* const names[15] = { "stage", "works", "views", "instances", "rowTotal", "poolCap", "dynBase", "fbWords", "debugClu",
+		                                       "hizW", "hizH", "hizLevels", "capN", "capG", "capC" };
+		for (int k = 0; k < 15; ++k) g.cluDims[k] = glGetUniformLocation(g.cluProg, (std::string("dims.") + names[k]).c_str());
+		return true;
 	}
-	return e.second;
+	catch (const std::exception& e)
+	{
+		g.cluFailed = true;
+		HE_LOG_WARN(RHI, "OpenGLRenderer: the cluster selection failed, meshes keep their levels: %s", e.what());
+		return false;
+	}
+}
+
+bool OpenGLRenderer::MarkClusterBuckets(GpuCullSite& site, bool mark)
+{
+	ClusterSel& S = site.clu;
+	if (S.marked == mark) return true;
+	std::vector<uint32_t> list = site.b.bucketOf;
+	if (mark)
+		for (uint32_t& b : list)
+			if (b != HE::kNoBucket && S.T.drawsBucket(b)) b |= 0x80000000u;
+	glBindBuffer(GL_COPY_WRITE_BUFFER, site.list);
+	glBufferSubData(GL_COPY_WRITE_BUFFER, 0, static_cast<GLsizeiptr>(list.size() * 4), list.data());
+	glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+	S.marked = mark;
+	return true;
+}
+
+bool OpenGLRenderer::SyncClusterArena(ClusterArenaGl& C)
+{
+	HE::ClusterArena& A = C.arena;
+	if (!A.dirty && C.vb.buf && C.vbGeo != A.geoVersion)
+	{
+		if (A.geoLog.empty() || A.geoLog.front().version > C.vbGeo + 1) A.dirty = true;
+		else
+		{
+			glBindBuffer(GL_COPY_WRITE_BUFFER, C.vb.buf);
+			for (const HE::ClusterArena::GeoRange& r : A.geoLog)
+				if (r.version > C.vbGeo && !r.indices)
+					glBufferSubData(GL_COPY_WRITE_BUFFER, static_cast<GLintptr>(uint64_t(r.first) * 32), static_cast<GLsizeiptr>(uint64_t(r.count) * 32),
+					                A.verts.data() + size_t(r.first) * 8);
+			glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+			C.vbGeo = A.geoVersion;
+		}
+	}
+	if (!A.dirty && !A.recordsDirty) return true;
+	if (A.dirty && !A.verts.empty()) Upload(C.vb, A.verts.data(), A.verts.size() * 4);
+	Upload(C.cb, A.records.data(), A.records.size());
+	Upload(C.nb, A.nodes.data(), A.nodes.size() * sizeof(HE::ClusterArena::Node));
+	if (A.dirty)
+	{
+		C.vbGeo = A.geoVersion;
+		++C.gen;   // each pool takes the indices in again
+		HE_LOG_INFO(RHI, "OpenGLRenderer: cluster arena %zu vertices, %zu triangles, %zu clusters (%.1f MB)", A.verts.size() / 8,
+		            A.indices.size() / 3, A.records.size() / HE::ClusterArena::kRecordBytes,
+		            double(A.verts.size() * 4 + A.indices.size() * 4 + A.records.size()) / 1048576.0);
+	}
+	A.dirty = A.recordsDirty = false;
+	return true;
+}
+
+// The selections that have come back by now: the pool and the lists grow to what they asked for, the stats, the page feedback.
+void OpenGLRenderer::ReadClusterStat(ClusterSel& S, const char* what)
+{
+	static const bool stats = std::getenv("HE_CLUSTER_STATS") != nullptr;
+	std::vector<uint32_t> r;
+	for (uint32_t k = 0; k < std::size(S.rb); ++k)
+	{
+		ClusterSel::Readback& B = S.rb[(S.rbAt + k) % std::size(S.rb)];   // the oldest first
+		if (!B.fence) continue;
+		const GLenum st = glClientWaitSync(B.fence, 0, 0);
+		if (st != GL_ALREADY_SIGNALED && st != GL_CONDITION_SATISFIED) continue;
+		glDeleteSync(B.fence); B.fence = nullptr;
+		r.resize(8 + 2 * size_t(B.words));
+		glBindBuffer(GL_COPY_READ_BUFFER, B.b.buf);
+		glGetBufferSubData(GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(r.size() * 4), r.data());
+		glBindBuffer(GL_COPY_READ_BUFFER, 0);
+		if (r[0] > S.poolCap) S.poolCap = r[0] + r[0] / 4;
+		for (auto [asked, cap] : { std::pair{ r[3], &S.capN }, std::pair{ r[4], &S.capG }, std::pair{ std::max(r[5], r[6]), &S.capC } })
+			if (asked > *cap) *cap = std::min(asked + asked / 4, 16u << 20);
+		S.shortfalls += r[1] != 0;
+		if (r[1])
+			HE_LOG_INFO(RHI, "OpenGLRenderer: cluster LOD ran out of room, %u sections drawn from their coarsest cut that frame (pool now %u indices, lists %u / %u / %u)",
+			            r[1], S.poolCap, S.capN, S.capG, S.capC);
+		if (stats)
+			HE_LOG_INFO(RHI, "OpenGLRenderer: cluster LOD (%s, %u views) %u instances, %u triangles selected, %u sections whole (pool %u indices; walked %u nodes, %u groups, %u clusters, drew %u)",
+			            what, B.views, static_cast<uint32_t>(S.T.work.size()), r[2], r[1], S.poolCap, r[3], r[4], r[5], r[6]);
+		if (B.words && B.gen == m_gd->clu.arena.generation) S.fbBits.assign(r.begin() + 8, r.end());
+	}
+}
+
+// Whether a camera draw of this material may be a cluster cut: opaque, without a vertex body (WPO) or displacement.
+static bool ClusterMaterial(const ContentManager& cm, const HE::UUID& id)
+{
+	const MaterialAsset* ma = id == HE::UUID{} ? nullptr : cm.getMaterial(id);
+	return !ma || (ma->blendMode == 0 && ma->customShaderVertGlsl.empty() && ma->customShaderDispGlsl.empty());
+}
+static const HE::ClusterArena::Mesh* ClusterMeshOf(HE::ClusterArena& A, ContentManager& cm, const HE::UUID& mesh)
+{
+	// A packed mesh's pages apart come from the mount (step 16d); the reader's jobs never reach back into the manager.
+	if (!A.pageReader) A.pageReader = [&cm](const HE::UUID& e) { return cm.detachedMountedEntryReader(e); };
+	return A.ensure(mesh, cm.getStaticMesh(mesh));
+}
+static void SizeClusterLists(uint32_t& capN, uint32_t& capG, uint32_t& capC, const HE::ClusterTables::Rows& R, uint32_t views)
+{
+	capN = static_cast<uint32_t>(std::clamp<uint64_t>(R.nodes * views, 256, 4u << 20));
+	capG = static_cast<uint32_t>(std::clamp<uint64_t>(R.groups * views, 1024, 256u << 10));
+	capC = static_cast<uint32_t>(std::clamp<uint64_t>(R.clusters * views, 4096, 512u << 10));
+}
+
+// The select of one site (the camera's, or the shadow views') for the views g.cullVp holds: tables, arena, the list's marks, the
+// dispatch. False: nothing runs, the site draws whole meshes (its list is unmarked again).
+bool OpenGLRenderer::RunClusters(GpuCullSite& site, bool shadow)
+{
+	GpuDriven& g = *m_gd;
+	ClusterSel& S = site.clu;
+	S.on = false;
+	const uint32_t V = static_cast<uint32_t>(g.cullVp.size());
+	auto off = [&] { MarkClusterBuckets(site, false); return false; };
+	if (!ClusterLodWanted() || g.cluFailed || g.sceneH <= 0 || !m_contentManager || site.b.buckets == 0 || V == 0 || !EnsureClusterSelect()) return off();
+	HE_PROFILE_SCOPE_N("GL::ClusterSelect");
+	HE::ClusterArena& A = g.clu.arena;
+	ReadClusterStat(S, shadow ? "shadow" : "camera");
+	if (S.tablesFor != site.serial)   // the tables follow the buckets
+	{
+		HE_PROFILE_SCOPE_N("GL::ClusterTables");
+		S.tablesFor = site.serial; S.marked = false;
+		S.T.build(site.b.bucketOf, site.b.buckets, [&](uint32_t b) -> const HE::ClusterArena::Mesh* {
+			// Shadows: any material (a masked caster is in no bucket). A sectioned camera bucket was asked section by section.
+			const RenderObject& rep = m_renderWorld.objects[site.b.bucketRep[b]];
+			if (!shadow && rep.sections.empty() && !ClusterMaterial(*m_contentManager, rep.materialAssetId)) return nullptr;
+			return ClusterMeshOf(A, *m_contentManager, rep.meshAssetId);
+		}, HE::clusterListEntries());
+		S.R = S.T.layoutRows(site.b.bucketOf);
+		SizeClusterLists(S.capN, S.capG, S.capC, S.R, V);
+		if (S.T.slots) { Upload(S.works, S.R.works.data(), S.R.works.size() * 4); Upload(S.info, S.R.info.data(), S.R.info.size() * 4); }
+	}
+	if (S.T.slots == 0) return off();
+	if (!shadow && A.stream.on)
+	{
+		HE_PROFILE_SCOPE_N("GL::ClusterStream");
+		const size_t words = S.fbBits.size() / 2;
+		if (words) A.tick(S.fbBits.data(), S.fbBits.data() + words, words);
+		else A.tick(nullptr, nullptr, 0);
+		S.fbBits.clear();
+		for (const HE::UUID& id : A.changedMeshes) g.cluChanged.insert(id);
+		A.changedMeshes.clear();
+	}
+	if (!SyncClusterArena(g.clu)) return off();
+	MarkClusterBuckets(site, true);
+	return DispatchClusters(S, g.clu, g.instBuf, g.cullVp, shadow, !shadow && g.hiz.frame == g.frame) || off();
+}
+
+void OpenGLRenderer::BindClusterSelect(const ClusterSel& S, const ClusterArenaGl& C, unsigned int instances)
+{
+	const GLuint b[14] = { instances, S.works.buf, C.cb.buf, C.nb.buf, S.viewsB.buf, S.info.buf, S.stat.buf, S.args.buf, S.lists.buf, S.rows.buf,
+	                       S.cmds.buf, S.pool.buf, S.dbg.buf, S.models.buf };
+	glUseProgram(m_gd->cluProg);
+	for (GLuint k = 0; k < 14; ++k) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, k, b[k]);
+}
+
+// The clustered lights' lists back at their bindings (CreateClusterSSBOs binds them once for good).
+static void RebindClusterLights(const unsigned int (&ssbo)[3])
+{
+	using Lib = HE::MaterialShaderLibrary;
+	const int at[3] = { Lib::kGlClusterLightsSsboBinding, Lib::kGlClusterGridSsboBinding, Lib::kGlClusterIndexSsboBinding };
+	for (int k = 0; k < 3; ++k) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, static_cast<GLuint>(at[k]), ssbo[k]);
+}
+
+bool OpenGLRenderer::DispatchClusters(ClusterSel& S, ClusterArenaGl& C, unsigned int instances, const std::vector<glm::mat4>& vps, bool shadow, bool hiz)
+{
+	GpuDriven& g = *m_gd;
+	HE::ClusterArena& A = C.arena;
+	const uint32_t V = static_cast<uint32_t>(vps.size());
+	const uint32_t dynBase = static_cast<uint32_t>(A.indices.size());
+	S.poolCap = std::max<uint32_t>(S.poolCap, static_cast<uint32_t>(std::clamp<uint64_t>(S.R.fullIndices * V, 1u << 16, 4u << 20)));
+	const uint32_t rows = S.R.rowTotal, works = static_cast<uint32_t>(S.T.work.size());
+	const uint32_t fbWords = (!shadow && A.stream.on && A.pageCount()) ? (A.pageCount() + 31) / 32 : 0;
+	const size_t statBytes = (8 + 2 * size_t(fbWords)) * 4, poolBytes = (size_t(dynBase) + S.poolCap) * 4;
+	static const GLint64 maxBlock = [] { GLint64 m = 0; glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &m); return m; }();
+	if (static_cast<GLint64>(poolBytes) > maxBlock)
+	{
+		HE_LOG_ONCE(RHI, Warning, "OpenGLRenderer: the cluster index pool (%zu MB) passes the context's storage block limit, meshes draw whole", poolBytes >> 20);
+		return false;
+	}
+	const uint32_t noGroups[12] = { 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1 };   // stages 1, 2, 3 and 5; the stage before raises x
+	EnsureBytes(S.lists.buf, S.lists.cap, (size_t(S.capN) + S.capG + 2 * size_t(S.capC)) * 8, 256);
+	EnsureBytes(S.rows.buf, S.rows.cap, (size_t(V) * rows * 2 + size_t(V) * works) * 4, 256);
+	EnsureBytes(S.cmds.buf, S.cmds.cap, size_t(V) * rows * 20, 256);
+	EnsureBytes(S.models.buf, S.models.cap, S.R.workOf.size() * sizeof(glm::mat4), 256);
+	EnsureBytes(S.dbg.buf, S.dbg.cap, 256, 256);
+	bool whole = S.poolGen != C.gen;   // the pool's head: the arena's indices
+	if (!S.pool.buf || S.pool.cap < poolBytes)
+	{
+		whole = true;
+		if (!S.pool.buf) glGenBuffers(1, &S.pool.buf);
+		glBindBuffer(GL_COPY_WRITE_BUFFER, S.pool.buf);
+		glBufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(poolBytes), nullptr, GL_DYNAMIC_COPY);
+		S.pool.cap = poolBytes;
+	}
+	if (!whole && S.poolGeo != A.geoVersion && (A.geoLog.empty() || A.geoLog.front().version > S.poolGeo + 1)) whole = true;
+	glBindBuffer(GL_COPY_WRITE_BUFFER, S.pool.buf);
+	if (whole) glBufferSubData(GL_COPY_WRITE_BUFFER, 0, static_cast<GLsizeiptr>(size_t(dynBase) * 4), A.indices.data());
+	else if (S.poolGeo != A.geoVersion)
+		for (const HE::ClusterArena::GeoRange& r : A.geoLog)
+			if (r.version > S.poolGeo && r.indices)
+				glBufferSubData(GL_COPY_WRITE_BUFFER, static_cast<GLintptr>(uint64_t(r.first) * 4), static_cast<GLsizeiptr>(uint64_t(r.count) * 4), A.indices.data() + r.first);
+	glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+	S.poolGen = C.gen; S.poolGeo = A.geoVersion;
+
+	struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; glm::mat4 raster; };
+	static const float shadowEnv = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+	const float threshold = shadow && shadowEnv > 0.0f ? shadowEnv : ClusterErrorPx();
+	std::vector<View> views(V);
+	for (uint32_t v = 0; v < V; ++v)
+	{
+		const Frustum fr = Frustum::fromViewProj(vps[v]);
+		for (int p = 0; p < 6; ++p) views[v].planes[p] = fr.planes[p];
+		views[v].raster = g.hiz.raster;   // read with the pyramid only
+		views[v].camPos = glm::vec4(m_renderWorld.camera.position, 1.0f);
+		views[v].lod    = glm::vec4(m_renderWorld.camera.projection[1][1] * 0.5f * float(g.sceneH), threshold, 1e-3f, 0.0f);
+		if (shadow && v < g.cluShadowTexels.size() && g.cluShadowTexels[v] > 0.0f)   // a sun cascade: its own texels (step 15 A2)
+			views[v].lod = glm::vec4(g.cluShadowTexels[v], HE::clusterShadowTexels(), 1e-3f, 1.0f);
+	}
+	const std::vector<uint8_t> zero(statBytes, uint8_t(0));
+	Upload(S.viewsB, views.data(), views.size() * sizeof(View));
+	Upload(S.stat, zero.data(), statBytes);
+	Upload(S.args, noGroups, sizeof noGroups);
+	if (!S.vao && C.vb.buf)
+	{
+		glGenVertexArrays(1, &S.vao);
+		ConfigureMeshVao(S.vao, C.vb.buf, S.pool.buf, 0, S.models.buf);
+	}
+
+	BindClusterSelect(S, C, instances);
+	const uint32_t dims[15] = { 0, works, V, 0, rows, S.poolCap, dynBase, fbWords, 0, g.hiz.w, g.hiz.h, hiz ? g.hiz.levels : 0u, S.capN, S.capG, S.capC };
+	for (int k = 0; k < 15; ++k) glUniform1ui(g.cluDims[k], dims[k]);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, hiz ? g.hiz.pyr : 0);
+	glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, S.args.buf);
+	for (uint32_t stage = 0; stage < 6; ++stage)
+	{
+		if (stage > 0) { glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT); glUniform1ui(g.cluDims[0], stage); }
+		if (stage == 0 || stage == 4) glDispatchCompute((works * V + 63) / 64, 1, 1);
+		else glDispatchComputeIndirect(static_cast<GLintptr>((stage == 5 ? 3 : stage - 1) * 12));
+	}
+	glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_ELEMENT_ARRAY_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+	RebindClusterLights(m_clusterSSBO);
+
+	ClusterSel::Readback& B = S.rb[S.rbAt];
+	if (!B.fence)   // else still under way: this frame's numbers are not read
+	{
+		EnsureBytes(B.b.buf, B.b.cap, statBytes, 256);
+		glBindBuffer(GL_COPY_READ_BUFFER, S.stat.buf);
+		glBindBuffer(GL_COPY_WRITE_BUFFER, B.b.buf);
+		glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, static_cast<GLsizeiptr>(statBytes));
+		glBindBuffer(GL_COPY_READ_BUFFER, 0);
+		glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+		B.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+		B.views = V; B.words = fbWords; B.gen = fbWords ? A.generation : 0;
+		S.rbAt = (S.rbAt + 1) % std::size(S.rb);
+	}
+	S.views = V; S.dynBase = dynBase;
+	S.on = true; S.frame = g.frame;
+	return true;
+}
+
+// The skinned meshes' cut (D3D12's planSkinClusters): a DAG with indices into the mesh's own vertices, so a cut replaces the
+// element buffer of the classic skinned draw.
+void OpenGLRenderer::PlanSkinClusters()
+{
+	GpuDriven& g = *m_gd;
+	GpuDriven::Skin& Q = g.skin;
+	ClusterSel& S = Q.S;
+	S.on = false;
+	const std::vector<SkinnedRenderObject>& objs = m_renderWorld.skinnedObjects;
+	const uint32_t n = static_cast<uint32_t>(objs.size());
+	Q.mesh.assign(n, nullptr);
+	if (!ClusterLodWanted() || !GpuCullWanted() || g.stillFrame || g.cluFailed || g.sceneH <= 0 || !m_contentManager || n == 0 || !EnsureClusterSelect()) return;
+	HE_PROFILE_SCOPE_N("GL::SkinClusters");
+	ReadClusterStat(S, "skinned");
+	uint64_t key = 1469598103934665603ull;   // FNV-1a over which objects draw which DAG: the tables follow it
+	bool any = false;
+	for (uint32_t i = 0; i < n; ++i)
+	{
+		const GpuSkeletalMesh* sm = ResolveSkeletalMesh(objs[i].meshAssetId);
+		const SkeletalMeshAsset* asset = sm ? m_contentManager->getSkeletalMesh(objs[i].meshAssetId) : nullptr;
+		const HE::ClusterArena::Mesh* c = asset ? Q.A.arena.ensureSkinned(objs[i].meshAssetId, asset) : nullptr;
+		if (c && c->sourceVertices == sm->vertexCount) { Q.mesh[i] = c; any = true; }   // else a reimport not yet seen: drawn whole
+		key = (key ^ uint64_t(reinterpret_cast<uintptr_t>(Q.mesh[i]))) * 1099511628211ull;
+	}
+	if (!any) return;
+	if (S.tablesFor != key)
+	{
+		S.tablesFor = key;
+		Q.bucketOf.resize(n);
+		std::iota(Q.bucketOf.begin(), Q.bucketOf.end(), 0u);
+		S.T.build(Q.bucketOf, n, [&](uint32_t b) { return Q.mesh[b]; }, HE::clusterListEntries());
+		S.R = S.T.layoutRows(Q.bucketOf);
+		SizeClusterLists(S.capN, S.capG, S.capC, S.R, 1);
+		if (S.T.slots) { Upload(S.works, S.R.works.data(), S.R.works.size() * 4); Upload(S.info, S.R.info.data(), S.R.info.size() * 4); }
+	}
+	if (S.T.slots == 0 || !SyncClusterArena(Q.A)) return;
+	std::vector<HE::GpuInstance> inst(n);
+	for (uint32_t i = 0; i < n; ++i)
+	{
+		const glm::mat4 rt = glm::transpose(objs[i].transform);
+		for (int r = 0; r < 3; ++r) inst[i].world[r] = inst[i].prevWorld[r] = rt[r];
+	}
+	Upload(Q.inst, inst.data(), inst.size() * sizeof(HE::GpuInstance));
+	DispatchClusters(S, Q.A, Q.inst.buf, { m_renderWorld.camera.projection * m_renderWorld.camera.view }, /*shadow=*/false, /*hiz=*/false);
+}
+
+// Skinned object `object`'s cut (a section's row, every section's for sectionIndex < 0) with the skinned program and the mesh's
+// vertex array bound. False: drawn whole.
+bool OpenGLRenderer::DrawSkinCut(const GpuSkeletalMesh& mesh, int object, int sectionIndex)
+{
+	if (!m_gd) return false;
+	const GpuDriven::Skin& Q = m_gd->skin;
+	const ClusterSel& S = Q.S;
+	if (object < 0 || !S.on || S.frame != m_gd->frame || size_t(object) >= Q.mesh.size() || !Q.mesh[object]) return false;
+	const auto [first, count] = S.rowRun(static_cast<uint32_t>(object), sectionIndex);
+	if (!count) return false;
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, S.pool.buf);   // (the vertex array's own element buffer goes back below)
+	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, S.cmds.buf);
+	glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, reinterpret_cast<const void*>(uintptr_t(first) * 20), static_cast<GLsizei>(count), 0);
+	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.ebo);
+	return true;
+}
+
+// ── The camera's depth pyramid (gpu-driven step 48; the OcclusionCulling setting): D3D12's encodeCameraHiZ, whose comment says
+// how. Reversed-Z only (the test reads a farther depth as a smaller one). The CPU's OcclusionCuller keeps what no bucket takes.
+void OpenGLRenderer::EncodeCameraHiZ(const glm::mat4& viewProjGL, const glm::mat4& raster)
+{
+	GpuDriven& g = *m_gd;
+	GpuDriven::HiZ& Z = g.hiz;
+	GpuCullSite& site = g.camera;
+	ClusterSel& S = site.clu;
+	if (!m_occlusionCuller.settings().enabled || !m_reversedZ || !m_depthInstancedProgram || Z.failed || g.sceneH <= 0) return;
+	const bool clusters = ClusterLodWanted() && !g.cluFailed;
+	if (clusters && (S.tablesFor != site.serial || (S.T.slots && (!S.marked || S.frame + 1 != g.frame)))) return;
+	if (!clusters && S.marked) return;
+	GLint vpWas[4]; glGetIntegerv(GL_VIEWPORT, vpWas);
+	const uint32_t w = static_cast<uint32_t>(g.sceneW), h = static_cast<uint32_t>(g.sceneH);
+	GLint fboWas = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fboWas);
+	GpuPassScope _timer(this, "HiZ");
+	if (!Z.prog)
+	{
+		try { Z.prog = LinkComputeProgram(std::string("#version 430 core\n") + kHizReduceCS); }
+		catch (const std::exception& e)
+		{
+			Z.failed = true;
+			HE_LOG_WARN(RHI, "OpenGLRenderer: the depth pyramid's kernel failed, occlusion stays the CPU's: %s", e.what());
+			return;
+		}
+		Z.uLevel = glGetUniformLocation(Z.prog, "uLevel");
+	}
+	if (Z.w != w || Z.h != h)
+	{
+		if (Z.fbo) glDeleteFramebuffers(1, &Z.fbo);
+		for (GLuint* t : { &Z.depth, &Z.pyr }) if (*t) glDeleteTextures(1, t);
+		uint32_t levels = 1;
+		while ((std::max(w, h) >> levels) > 0 && levels < 16) ++levels;
+		auto tex = [&](GLuint& t, GLenum fmt, uint32_t mips)
+		{
+			glGenTextures(1, &t);
+			glBindTexture(GL_TEXTURE_2D, t);
+			glTexStorage2D(GL_TEXTURE_2D, static_cast<GLsizei>(mips), fmt, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips > 1 ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+			glBindTexture(GL_TEXTURE_2D, 0);
+		};
+		glActiveTexture(GL_TEXTURE0);
+		tex(Z.depth, GL_DEPTH_COMPONENT32F, 1);
+		tex(Z.pyr, GL_R32F, levels);
+		glGenFramebuffers(1, &Z.fbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, Z.fbo);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, Z.depth, 0);
+		glDrawBuffer(GL_NONE);
+		glReadBuffer(GL_NONE);
+		const bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+		glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fboWas));
+		Z.w = w; Z.h = h; Z.levels = levels;
+		if (!ok) { Z.failed = true; HE_LOG_WARN(RHI, "%s", "OpenGLRenderer: the depth pyramid's framebuffer failed, occlusion stays the CPU's"); return; }
+	}
+	Z.raster = raster;
+	const bool cut = clusters && S.T.slots;
+	if (cut)   // the last cut's draws read their matrices from `models`: this frame's there
+	{
+		BindClusterSelect(S, g.clu, g.instBuf);
+		const uint32_t works = static_cast<uint32_t>(S.T.work.size());
+		glUniform1ui(g.cluDims[0], 6u); glUniform1ui(g.cluDims[1], works); glUniform1ui(g.cluDims[2], 1u);
+		glDispatchCompute((works + 63) / 64, 1, 1);
+		glMemoryBarrier(GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
+		RebindClusterLights(m_clusterSSBO);
+	}
+	if (!EncodeInstanceCull(site, { viewProjGL }, "occluders")) return;
+	site.culledFor = ~0ull;   // the passes' cull comes after, in the same buffers
+	const GLboolean depthWas = glIsEnabled(GL_DEPTH_TEST), blendWas = glIsEnabled(GL_BLEND);
+	glBindFramebuffer(GL_FRAMEBUFFER, Z.fbo);
+	glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+	glEnable(GL_DEPTH_TEST); glDepthFunc(DepthLess()); glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+	const float farD = FarDepth();
+	glClearBufferfv(GL_DEPTH, 0, &farD);
+	glUseProgram(m_depthInstancedProgram);
+	glUniformMatrix4fv(m_uDepthInstVP, 1, GL_FALSE, glm::value_ptr(raster));
+	S.on = cut;   // the cut before this one (RunClusters comes next and decides anew)
+	for (uint32_t b = 0; b < site.b.buckets; ++b)
+	{
+		const RenderObject& rep = m_renderWorld.objects[site.b.bucketRep[b]];
+		if (!(cut && S.T.drawsBucket(b)) && (!rep.sections.empty() || !ClusterMaterial(*m_contentManager, rep.materialAssetId))) continue;   // cut-outs and moved vertices hide nothing
+		DrawCullBucket(b, -1);
+	}
+	glBindVertexArray(0);
+	glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fboWas));
+	glViewport(vpWas[0], vpWas[1], vpWas[2], vpWas[3]);
+	if (!depthWas) glDisable(GL_DEPTH_TEST);
+	if (blendWas) glEnable(GL_BLEND);
+	glUseProgram(Z.prog);
+	glActiveTexture(GL_TEXTURE0);
+	for (uint32_t l = 0; l < Z.levels; ++l)
+	{
+		glBindTexture(GL_TEXTURE_2D, l ? Z.pyr : Z.depth);
+		glBindImageTexture(0, Z.pyr, static_cast<GLint>(l), GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+		glUniform1i(Z.uLevel, static_cast<GLint>(l));
+		glDispatchCompute((std::max(w >> l, 1u) + 7) / 8, (std::max(h >> l, 1u) + 7) / 8, 1);
+		glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+	}
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+	Z.frame = g.frame;
+}
+
+// The cull's objects are not in RenderVelocity's list: those that moved draw here with the geometry the camera drew. The instanced
+// programs multiply the matrices in the shader, so the depths differ in the last bits: a hair nearer (2 mm at 100 m, reversed-Z).
+void OpenGLRenderer::DrawMovedVelocity(const glm::mat4& viewProjJit, const glm::mat4& viewProjClean, const glm::mat4& prevHere)
+{
+	if (!m_gd || !m_gd->camActive) return;
+	const GpuDriven& g = *m_gd;
+	const GpuCullSite& site = g.camera;
+	glm::mat4 nearer(1.0f);
+	if (m_reversedZ) nearer[2][2] = 1.0f + 2e-5f;
+	else             nearer[3][2] = -1e-6f;
+	for (const uint32_t idx : g.scene.movedObjects())
+	{
+		if (idx >= site.b.bucketOf.size() || site.b.bucketOf[idx] >= site.b.buckets) continue;
+		const RenderObject& obj = m_renderWorld.objects[idx];
+		glUniformMatrix4fv(m_uTaaVelMvpJitter, 1, GL_FALSE, glm::value_ptr(nearer * (viewProjJit * obj.transform)));
+		glUniformMatrix4fv(m_uTaaVelMvpNow,    1, GL_FALSE, glm::value_ptr(viewProjClean * obj.transform));
+		glUniformMatrix4fv(m_uTaaVelMvpPrev,   1, GL_FALSE, glm::value_ptr(prevHere * g.scene.prevModel(idx)));
+		const ClusterSel& S = site.clu;
+		if (S.on && S.T.drawsBucket(site.b.bucketOf[idx]))   // its own rows of view 0, one per section
+		{
+			const int32_t k = S.R.workOf[idx];
+			if (k < 0) continue;
+			const uint32_t* w = &S.R.works[size_t(k) * 8];   // [3] slotBase, [4] ordinal, [5] sections
+			glBindVertexArray(S.vao);
+			glBindBuffer(GL_DRAW_INDIRECT_BUFFER, S.cmds.buf);
+			for (uint32_t s = 0; s < w[5]; ++s)
+				glDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, reinterpret_cast<const void*>(uintptr_t(S.R.slotRow[w[3] + s] + w[4]) * 20));
+			glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+			continue;
+		}
+		const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
+		if (!mesh || !mesh->vao || mesh->indexCount <= 0) continue;
+		glBindVertexArray(mesh->vao);
+		glDrawElements(GL_TRIANGLES, mesh->indexCount, GL_UNSIGNED_INT, mesh->indices());
+	}
 }
 
 // The shadow pass's views the GPU cull takes: every view with casters, except a local layer whose light sits on a bucketed
@@ -10910,7 +11643,7 @@ int OpenGLRenderer::PlanShadowGpu(size_t nCsmViews, size_t nViews, bool maskedAp
 				if (site.b.bucketOf[i] != HE::kNoBucket && std::binary_search(skips.begin(), skips.end(), m_renderWorld.objects[i].entityId))
 					g.blocked.push_back(m_renderWorld.objects[i].entityId);
 	}
-	g.cullVp.clear();
+	g.cullVp.clear(); g.cluShadowTexels.clear();
 	int gpuViews = 0;
 	for (size_t v = 0; v < nViews; ++v)
 	{
@@ -10919,8 +11652,10 @@ int OpenGLRenderer::PlanShadowGpu(size_t nCsmViews, size_t nViews, bool maskedAp
 		if (sv.skip != kNoOwnerEntity && std::find(g.blocked.begin(), g.blocked.end(), sv.skip) != g.blocked.end()) continue;
 		g.shadowViewOf[v] = gpuViews++;
 		g.cullVp.push_back(sv.viewProj);
+		g.cluShadowTexels.push_back(v < g.shadowViewTexels.size() ? g.shadowViewTexels[v] : 0.0f);
 	}
 	if (gpuViews == 0) return 0;
+	RunClusters(site, true);   // the cluster buckets' casters, before the cull that then leaves them out
 	if (!EncodeInstanceCull(site, g.cullVp, "shadow view"))
 	{
 		std::fill(g.shadowViewOf.begin(), g.shadowViewOf.end(), -1);   // not this frame after all
@@ -10939,36 +11674,46 @@ int OpenGLRenderer::PlanShadowGpu(size_t nCsmViews, size_t nViews, bool maskedAp
 }
 
 // The camera passes' route, decided once per frame before the CPU culls the camera: the static meshes in buckets (one per what
-// GeometryPass batches by: mesh, material, tint, shadow opt-out; opaque, built-in material, no sections or per-entity params,
-// contributing to AO) are culled by one dispatch for the G-buffer / forward pass and the SSAO position pre-pass (both read
-// view 0). Every pass adds CameraBucketDraws() (one draw per bucket, DrawCall::gpuArgs = bucket) to its opaque list; the CPU
-// culls only what no bucket takes. A frame with a pass that has no GPU route keeps the whole camera on the CPU: TAA (jittered
-// matrices, the velocity pass reads the sorted list), GI, SSR (their pre-passes draw the list their own way) and occlusion
-// culling (it refines the CPU's list). Returns true when the GPU took the buckets (the caller culls past the prefix).
-bool OpenGLRenderer::PlanCameraGpu(const glm::mat4& viewProjGL)
+// GeometryPass batches by; opaque, contributing to AO) are culled by one dispatch for every camera pass: a slot is the model
+// alone, each pass's instanced program multiplies its own matrix in (the jittered one, or the clean one of the pre-passes). On
+// the deferred path a graph material with a G-buffer tail draws through its instanced twin, and a mesh of several materials
+// section by section where its cluster cut splits it. Every pass adds CameraBucketDraws() (DrawCall::gpuArgs = bucket) to its
+// opaque list; the CPU culls only what no bucket takes. What moved of itself draws its velocity from
+// GpuSceneMirror::movedObjects, the rest gets the static one from the depth. Returns true when the GPU took the buckets (the
+// caller culls past the prefix).
+bool OpenGLRenderer::PlanCameraGpu(const glm::mat4& viewProjGL, const glm::mat4& raster, int width, int height)
 {
 	GpuDriven& g = *m_gd;
 	g.camActive = false;
+	g.sceneW = width; g.sceneH = height;
+	const bool gi = m_giEnabled || m_giReflEnabled, deferred = m_renderPath == HE::RenderPath::Deferred;
+	if (gi) CreateGIPipelines();
 	// The G-buffer's instanced program exists only once EnsureDeferredPipelines ran: a forward frame never needs it.
 	if (!GpuCullReady() || !m_contentManager || !m_instanceVBO || !m_instancedProgram
-	    || (m_renderPath == HE::RenderPath::Deferred && !m_gbufferInstancedProgram)
-	    || (m_ssaoEnabled && !m_ssaoPosInstancedProgram) || TaaActive() || m_giEnabled || m_giReflEnabled || m_ssrEnabled
-	    || m_occlusionCuller.settings().enabled || !EnsureInstanceCull())
+	    || (deferred && !m_gbufferInstancedProgram) || (m_ssaoEnabled && !m_ssaoPosInstancedProgram)
+	    || (TaaActive() && (!m_taaStaticVelProgram || !StaticVelocityOn())) || (gi && m_giGBufProgram && !m_giGBufInstancedProgram)
+	    || (m_ssrEnabled && !deferred && EnsureReflPrepassProgram() && !m_reflPrepassInstProgram) || !EnsureInstanceCull())
 		return false;
 	HE_PROFILE_SCOPE_N("GL::CameraGpuCull");
 	if (CullVerify()) VerifyInstancesTable();
 	GpuCullSite& site = g.camera;
 	const std::vector<HE::GpuInstance>& ginst = g.scene.instances();
+	g.camMatOk.clear();   // a material's answer holds for this DrawScene
+	auto matDrawable = [&](const HE::UUID& id)
+	{
+		auto [it, fresh] = g.camMatOk.try_emplace(id, true);
+		if (fresh) it->second = BucketMaterialReady(id, deferred);
+		return it->second;
+	};
 	auto objDrawable = [&](const RenderObject& obj)
 	{
 		if (obj.isCluster() || obj.landscapeIndex >= 0 || obj.weightmapTextureId != HE::UUID{} || !obj.contributesAO
-		    || !obj.sections.empty() || !obj.paramOverride.empty())
+		    || obj.instanceTint.a < RenderSorter::kOpaqueOpacityThreshold || !matDrawable(obj.materialAssetId))
 			return false;
-		// The loops decide translucency from the material as they resolve it at the draw (cOpacity), not from the DrawCall's scalar.
-		glm::vec3 bc; float metallic, roughness, opacity = 1.0f;
-		ResolveMaterialParams(obj.materialAssetId, bc, metallic, roughness, opacity);
-		if (opacity * obj.instanceTint.a < RenderSorter::kOpaqueOpacityThreshold) return false;
-		return !HasGraphShader(obj.materialAssetId);   // a graph material draws through its own program
+		if (obj.sections.empty()) return true;
+		for (const RenderSection& s : obj.sections)
+			if (s.indexCount && (!matDrawable(s.materialAssetId) || !ClusterMaterial(*m_contentManager, s.materialAssetId))) return false;
+		return ClusterLodWanted() && !g.cluFailed && EnsureClusterSelect() && ClusterMeshOf(g.clu.arena, *m_contentManager, obj.meshAssetId) != nullptr;
 	};
 	// A material that loaded since with a graph shader, or a new opacity, takes its bucket's object back to the CPU.
 	for (uint32_t b = 0; b < site.b.buckets; ++b)
@@ -10988,13 +11733,16 @@ bool OpenGLRenderer::PlanCameraGpu(const glm::mat4& viewProjGL)
 			gp.execute(m_renderWorld, { site.b.bucketRep[b] }, one);
 			for (DrawCall d : one.drawCalls())
 			{
-				if (d.sectionIndex >= 0) continue;   // excluded by objDrawable
 				d.gpuArgs = static_cast<int32_t>(b);
 				g.camDraws.push_back(std::move(d));
 			}
 		}
+		std::stable_sort(g.camDraws.begin(), g.camDraws.end(), [](const DrawCall& x, const DrawCall& y)   // fewer material switches
+			{ return std::memcmp(&x.materialAssetId, &y.materialAssetId, sizeof(HE::UUID)) < 0; });
 	}
 	g.cullVp.assign(1, viewProjGL);   // what the CPU culls the camera by
+	EncodeCameraHiZ(viewProjGL, raster);
+	RunClusters(site, false);   // the cluster buckets' cut, before the cull that then leaves them out
 	if (!EncodeInstanceCull(site, g.cullVp, "camera view")) return false;
 	g.camActive = true;
 	static uint64_t loggedSplit = ~0ull;
@@ -11032,14 +11780,33 @@ void OpenGLRenderer::DrawCullViews(unsigned int view, const glm::mat4& viewProj)
 		glBindBuffer(GL_DRAW_INDIRECT_BUFFER, s.args);
 		glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, first, static_cast<GLsizei>(B), 0);
 	}
+	if (s.clu.on && view < s.clu.views)   // the cluster buckets' commands above are empty: their cut is these rows
+	{
+		glBindVertexArray(s.clu.vao);
+		glBindBuffer(GL_DRAW_INDIRECT_BUFFER, s.clu.cmds.buf);
+		glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, reinterpret_cast<const void*>(uintptr_t(view) * s.clu.R.rowTotal * 20),
+		                            static_cast<GLsizei>(s.clu.R.rowTotal), 0);
+	}
 	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
 	glUseProgram(m_depthProgram);
 }
 
-// One camera bucket's indirect draw: the caller has bound the program and its per-bucket state (colour, PBR, texture).
-void OpenGLRenderer::DrawCullBucket(uint32_t bucket)
+// One camera bucket's indirect draw (its cut's rows, or its whole-mesh command): the caller has bound the program and its
+// per-bucket state (colour, PBR, texture). A sectioned bucket is only made where the cut draws it; without one (the pool passed a
+// limit) it is missing for that frame.
+void OpenGLRenderer::DrawCullBucket(uint32_t bucket, int section)
 {
 	const GpuCullSite& s = m_gd->camera;
+	if (s.clu.on && s.clu.T.drawsBucket(bucket))
+	{
+		const auto [first, count] = s.clu.rowRun(bucket, section);
+		glBindVertexArray(s.clu.vao);
+		glBindBuffer(GL_DRAW_INDIRECT_BUFFER, s.clu.cmds.buf);
+		glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, reinterpret_cast<const void*>(uintptr_t(first) * 20), static_cast<GLsizei>(count), 0);
+		glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+		return;
+	}
+	if (section >= 0) return;
 	glBindVertexArray(s.vao);
 	glBindBuffer(GL_DRAW_INDIRECT_BUFFER, s.args);
 	glDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, reinterpret_cast<const void*>(uintptr_t(bucket) * 5 * sizeof(uint32_t)));
@@ -11117,6 +11884,7 @@ OpenGLRenderer::ResolveSkeletalMesh(const HE::UUID& assetId)
 
 	GpuSkeletalMesh mesh;
 	mesh.indexCount  = static_cast<int>(asset->indices.size());
+	mesh.vertexCount = static_cast<uint32_t>(vertexCount);
 	mesh.localBounds = HE::AABB::fromPositions(asset->vertices.data(), vertexCount);
 
 	glGenVertexArrays(1, &mesh.vao);
@@ -12949,6 +13717,7 @@ void OpenGLRenderer::Shutdown()
 	if (m_blitProgram)    { glDeleteProgram(m_blitProgram);    m_blitProgram = 0; }
 	for (unsigned int* p : { &m_fsr1EasuProgram, &m_fsr1RcasProgram }) if (*p) { glDeleteProgram(*p); *p = 0; }
 	if (m_taaVelocityProgram) { glDeleteProgram(m_taaVelocityProgram); m_taaVelocityProgram = 0; }
+	if (m_taaStaticVelProgram) { glDeleteProgram(m_taaStaticVelProgram); m_taaStaticVelProgram = 0; }
 	if (m_taaProgram)         { glDeleteProgram(m_taaProgram);         m_taaProgram = 0; }
 	if (m_taaSharpenProgram)  { glDeleteProgram(m_taaSharpenProgram);  m_taaSharpenProgram = 0; }
 	if (m_uiProgram)      { glDeleteProgram(m_uiProgram);      m_uiProgram = 0; }
@@ -13758,6 +14527,7 @@ bool OpenGLRenderer::UpdateShadowCache()
 	auto fold = [&epoch](uint64_t v) { epoch = (epoch ^ v) * 1099511628211ull; };
 	fold(static_cast<uint64_t>(m_shadowSize)); fold(m_shadowDepthTex); fold(m_shadowCacheEpoch);
 	fold(reinterpret_cast<uintptr_t>(m_world));
+	if (m_gd) fold(m_gd->shadow.clu.shortfalls);
 	if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
 	m_shadowCache.begin(m_renderWorld.shadow, m_shadowSize, epoch, m_renderWorld.worldOrigin);
 	m_shadowCache.trackObjects(m_renderWorld, m_contentManager);
@@ -13778,6 +14548,12 @@ bool OpenGLRenderer::UpdateShadowCache()
 		auto [it, fresh] = m_shadowWpo.try_emplace(o.materialAssetId, false);
 		if (fresh) { uint64_t key = 0; std::string frag, vert; it->second = resolveMaterialShaderGB(o.materialAssetId, key, frag, vert) && !vert.empty(); }
 		if (it->second) movers.push_back({ o.worldBounds, true });
+	}
+	if (m_gd && !m_gd->cluChanged.empty())   // streamed cluster pages came or went: the shape these meshes cast changed
+	{
+		for (const RenderObject& o : m_renderWorld.objects)
+			if (o.castsShadow && m_gd->cluChanged.count(o.meshAssetId)) m_shadowCache.mark(o.worldBounds, /*staticToo=*/true);
+		m_gd->cluChanged.clear();
 	}
 	for (const auto& [b, st] : movers)         m_shadowCache.mark(b, st);
 	for (const auto& [b, st] : m_shadowMovers) m_shadowCache.markWas(b, st);
@@ -14533,7 +15309,10 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 	// ── Cull → sort → submit ────────────────────────────────────────────────
 	// The bucketed static meshes are culled by one dispatch here (before every camera pass) and drawn by indirect draws in the
 	// G-buffer / forward pass and the SSAO pre-pass; the CPU then culls past the prefix and only what no bucket takes.
-	const bool camGpu = m_gd && PlanCameraGpu(viewProjGL);
+	const bool camGpu = m_gd && PlanCameraGpu(viewProjGL, viewProj, pw, ph);
+	// With the cluster LOD (step 46) the cut replaces LODSystem's levels for the meshes whose DAG this frame draws.
+	if (m_gd) HE::clusterLodActive().store(camGpu && m_renderPath == HE::RenderPath::Deferred && ClusterLodWanted() && !m_gd->cluFailed, std::memory_order_relaxed);
+	if (m_gd) PlanSkinClusters();   // the skinned meshes' cut, drawn by the skinned pass below
 	if (camGpu)
 		m_frameCull.cullPast(m_culler, m_renderWorld, walk, viewProjGL, m_visible, m_renderWorld.meshObjectCount, &m_gd->camera.b.cpuPrefix);
 	else
@@ -14683,6 +15462,12 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 #endif
 			uint32_t maskedCasters = 0;
 			if (maskedApart) { HE_PROFILE_SCOPE_N("GL::ShadowMaskedFlags"); maskedCasters = HE::flagMaskedCasters(m_renderWorld, m_contentManager); }
+			if (m_gd)
+			{
+				m_gd->shadowViewTexels.assign(nViews, 0.0f);
+				for (size_t v = 0; v < static_cast<size_t>(nCsmViews); ++v)
+					m_gd->shadowViewTexels[v] = HE::cascadeTexelsPerUnit(m_renderWorld.shadow.cascadeViewProj[kinds[v].layer], m_shadowSize);
+			}
 			for (size_t v = 0; v < nViews; ++v)
 			{
 				ShadowViewCpu& sv = m_shadowViews[v];
@@ -15725,7 +16510,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 							gbProg = GetOrBuildMaterialProgram(gbKey, gbFrag, gbVert, pre, /*gbuffer=*/true);
 							// A batch draws once with the instanced twin (2e); only
 							// built for batches, and 0 sends it back to the loop.
-							if (gbProg && dc.instanceTotal() > 0 && m_instanceVBO
+							if (gbProg && (dc.gpuArgs >= 0 || dc.instanceTotal() > 0) && m_instanceVBO
 							    && RenderSorter::graphInstancingEnabled())
 								gbInstProg = GetOrBuildMaterialProgram(gbKey, gbFrag, gbVert, pre,
 								                                       /*gbuffer=*/true, /*instanced=*/true);
@@ -15799,7 +16584,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 					glActiveTexture(GL_TEXTURE0);
 					glBindTexture(GL_TEXTURE_2D, tex);
 					if (dc.gpuArgs >= 0)
-						DrawCullBucket(static_cast<uint32_t>(dc.gpuArgs));   // (the GPU counts its triangles; the profiler counts the draw)
+						DrawCullBucket(static_cast<uint32_t>(dc.gpuArgs), dc.sectionIndex);   // (the GPU counts its triangles; the profiler counts the draw)
 					else
 					{
 						glBindVertexArray(vao);
@@ -15812,6 +16597,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 					glUseProgram(m_gbufferProgram);
 					continue;
 				}
+				if (dc.gpuArgs >= 0 && !gbInstProg) continue;   // a GPU bucket has no CPU instances for what follows (PlanCameraGpu asked)
 				if (hasCustom && !gbProg)
 				{
 					// No G-buffer variant → forward replay after the resolve.
@@ -16097,7 +16883,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				glUniform1i(m_uInstHasTexture, tex != 0);
 				glBindTexture(GL_TEXTURE_2D, tex);
 				if (dc.gpuArgs >= 0)
-					DrawCullBucket(static_cast<uint32_t>(dc.gpuArgs));   // (the GPU counts its triangles; the profiler counts the draw)
+					DrawCullBucket(static_cast<uint32_t>(dc.gpuArgs), dc.sectionIndex);   // (the GPU counts its triangles; the profiler counts the draw)
 				else
 				{
 					glBindVertexArray(vao);
@@ -16610,8 +17396,14 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			std::vector<glm::mat4> boneScratch(kMaxBones, glm::mat4(1.0f));
 
 			GLWireScope _skinWire(WireframeViewActive());
+			size_t skinCursor = 0;   // the skinned object of each call (the calls follow skinnedObjects in order, one per section): its cut
 			for (const SkinnedDrawCall& dc : cmds.skinnedDrawCalls())
 			{
+				const std::vector<SkinnedRenderObject>& so = m_renderWorld.skinnedObjects;
+				while (skinCursor < so.size() && !(so[skinCursor].entityId == dc.entityId && so[skinCursor].meshAssetId == dc.meshAssetId
+				                                   && so[skinCursor].transform == dc.transform))
+					++skinCursor;
+				const int cutObj = skinCursor < so.size() ? static_cast<int>(skinCursor) : -1;
 				const GpuSkeletalMesh* smesh = ResolveSkeletalMesh(dc.meshAssetId);
 				if (!smesh) continue;
 
@@ -16650,8 +17442,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				// SkinnedDrawCall per slot (GeometryPass), each with its range.
 				const GlIndexRange range = DrawIndexRange(dc, smesh->indexCount, 0);   // a skinned mesh keeps its own buffers
 				if (range.count <= 0) continue;
-				glDrawElements(GL_TRIANGLES, range.count, GL_UNSIGNED_INT, range.offset);
 				++m_counters.draws;
+				if (DrawSkinCut(*smesh, cutObj, dc.sectionIndex)) continue;
+				glDrawElements(GL_TRIANGLES, range.count, GL_UNSIGNED_INT, range.offset);
 				m_counters.tris += static_cast<uint32_t>(range.count / 3);
 			}
 

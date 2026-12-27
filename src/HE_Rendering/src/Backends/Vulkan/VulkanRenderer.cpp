@@ -12660,7 +12660,7 @@ bool VulkanRenderer::ensureClusterSelect()
     }
     VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     slci.bindingCount = kB; slci.pBindings = b;
-    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 16 * sizeof(uint32_t) };
+    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 15 * sizeof(uint32_t) };
     VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plci.setLayoutCount = 1; plci.pSetLayouts = &m_cluDSL;
     plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
@@ -13002,8 +13002,8 @@ bool VulkanRenderer::dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S,
     vkUpdateDescriptorSets(m_device, 14, w, 0, nullptr);
     const uint32_t works = static_cast<uint32_t>(S.T.work.size());
     // cluster_select.comp's DimsT: the stage first, set per dispatch.
-    uint32_t dims[16] = { 0, works, V, nPrefix, S.rowTotal, S.poolCap, dynBase, fbWords, dbg ? 1u : 0u,
-                          m_hiz.w, m_hiz.h, hiz ? m_hiz.levels : 0u, S.capN, S.capG, S.capC, 0 };
+    uint32_t dims[15] = { 0, works, V, nPrefix, S.rowTotal, S.poolCap, dynBase, fbWords, dbg ? 1u : 0u,
+                          m_hiz.w, m_hiz.h, hiz ? m_hiz.levels : 0u, S.capN, S.capG, S.capC };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cluPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cluPL, 0, 1, &S.set[f], 0, nullptr);
     vkCmdPushConstants(cmd, m_cluPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);

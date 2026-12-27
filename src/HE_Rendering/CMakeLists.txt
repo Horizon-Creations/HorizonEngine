@@ -71,7 +71,17 @@ file(CONFIGURE OUTPUT ${HE_AMD_MIT_NOTICE} CONTENT
 # ─── OpenGL Backend ────────────────────────────────────────────────────────────
 find_package(OpenGL REQUIRED)
 
+# The cluster selection's source, one file with Vulkan's (glslang builds that one below): text for the GL driver's compiler.
+set(_clusel_src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/cluster_select.comp)
+set(_clusel_gen ${CMAKE_CURRENT_BINARY_DIR}/generated/ClusterSelectGlsl.cpp)
+file(READ ${_clusel_src} _clusel_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _clusel_hex "${_clusel_hex}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_clusel_src})
+file(CONFIGURE OUTPUT ${_clusel_gen} CONTENT
+    "// Generated from shaders/cluster_select.comp by src/HE_Rendering/CMakeLists.txt. Do not edit.\nextern const char kClusterSelectComp[] = {${_clusel_hex}0x00};\n" @ONLY)
+
 add_library(RendererOpenGL STATIC
+    ${_clusel_gen}
     src/Backends/OpenGL/OpenGLRenderer.cpp
     src/Backends/OpenGL/OpenGLShaderManager.cpp
     src/Backends/OpenGL/OpenGLLandscape.cpp

@@ -101,6 +101,7 @@ public:
     void SetMoonTexture(const void* rgba8Pixels, int width, int height) override;
     void SetQualitySettings(const QualitySettings& s) override;
     void SetSSAOSettings(const SSAOSettings& settings) override;
+    void SetOcclusionCullingSettings(const OcclusionCullingSettings& settings) override;   // the GPU cull's depth pyramid; the CPU path has none
     void SetBloomSettings(const BloomSettings& settings) override;
     void SetMotionBlurSettings(const MotionBlurSettings& settings) override;
     void SetAntiAliasingSettings(const AntiAliasingSettings& settings) override;

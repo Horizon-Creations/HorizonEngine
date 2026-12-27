@@ -3,6 +3,7 @@
 // shaders/cluster_select.comp, whose head says what the stages do. The two differ in where the draws go: D3D12 writes
 // 32-byte records {VA of the instance's slot, DrawIndexed} for ExecuteIndirect, D3D11 the five words of DrawIndexedInstanced.
 // The instance's matrices of a view are written here too (`slots`), so a cluster draw needs nothing from the instance cull.
+// Compiled behind kHizTestHLSL (HlslSources.h).
 static const char* kClusterSelectHLSL = R"HLSL(
 struct GpuInstance
 {
@@ -43,6 +44,7 @@ cbuffer Dims : register(b0)
 {
     uint stage; uint nWorks; uint nViews; uint rowTotal; uint poolCap; uint dynBase; uint fbWords; uint debugClu;
     uint hizW; uint hizH; uint hizLevels; uint capN; uint capG; uint capC; uint slotsLo; uint slotsHi;
+    uint nPasses;   // draws of one cut: a view's passes with matrices of their own (clips, slots and cmds hold views x passes)
 };
 
 static const uint kFull = 0x80000000u;
@@ -67,32 +69,7 @@ bool sphereInside(float3 c, float r, View v)
     return true;
 }
 
-// The box's nearest depth (reversed z) against the pyramid's farthest over its screen rectangle, a pixel of margin around it.
-bool hizVisible(float3 lo, float3 hi, View v)
-{
-    if (hizLevels == 0u) return true;
-    float2 nlo = 1e30, nhi = -1e30;
-    float zNear = 0.0;
-    for (uint k = 0u; k < 8u; ++k)
-    {
-        const float4 p = mul(v.raster, float4((k & 1u) != 0u ? hi.x : lo.x, (k & 2u) != 0u ? hi.y : lo.y, (k & 4u) != 0u ? hi.z : lo.z, 1.0));
-        if (p.w <= 1e-5) return true;
-        const float3 n = p.xyz / p.w;
-        nlo = min(nlo, n.xy); nhi = max(nhi, n.xy); zNear = max(zNear, n.z);
-    }
-    const float2 size = float2(hizW, hizH);
-    const float2 p0 = clamp(float2(nlo.x * 0.5 + 0.5, 0.5 - nhi.y * 0.5) * size - 1.0, 0.0, size);
-    const float2 p1 = clamp(float2(nhi.x * 0.5 + 0.5, 0.5 - nlo.y * 0.5) * size + 1.0, 0.0, size);
-    const float ext = max(p1.x - p0.x, p1.y - p0.y);
-    const uint  L   = min(ext <= 1.0 ? 0u : uint(ceil(log2(ext))), hizLevels - 1u);
-    const uint2 dim = uint2(max(hizW >> L, 1u), max(hizH >> L, 1u));
-    const uint2 t0  = min(uint2(p0) >> L, dim - 1u);
-    const uint2 t1  = min(uint2(min(p1, size - 1.0)) >> L, dim - 1u);
-    float farthest = 1.0;   // the rectangle spans at most 2 x 2 texels of its level
-    for (uint y = 0u; y < 2u; ++y)
-        for (uint x = 0u; x < 2u; ++x) farthest = min(farthest, hiz.Load(int3(min(t0 + uint2(x, y), t1), L)));
-    return zNear >= farthest;
-}
+bool hizVisible(float3 lo, float3 hi, View v) { return hizBoxVisible(hiz, uint3(hizW, hizH, hizLevels), lo, hi, v.raster); }   // kHizTestHLSL
 
 bool nodeKept(HeNode n, float4x4 model, float scale, View v)
 {
@@ -149,11 +126,16 @@ void stageInstances(uint t)
     const View v  = views[vi];
     const Work w  = works[t - vi * nWorks];
     const GpuInstance gi = inst[w.instance];
-    Slot sl;
     const float4x4 model = modelOf(w.instance);
-    sl.mvp   = mul(clips[vi * 2u].m, model);
-    sl.model = mul(clips[vi * 2u + 1u].m, model);
-    slots[t] = sl;
+    for (uint q = 0u; q < nPasses; ++q)
+    {
+        const uint p = vi * nPasses + q;
+        Slot sl;
+        sl.mvp   = mul(clips[p * 2u].m, model);
+        sl.model = mul(clips[p * 2u + 1u].m, model);
+        slots[p * nWorks + t - vi * nWorks] = sl;
+    }
+    if (stage == 6u) return;   // the matrices alone: the last cut drawn again as this frame's occluders, before the pyramid
     rows[nViews * rowTotal * 2u + t] = 0u;
     for (uint s = 0u; s < w.sections; ++s)
     {
@@ -202,15 +184,20 @@ void stageRows(uint t)
             }
         }
         rows[row * 2u] = base;
+        for (uint q = 0u; q < nPasses; ++q)
+        {
+            // startInstance is the slot's number: a pipeline that reads the slots as per-instance vertices is placed by it, one that
+            // reads them through SV_InstanceID (which leaves it out) by the SRV: D3D12's record, a bind per draw on D3D11.
+            const uint p = vi * nPasses + q, cmd = p * rowTotal + si.x + w.ordinal, slot = p * nWorks + t - vi * nWorks;
 #ifdef HE_D3D11
-        // startInstance: the instance's slot, through a per-instance vertex stream of indices (SV_InstanceID leaves it out).
-        cmds.Store4(row * 20u, uint4(drawN, 1u, drawFirst, 0u));
-        cmds.Store(row * 20u + 16u, t);
+            cmds.Store4(cmd * 20u, uint4(drawN, 1u, drawFirst, 0u));
+            cmds.Store(cmd * 20u + 16u, slot);
 #else
-        const uint lo = slotsLo + t * 128u, hi = slotsHi + (lo < slotsLo ? 1u : 0u);
-        cmds.Store4(row * 32u, uint4(lo, hi, drawN, 1u));
-        cmds.Store4(row * 32u + 16u, uint4(drawFirst, 0u, 0u, 0u));
+            const uint lo = slotsLo + slot * 128u, hi = slotsHi + (lo < slotsLo ? 1u : 0u);
+            cmds.Store4(cmd * 32u, uint4(lo, hi, drawN, 1u));
+            cmds.Store4(cmd * 32u + 16u, uint4(drawFirst, 0u, slot, 0u));
 #endif
+        }
     }
 }
 
@@ -266,7 +253,7 @@ void stageClusters(uint2 e)
 void main(uint3 id : SV_DispatchThreadID)
 {
     const uint t = id.x;
-    [branch] if (stage == 0u) { stageInstances(t); return; }
+    [branch] if (stage == 0u || stage == 6u) { stageInstances(t); return; }
     [branch] if (stage == 4u) { stageRows(t); return; }
     const uint l = stage == 5u ? 3u : stage - 1u;
     [branch] if (t >= min(stat[3u + l], roomOf(l))) return;   // the last group runs past the list's end

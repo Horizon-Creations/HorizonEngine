@@ -173,7 +173,10 @@ VSOut VSPos(VSIn i)
 // frame, bit for bit.
 struct PosInst { float4x4 mvp; float4x4 modelView; };
 StructuredBuffer<PosInst> gPosInstances : register(t3);
-VSOut VSPosInstanced(VSIn i, uint iid : SV_InstanceID)
+#ifndef HE_INSTANCE_ID
+#define HE_INSTANCE_ID SV_InstanceID   // D3D11 puts kInstanceIdAttrHLSL in front
+#endif
+VSOut VSPosInstanced(VSIn i, uint iid : HE_INSTANCE_ID)
 {
     PosInst x = gPosInstances[iid];
     VSOut o;
@@ -783,6 +786,24 @@ VSOut VSVelocitySkinned(VSInSkinned i)
 }
 )HLSL";
 
+// The velocity of what stands still, from the depth: now = clean viewProj * inverse(jittered viewProj), prev = last frame's *
+// the same inverse. The pixel's surface point is where the jittered raster put it, so its motion is measured exactly as the
+// objects' pass above measures a vertex's; the sky keeps the clear's zero.
+inline constexpr const char* kTaaStaticVelHLSL = R"HLSL(
+Texture2D uDepth : register(t0);
+cbuffer CB : register(b0) { float4x4 uNow; float4x4 uPrev; };
+struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float2 main(In i) : SV_Target
+{
+    float d = uDepth.Load(int3(int2(i.pos.xy), 0)).r;
+    if (d <= 0.0) discard;   // reversed-Z: far is 0
+    float4 ndc  = float4(i.uv.x * 2.0 - 1.0, 1.0 - 2.0 * i.uv.y, d, 1.0);
+    float4 now  = mul(uNow, ndc);
+    float4 prev = mul(uPrev, ndc);
+    return (now.xy / max(now.w, 1e-6) - prev.xy / max(prev.w, 1e-6)) * float2(0.5, -0.5);   // uvNow - uvPrev
+}
+)HLSL";
+
 // Blend this frame's tonemapped image (t0) with the reprojected history (t1)
 // along the velocity (t2). Current and velocity are read with Load (point,
 // clamped by hand) — the LDR texture is sampled LINEAR by FXAA/SMAA and stays
@@ -899,7 +920,10 @@ VSOut GiGBufVS(VSIn i)
 // the instanced G-buffer is the loop's G-buffer.
 struct GiGBufInst { float4x4 mvp; float4x4 model; };
 StructuredBuffer<GiGBufInst> gGiGBufInstances : register(t3);
-VSOut GiGBufVSInstanced(VSIn i, uint iid : SV_InstanceID)
+#ifndef HE_INSTANCE_ID
+#define HE_INSTANCE_ID SV_InstanceID   // D3D11 puts kInstanceIdAttrHLSL in front
+#endif
+VSOut GiGBufVSInstanced(VSIn i, uint iid : HE_INSTANCE_ID)
 {
     GiGBufInst x = gGiGBufInstances[iid];
     VSOut o;
@@ -2152,6 +2176,58 @@ float4 PSPreviewSkinned(VSOut i) : SV_Target
 }
 )HLSL";
 
+// ─── The camera's depth pyramid (gpu-driven step 48), the twin of Vulkan's hiz_reduce.comp: level 0 copies the occluders' depth,
+// every other texel is the farthest (smallest, reversed-Z) of the 2 x 2 under it in the level above, and of the extra row or
+// column a level of odd size leaves at its edge. b0: {the source's size, the level's size}; equal sizes = the copy.
+inline constexpr const char* kHizReduceHLSL = R"HLSL(
+Texture2D<float>   src : register(t0);
+RWTexture2D<float> dst : register(u0);
+cbuffer P : register(b0) { int2 sd; int2 dd; };
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const int2 g = int2(id.xy);
+    if (g.x >= dd.x || g.y >= dd.y) return;
+    if (sd.x == dd.x && sd.y == dd.y) { dst[g] = src.Load(int3(g, 0)); return; }
+    const int nx = (g.x == dd.x - 1 && (sd.x & 1) != 0) ? 3 : 2, ny = (g.y == dd.y - 1 && (sd.y & 1) != 0) ? 3 : 2;
+    float m = 1.0;
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 3; ++x)
+            if (x < nx && y < ny) m = min(m, src.Load(int3(min(g * 2 + int2(x, y), sd - 1), 0)));
+    dst[g] = m;
+}
+)HLSL";
+// Before kInstCullHLSL and kClusterSelectHLSL: the box's nearest depth (reversed z) against the pyramid's farthest over its screen
+// rectangle, a pixel of margin around it. dims: the pyramid's width, height and levels, 0 levels = no pyramid (visible).
+inline constexpr const char* kHizTestHLSL = R"HLSL(
+bool hizBoxVisible(Texture2D<float> hizTex, uint3 dims, float3 lo, float3 hi, float4x4 raster)
+{
+    if (dims.z == 0u) return true;
+    float2 nlo = 1e30, nhi = -1e30;
+    float zNear = 0.0;
+    for (uint k = 0u; k < 8u; ++k)
+    {
+        const float4 p = mul(raster, float4((k & 1u) != 0u ? hi.x : lo.x, (k & 2u) != 0u ? hi.y : lo.y, (k & 4u) != 0u ? hi.z : lo.z, 1.0));
+        if (p.w <= 1e-5) return true;
+        const float3 n = p.xyz / p.w;
+        nlo = min(nlo, n.xy); nhi = max(nhi, n.xy); zNear = max(zNear, n.z);
+    }
+    const float2 size = float2(dims.xy);
+    const float2 p0 = clamp(float2(nlo.x * 0.5 + 0.5, 0.5 - nhi.y * 0.5) * size - 1.0, 0.0, size);
+    const float2 p1 = clamp(float2(nhi.x * 0.5 + 0.5, 0.5 - nlo.y * 0.5) * size + 1.0, 0.0, size);
+    const float ext = max(p1.x - p0.x, p1.y - p0.y);
+    const uint  L   = min(ext <= 1.0 ? 0u : uint(ceil(log2(ext))), dims.z - 1u);
+    const uint2 dim = uint2(max(dims.x >> L, 1u), max(dims.y >> L, 1u));
+    const uint2 t0  = min(uint2(p0) >> L, dim - 1u);
+    const uint2 t1  = min(uint2(min(p1, size - 1.0)) >> L, dim - 1u);
+    float farthest = 1.0;   // the rectangle spans at most 2 x 2 texels of its level
+    for (uint y = 0u; y < 2u; ++y)
+        for (uint x = 0u; x < 2u; ++x) farthest = min(farthest, hizTex.Load(int3(min(t0 + uint2(x, y), t1), L)));
+    return zNear >= farthest;
+}
+)HLSL";
+
 // ─── GPU culling (gpu-driven step 23 on D3D12, step 26 on D3D11), the twin of Vulkan's inst_cull.comp ───────────────────────
 // One thread per static mesh entity (the GPU scene table, HE::GpuInstance, 144 bytes), every view in turn: the frustum test
 // of Frustum::intersects (an invalid bound is visible, as on the CPU), and per visible (instance, view) an append to the
@@ -2177,8 +2253,9 @@ StructuredBuffer<uint>        bucketOf : register(t1);
 StructuredBuffer<float4>      planes   : register(t2);   // six per view
 StructuredBuffer<M44>         clips    : register(t3);   // two per view
 RWByteAddressBuffer           args     : register(u0);   // 32 bytes per (view, bucket)
+Texture2D<float>              hiz      : register(t4);   // the camera's depth pyramid, seen with view 0's first matrix
 RWStructuredBuffer<Slot>      outList  : register(u1);
-cbuffer Dims : register(b0) { uint instances; uint buckets; uint views; uint listLen; };
+cbuffer Dims : register(b0) { uint instances; uint buckets; uint views; uint listLen; uint3 hizDims; uint pad; };
 
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -2190,6 +2267,7 @@ void main(uint3 id : SV_DispatchThreadID)
     const GpuInstance g = inst[i];
     const bool tested = (g.flags & 4u) != 0u;   // kInstBoundsValid
     const float3 c = (g.boundsMin + g.boundsMax) * 0.5, e = (g.boundsMax - g.boundsMin) * 0.5;
+    if (tested && !hizBoxVisible(hiz, hizDims, g.boundsMin, g.boundsMax, clips[0].m)) return;
     const float4x4 model = float4x4(g.world0, g.world1, g.world2, float4(0, 0, 0, 1));
     const uint base = bucketOf[instances + b];
     for (uint v = 0; v < views; ++v)

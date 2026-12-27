@@ -1,7 +1,7 @@
 #version 450
 // Cluster LOD, the selection (gpu-driven step 12, in stages since PC-E of topic 384). One source for Vulkan (glslang, build
-// time) and OpenGL 4.3+ (HE_GL, embedded by CMake with a #version of its own, compiled at run time); D3D_Shared/HlslSources.h kClusterSelectHLSL is its
-// twin for D3D11 and D3D12, stage by stage.
+// time) and OpenGL 4.3+ (HE_GL, embedded by CMake, compiled at run time with this first line swapped for the context's);
+// D3D_Shared/ClusterSelectHlsl.h kClusterSelectHLSL is its twin for D3D11 and D3D12, stage by stage.
 //
 // The work is one list per stage, each stage dispatched over what the one before kept:
 //   0  every (view, instance): its box against the frustum (and the depth pyramid), then its nodes            -> list N
@@ -12,7 +12,8 @@
 //   5  a selected cluster: its triangles copied into its row's run
 // So a tile of 39 000 clusters costs some 180 node tests and what lies on the cut, not two walks over all of them. The draws are
 // what they were: one per (view, section, instance), the arena's vertices, firstInstance = the cull's fixed slot of the
-// instance ((views + v) * instances + i, inst_cull.comp), so every pass draws with its own instanced pipeline and ring.
+// instance ((views + v) * instances + i, inst_cull.comp), so every pass draws with its own instanced pipeline and ring. OpenGL
+// passes instances = 0: its slot is the instance's place in `models`, the same for every view.
 // A list or the pool that runs full never tears a hole: that instance draws its coarsest cut (slotInfo's run) and the buffers
 // grow for the next frame.
 layout(local_size_x = 64) in;
@@ -67,6 +68,7 @@ HE_BUF(11) buffer PoolIdx            { uint poolIdx[]; };
 HE_BUF(12) writeonly buffer PoolClu  { uint poolClu[]; };
 #ifdef HE_GL
 layout(binding = 0) uniform sampler2D hiz;
+HE_BUF(13) writeonly buffer Models   { mat4 models[]; };     // per instance, OpenGL's instance-rate attribs (its passes bring their own viewProj); Vulkan's are the cull's
 #else
 layout(set = 0, binding = 13) uniform sampler2D hiz;         // the pyramid of the camera's occluders (hizLevels 0: none)
 #endif
@@ -76,7 +78,6 @@ struct DimsT
     uint stage, works, views, instances, rowTotal, poolCap, dynBase, fbWords, debugClu;
     uint hizW, hizH, hizLevels;
     uint capN, capG, capC;     // the lists' rooms (S has C's)
-    uint flipY;                // the raster's clip y runs up (OpenGL)
 };
 #ifdef HE_GL
 uniform DimsT dims;
@@ -119,7 +120,6 @@ bool hizVisible(vec3 lo, vec3 hi, View v)
         const vec3 n = p.xyz / p.w;
         nlo = min(nlo, n.xy); nhi = max(nhi, n.xy); zNear = max(zNear, n.z);
     }
-    if (dims.flipY != 0u) { const float y = nlo.y; nlo.y = -nhi.y; nhi.y = -y; }
     const vec2 size = vec2(float(dims.hizW), float(dims.hizH));
     const vec2 p0 = clamp((nlo * 0.5 + 0.5) * size - 1.0, vec2(0.0), size);
     const vec2 p1 = clamp((nhi * 0.5 + 0.5) * size + 1.0, vec2(0.0), size);
@@ -192,13 +192,17 @@ uint append(uint l, uint n, uint vi)
 void main()
 {
     const uint t = gl_GlobalInvocationID.x;
-    if (dims.stage == 0u)
+    if (dims.stage == 0u || dims.stage == 6u)
     {
         if (t >= dims.works * dims.views) return;
         const uint vi = t / dims.works;
         const View v  = views[vi];
         const Work w  = work[t - vi * dims.works];
         const uint i  = w.instance;
+#ifdef HE_GL
+        if (vi == 0u) models[i] = modelOf(i);
+        if (dims.stage == 6u) return;   // the matrices alone: the last cut drawn again as this frame's occluders, before the pyramid
+#endif
         rows[dims.views * dims.rowTotal * 2u + t] = 0u;
         for (uint s = 0u; s < w.sections; ++s)
         {

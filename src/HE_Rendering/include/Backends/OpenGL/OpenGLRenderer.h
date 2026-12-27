@@ -249,6 +249,7 @@ private:
 		unsigned int boneWgtVbo  = 0;   // 4 × float  per vertex  → attrib loc 4
 		unsigned int ebo         = 0;
 		int          indexCount  = 0;
+		uint32_t     vertexCount = 0;
 		unsigned int texture     = 0;
 		HE::AABB     localBounds;
 	};
@@ -681,9 +682,27 @@ private:
 	// The GPU views among the shadow views (ShadowViewCpu::first / extra set); `maskedCasters` = HE::flagMaskedCasters' count
 	// (those stay on the CPU, they draw with their material's mask).
 	int  PlanShadowGpu(size_t nCsmViews, size_t nViews, bool maskedApart, uint32_t maskedCasters);
-	bool PlanCameraGpu(const glm::mat4& viewProjGL);          // true: the bucketed static meshes are drawn from the GPU cull
+	// True: the bucketed static meshes are drawn from the GPU cull. `raster` = the (jittered) matrix the scene is drawn with.
+	bool PlanCameraGpu(const glm::mat4& viewProjGL, const glm::mat4& raster, int width, int height);
 	void DrawCullViews(unsigned int view, const glm::mat4& viewProj);   // one shadow view's buckets: multi-draw indirect
-	void DrawCullBucket(uint32_t bucket);                     // one camera bucket: one indirect draw, the program and its state bound
+	// One camera bucket (a section of it, or all for section < 0): one indirect draw, the program and its state bound.
+	void DrawCullBucket(uint32_t bucket, int section);
+	// Cluster LOD (gpu-driven step 46, cluster_select.comp): Vulkan's and D3D11's path, see RunClusters in OpenGLRenderer.cpp.
+	struct ClusterSel; struct ClusterArenaGl;
+	bool EnsureClusterSelect();
+	bool RunClusters(GpuCullSite& site, bool shadow);
+	bool MarkClusterBuckets(GpuCullSite& site, bool mark);
+	bool SyncClusterArena(ClusterArenaGl& C);
+	void ReadClusterStat(ClusterSel& S, const char* what);
+	void BindClusterSelect(const ClusterSel& S, const ClusterArenaGl& C, unsigned int instances);
+	bool DispatchClusters(ClusterSel& S, ClusterArenaGl& C, unsigned int instances, const std::vector<glm::mat4>& vps, bool shadow, bool hiz);
+	void PlanSkinClusters();
+	bool DrawSkinCut(const GpuSkeletalMesh& mesh, int object, int sectionIndex);
+	void EncodeCameraHiZ(const glm::mat4& viewProjGL, const glm::mat4& raster);   // the camera's depth pyramid (the OcclusionCulling setting)
+	bool BucketMaterialReady(const HE::UUID& materialId, bool deferred);   // can the G-buffer / forward pass draw a bucket of it?
+	// The GPU cull's objects that moved, into RenderVelocity's target with its program bound (the rest has the static velocity).
+	void DrawMovedVelocity(const glm::mat4& viewProjJit, const glm::mat4& viewProjClean, const glm::mat4& prevHere);
+	static bool StaticVelocityOn();                           // HE_TAA_STATICVEL=0: every object draws its own velocity (A/B)
 	const std::vector<DrawCall>& CameraBucketDraws() const;   // PlanCameraGpu's draws, one per bucket (empty when the CPU draws all)
 	bool GpuCullReady() const;
 	bool EnsureInstanceCull();
@@ -692,7 +711,6 @@ private:
 	template <class Build> bool UpdateCullBuckets(GpuCullSite& site, const Build& build, uint64_t key, const char* what);
 	bool EncodeInstanceCull(GpuCullSite& site, const std::vector<glm::mat4>& cullVp, const char* what);
 	void VerifyInstancesTable();
-	bool HasGraphShader(const HE::UUID& materialId);          // draws through a graph shader (once per material per DrawScene)
 
 	// ── Skinned mesh pipeline ────────────────────────────────────────────────
 	unsigned int m_skinnedProgram   = 0;
@@ -1141,6 +1159,7 @@ private:
 	// frame's read target — and the AA-resolve slot then sharpens that instead
 	// of filtering m_ldrColor.
 	unsigned int m_taaVelocityProgram = 0;
+	unsigned int m_taaStaticVelProgram = 0;   // the velocity of what stands still, from the depth (kTaaStaticVelFS)
 	int          m_uTaaVelMvpJitter   = -1;
 	int          m_uTaaVelMvpNow      = -1;
 	int          m_uTaaVelMvpPrev     = -1;
