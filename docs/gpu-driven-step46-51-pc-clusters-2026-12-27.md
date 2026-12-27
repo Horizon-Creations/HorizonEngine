@@ -47,7 +47,7 @@ build with the old DAGs, "now" this branch with step 45's DAGs. Medians of the r
   not ready in time, so most samples are lost. A capture that waits for the GPU (`HE_PROFILE_DETAILED=1`, one run) gives 3.08 ms in
   `feld16 nah`, as D3D12.
 * **p99 is worse in the village while it streams in.** The run starts at frame 100, when pages still arrive: GPU p99 now 8.8 (D3D12),
-  8.5 (OpenGL), 10.9 (Vulkan) against 8.6, 5.3 and 9.6 before, and single CPU frames up to about 110 ms on Vulkan and 30 on D3D12.
+  8.5 (OpenGL), 10.9 (Vulkan) against 8.6, 5.3 and 9.6 before, CPU p99 109 ms on Vulkan and 30 on D3D12 (19 and 17 before).
   From frame 900 on (one run each): GPU p99 6.4, 2.1, 6.7.
 * **Found by this series:** near its budget the cluster pool grew page by page and was uploaded whole each time (75 times 460 MB in the
   village, about 200 ms a frame on Vulkan). Fixed in `ClusterArena::alloc` (10 uploads); the "now" rows, and the village's with
