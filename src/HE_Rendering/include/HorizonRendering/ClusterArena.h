@@ -35,9 +35,25 @@ struct HE_RENDERING_API ClusterArena
 	// (radius -1 = source triangles), own and parent error, first index, triangles, section, three pads.
 	static constexpr size_t kRecordBytes = 80;
 
+	// One node of the walk over a mesh's groups (PC-E of topic 384; GLSL and HLSL HeNode): a cluster group, or up to kNodeGroups
+	// consecutive groups of one section and DAG level. A selection tests a node before it looks at anything below it. Bounds over
+	// what is below: `cull` the clusters' spheres; `self` the groups' error spheres and their largest error; `finer` the spheres
+	// of the groups they were simplified from and those groups' smallest error (0 with source triangles below). `count`: bits 0-15
+	// the entries from `first` on (nodes, or clusters for a group), 16-31 the clusters below that stand in for a missing page.
+	struct Node
+	{
+		float    cull[4], self[4], finer[4];
+		float    selfError, finerError;
+		uint32_t first, count;
+	};
+	static constexpr uint32_t kNodeGroups = 16;
+	std::vector<Node> nodes;   // per mesh: its nodes, then its groups; uploaded with the records
+
 	struct Mesh
 	{
 		uint32_t clusterFirst = 0, clusterCount = 0;
+		uint32_t nodeFirst = 0, nodeCount = 0;        // where a walk starts
+		uint32_t groupCount = 0;
 		std::vector<uint32_t> sectionClusters;
 		std::vector<uint32_t> lod0First, lod0Count;   // per section: its source triangles as one run of `indices` (streamed: its root cut)
 		std::vector<uint32_t> sourceIndices;          // per section: indices of its source triangles (what a full draw needs)
@@ -97,6 +113,13 @@ struct HE_RENDERING_API ClusterArena
 	// The kernels' rule on one record with plain errors (tests; the kernels project them first): drawn, and whether its
 	// page is wanted.
 	static bool selectRecord(const uint8_t* record, float threshold, bool* wantPage);
+	// The same for a node: false when nothing below it can be drawn or wanted.
+	static bool keepNode(const Node& n, float threshold)
+	{
+		return n.selfError > threshold && ((n.count >> 16) != 0 || n.finerError <= threshold);
+	}
+	// Builds `m`'s nodes from its records (they lie group by group). Called by the ensure functions.
+	void appendNodes(Mesh& m);
 
 	struct PageState
 	{
@@ -126,6 +149,7 @@ private:
 	std::vector<PageState> m_pages;
 	std::vector<Range> m_freeVerts, m_freeIndices;
 	std::vector<DelayedFree> m_delayed;
+	std::vector<uint32_t> m_groupOf, m_nodeOf;     // per record its group's entry in `nodes`; per entry of `nodes` the node above it
 	uint64_t m_frame = 0;
 	size_t m_wholeVerts = 0, m_wholeIndices = 0;   // what every appended DAG's pages hold together (floats / indices): the pools' reserve
 	void appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr<ClusterMesh>& dag);
@@ -175,7 +199,8 @@ struct HE_RENDERING_API ClusterTables
 	{
 		std::vector<uint32_t> rowCount, slotRow;   // per slot: draws (its bucket's instances), first draw within a view
 		std::vector<int32_t>  workOf;              // per prefix object: its work item, -1 without clusters
-		std::vector<uint32_t> works;                // 8 words per work item: instance, clusterFirst, clusterCount, slotBase, ordinal, sections, 0, 0
+		std::vector<uint32_t> works;                // 8 words per work item: instance, nodeFirst, nodeCount, slotBase, ordinal, sections, 0, 0
+		uint64_t              nodes = 0, groups = 0, clusters = 0;   // over all work items: what the walk's lists hold at most per view
 		std::vector<uint32_t> info;                 // 4 words per slot: first row, its source run's first index, its count, 0
 		uint32_t              rowTotal = 0;         // draws per view
 		uint64_t              fullIndices = 0;      // indices the instances' whole meshes would need (a cut has no more): the pool's first size

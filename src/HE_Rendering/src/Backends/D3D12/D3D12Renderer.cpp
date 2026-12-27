@@ -71,6 +71,7 @@
 #include <Diagnostics/Profiler.h>             // HE_PROFILE_SCOPE_N — GI accel split of Render()
 #include <Renderer/GpuPassTimeline.h>         // per-pass GPU timing: GpuPassScope
 #include "Backends/D3D_Shared/HlslSources.h"  // HLSL byte-identical to the D3D11 backend
+#include "Backends/D3D_Shared/ClusterSelectHlsl.h"
 #include "Backends/D3D_Shared/D3DStartupTiming.h" // [startup] phase/compile timing (Thema 196)
 #include "Backends/D3D_Shared/DxgiAdapterLog.h"   // names the GPU in the log
 #include "Backends/D3D_Shared/Fsr1Hlsl.h"         // FSR 1 (EASU + RCAS): render scale without a temporal upscaler
@@ -1273,175 +1274,7 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
 }
 )HLSL";
 
-// ─── Cluster LOD selection (gpu-driven step 24), the twin of Vulkan's cluster_select.comp ────────────────────────────────
-// One workgroup per (view, instance of a cluster bucket): the instance's box against the view's frustum, then its clusters with
-// ClusterMesh::selected's rule on the projected error; the selected triangles of each section are copied into one run of an
-// index pool and drawn by one record per (view, section, instance): {root SRV of the instance's slot, DrawIndexed}, the format
-// kInstCullHLSL's buckets use, so the passes' instanced pipelines and ExecuteIndirect signature draw both. D3D's
-// SV_InstanceID does not include StartInstanceLocation, so the slot ({clip * model, clip2 * model}, what the instanced vertex
-// shaders read at t3) is written here and the record points at it (VA = slotsVA + (view * works + work) * 128).
-// stat: [0] indices asked for (the pool's demand), [1] sections drawn whole (the pool was full), [2] triangles of the cut, [3]
-// pad, then the feedback (fbWords "used" bits, fbWords "wanted" bits: a page the full cut wants while it is missing).
-static const char* kClusterSelectHLSL12 = R"HLSL(
-struct GpuInstance
-{
-    float4 world0; float4 world1; float4 world2;
-    float4 prev0;  float4 prev1;  float4 prev2;
-    float3 boundsMin; uint meshId;
-    float3 boundsMax; uint materialId;
-    uint   flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
-};
-struct HeCluster   // HE::ClusterArena's record, 80 bytes
-{
-    float4 cull; float4 self; float4 parent;
-    float selfError; float parentError; uint firstIndex; uint triangles;
-    uint   section; uint miss; uint page; uint level;
-};
-struct Work { uint instance; uint clusterFirst; uint clusterCount; uint slotBase; uint ordinal; uint sections; uint pad0; uint pad1; };
-struct View { float4 planes[6]; float4 camPos; float4 lod; };   // lod: x pixels per unit at distance 1, y threshold, z nearest, w 1 = orthographic
-struct M44  { column_major float4x4 m; };
-struct Slot { column_major float4x4 mvp; column_major float4x4 model; };
-StructuredBuffer<GpuInstance> inst     : register(t0);
-StructuredBuffer<Work>        works    : register(t1);
-StructuredBuffer<HeCluster>   cl       : register(t2);
-StructuredBuffer<View>        views    : register(t3);
-StructuredBuffer<uint4>       slotInfo : register(t4);   // per slot: first row, the section's source run (first index, count)
-StructuredBuffer<M44>         clips    : register(t5);   // two per view
-RWStructuredBuffer<uint>      stat     : register(u0);
-RWByteAddressBuffer           cmds     : register(u1);   // 32 bytes per (view, row)
-RWStructuredBuffer<uint>      pool     : register(u2);   // the arena's indices, then the frame's runs from dynBase on
-RWStructuredBuffer<uint>      poolClu  : register(u3);   // the Clusters / Cluster LOD views: each dynamic pool triangle's cluster
-RWStructuredBuffer<Slot>      slots    : register(u4);
-cbuffer Dims : register(b0)
-{
-    uint nWorks; uint nViews; uint rowTotal; uint groupsX; uint poolCap; uint dynBase; uint fbWords; uint debugClu;
-    uint slotsLo; uint slotsHi;
-};
-
-static const uint kMaxSections = 16u;   // D3D12Renderer::kClusterMaxSections
-groupshared uint sVisible;
-groupshared uint sTris[kMaxSections], sBase[kMaxSections], sCursor[kMaxSections];
-
-float clusterErr(float3 c, float r, float e, float scale, View v)
-{
-    if (e >= 1.0e38) return 3.0e38;   // a group never replaced (its error is FLT_MAX)
-    if (v.lod.w > 0.5) return e * scale * v.lod.x;   // an orthographic sun cascade: x its texels per unit (step 15 A2)
-    return e * scale / max(length(c - v.camPos.xyz) - r * scale, v.lod.z) * v.lod.x;
-}
-
-// Drawn over the resident pages (a missing page's group reads as an error under every threshold, the cut of
-// ClusterMesh::selectedResident); wantPage: in the full DAG's cut while its page is missing.
-bool selected(HeCluster c, float4x4 model, float scale, View view, out bool wantPage)
-{
-    wantPage = false;
-    if (clusterErr(mul(model, float4(c.self.xyz, 1.0)).xyz, c.self.w, c.selfError, scale, view) <= view.lod.y) return false;
-    const bool finer = c.parent.w >= 0.0
-        && clusterErr(mul(model, float4(c.parent.xyz, 1.0)).xyz, c.parent.w, c.parentError, scale, view) > view.lod.y;
-    const bool drawn = (c.miss & 1u) == 0u && (!finer || (c.miss & 2u) != 0u);
-    if (finer && !drawn) return false;
-    const float3 cc = mul(model, float4(c.cull.xyz, 1.0)).xyz;
-    const float  cr = c.cull.w * scale;
-    for (uint p = 0u; p < 6u; ++p)
-        if (dot(view.planes[p].xyz, cc) + view.planes[p].w < -cr) return false;
-    wantPage = !finer && (c.miss & 1u) != 0u;
-    return drawn;
-}
-
-void mark(uint word, uint bit)
-{
-    if ((stat[4 + word] & bit) == 0u) InterlockedOr(stat[4 + word], bit);   // most clusters find their bit set
-}
-
-[numthreads(64, 1, 1)]
-void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
-{
-    const uint g = gid.y * groupsX + gid.x;   // folded: past 65535 groups in x
-    if (g >= nWorks * nViews) return;          // the whole workgroup
-    const uint vi = g / nWorks, wk = g - vi * nWorks;
-    const View view = views[vi];
-    const Work w = works[wk];
-    const uint i = w.instance, t = tid.x;
-    const GpuInstance gi = inst[i];
-    const float4x4 model = float4x4(gi.world0, gi.world1, gi.world2, float4(0, 0, 0, 1));
-    if (t == 0u)
-    {
-        bool vis = true;
-        if ((gi.flags & 4u) != 0u)   // kInstBoundsValid
-        {
-            const float3 c = (gi.boundsMin + gi.boundsMax) * 0.5, e = (gi.boundsMax - gi.boundsMin) * 0.5;
-            for (uint p = 0u; p < 6u && vis; ++p)
-                vis = dot(view.planes[p].xyz, c) + view.planes[p].w >= -dot(e, abs(view.planes[p].xyz));
-        }
-        sVisible = vis ? 1u : 0u;
-        Slot s;   // the instance's slot of this view: every draw of its bucket's rows reads it
-        s.mvp   = mul(clips[vi * 2].m, model);
-        s.model = mul(clips[vi * 2 + 1].m, model);
-        slots[g] = s;
-    }
-    if (t < kMaxSections) { sTris[t] = 0u; sCursor[t] = 0u; }
-    GroupMemoryBarrierWithGroupSync();
-    const float scale = max(length(float3(model._11, model._21, model._31)),
-                        max(length(float3(model._12, model._22, model._32)), length(float3(model._13, model._23, model._33))));
-    const bool visible = sVisible != 0u;
-    // Pass 1: the triangles each section selects.
-    if (visible)
-        for (uint k = t; k < w.clusterCount; k += 64u)
-        {
-            const HeCluster c = cl[w.clusterFirst + k];
-            bool want;
-            const bool drawn = selected(c, model, scale, view, want);
-            if (fbWords != 0u && (drawn || want))
-                mark((want ? fbWords : 0u) + c.page / 32u, 1u << (c.page % 32u));
-            if (drawn) InterlockedAdd(sTris[c.section], c.triangles);
-        }
-    GroupMemoryBarrierWithGroupSync();
-    // Each section's run of the pool and its draw (written every frame: a culled instance draws nothing).
-    if (t < w.sections)
-    {
-        const uint4 si = slotInfo[w.slotBase + t];
-        uint n = sTris[t] * 3u, base = 0u, drawN = n, drawFirst = 0u;
-        if (n != 0u)
-        {
-            InterlockedAdd(stat[0], n, base);
-            if (base + n > poolCap)
-            {
-                // Full (the pool grows for the next frame): this section draws whole from its source run, never a hole.
-                InterlockedAdd(stat[1], 1u);
-                n = 0u; drawN = si.z; drawFirst = si.y;
-            }
-            else
-            {
-                InterlockedAdd(stat[2], sTris[t]);
-                drawFirst = dynBase + base;
-            }
-        }
-        sTris[t] = n;
-        sBase[t] = dynBase + base;
-        const uint off = g * 128u;
-        const uint lo = slotsLo + off;
-        const uint hi = slotsHi + (lo < slotsLo ? 1u : 0u);
-        const uint e = (vi * rowTotal + si.x + w.ordinal) * 32u;
-        cmds.Store4(e, uint4(lo, hi, drawN, 1u));
-        cmds.Store4(e + 16u, uint4(drawFirst, 0u, 0u, 0u));
-    }
-    GroupMemoryBarrierWithGroupSync();
-    // Pass 2: the same clusters again, their triangles copied into the section's run.
-    if (visible)
-        for (uint k = t; k < w.clusterCount; k += 64u)
-        {
-            const HeCluster c = cl[w.clusterFirst + k];
-            bool want;
-            if (sTris[c.section] == 0u || !selected(c, model, scale, view, want)) continue;
-            const uint n = c.triangles * 3u;
-            uint cur;
-            InterlockedAdd(sCursor[c.section], n, cur);
-            const uint at = sBase[c.section] + cur;
-            for (uint j = 0u; j < n; ++j) pool[at + j] = pool[c.firstIndex + j];
-            if (debugClu != 0u)
-                for (uint j = 0u; j < c.triangles; ++j) poolClu[(at - dynBase) / 3u + j] = w.clusterFirst + k;
-        }
-}
-)HLSL";
+// (The cluster LOD selection, kClusterSelectHLSL, is shared with D3D11: Backends/D3D_Shared/ClusterSelectHlsl.h.)
 
 // The Clusters / Cluster LOD view modes (step 18's cluster_debug.vert on Vulkan): one non-indexed draw per camera record. D3D's
 // SV_VertexID counts from 0 in a draw (StartVertexLocation is not in it, unlike Vulkan's gl_VertexIndex), so the draws go one
@@ -12456,7 +12289,7 @@ float2 main(In i) : SV_Target
         m_fol = FoliageGpu12{}; m_folPSO.Reset(); m_folRS.Reset(); m_folFailed = false; m_renderWorld.foliageGpuEligible.clear();
         m_folCluPSO.Reset(); m_folCluRS.Reset(); m_folCluFailed = false;
         m_clu = ClusterArena12{}; m_cluChanged.clear(); m_skinClu = SkinClu12{};
-        m_cluPSO.Reset(); m_cluRS.Reset(); m_cluDbgRS.Reset(); m_cluDbgSig.Reset(); m_cluFailed = m_cluDbgFailed = false;
+        m_cluPSO.Reset(); m_cluRS.Reset(); m_dispatchSig.Reset(); m_hizHeap.Reset(); m_cluDbgRS.Reset(); m_cluDbgSig.Reset(); m_cluFailed = m_cluDbgFailed = false;
         for (ComPtr<ID3D12PipelineState>& p : m_cluDbgPSO) p.Reset();
         for (ComPtr<ID3D12Resource>& r : m_instVerifyRb) r.Reset();
     }
@@ -12486,7 +12319,7 @@ float2 main(In i) : SV_Target
         uint64_t               serial = ~0ull;              // the DrawScene that culled with this ring
     };
     // gpu-driven step 24: the cluster LOD of a site's buckets. Its tables follow the site's buckets (CullSite12::serial); the select
-    // (kClusterSelectHLSL12) writes, per (view, section, instance), a record of the cull's format plus the instance's slot, and
+    // (kClusterSelectHLSL) writes, per (view, section, instance), a record of the cull's format plus the instance's slot, and
     // the passes draw those rows instead of the cluster buckets' whole meshes.
     struct ClusterSite12
     {
@@ -12499,7 +12332,10 @@ float2 main(In i) : SV_Target
         uint32_t  views = 0, poolCap = 0, lastTris = 0, fbWords = 0;
         uint32_t  dynBase = 0;         // where the pool's frame runs begin (the arena's index count the select ran with)
         uint64_t  poolGen = 0, poolGeo = ~0ull;   // the arena generation and geoVersion the pool's head holds
+        uint32_t  capN = 0, capG = 0, capC = 0;   // the rooms of the selection's node, group and cluster lists, grown to what a frame asked for
+        uint64_t  shortfalls = 0;                 // selections that ran out of room: a kept shadow map drawn from one is drawn again
         GpuBuf12  works, info, cmds, slots, pool, stat, dbg;
+        GpuBuf12  args, argsRead, lists, rows;    // the stages' dispatches (written; the copy they are read from), entries, counts per row
         ComPtr<ID3D12Resource> rb[k_frameCount];  // `stat` read back, per frame slot (read when the slot comes round)
         UINT64    rbCap[k_frameCount] = {};
         uint32_t  rbViews[k_frameCount] = {}, rbWords[k_frameCount] = {};   // what the slot's select ran for (0 views: not yet)
@@ -13734,18 +13570,17 @@ float2 main(In i) : SV_Target
 
     // ── Cluster LOD (gpu-driven step 24; HE_CLUSTER_LOD, on with gpuDriven) ───────────────────────────────────────────────────
     // Vulkan's cluster_select.comp path (step 12/16) over step 23's machinery. The meshes with a cluster DAG (HE::ClusterArena:
-    // one vertex / index / record set for all of them) of the sites' buckets are cut by kClusterSelectHLSL12 per view, the cut's
+    // one vertex / index / record set for all of them) of the sites' buckets are cut by kClusterSelectHLSL per view, the cut's
     // triangles copied into a per-site index pool and drawn as rows of {slot VA, DrawIndexed} records through the same
     // ExecuteIndirect signature as the buckets (D3D's SV_InstanceID ignores StartInstanceLocation: the record carries the VA of
     // the instance's slot instead of Vulkan's fixed firstInstance). kInstCullHLSL skips the marked buckets, so they draw only
     // these rows. The camera site feeds the arena's streaming (page feedback in `stat`, read back when its frame slot comes
     // round); a frame the site cannot run cluster draws whole meshes as before. Sections or graph materials on the camera and
     // skinned meshes are not in this cut (the camera route excludes them).
-    static constexpr uint32_t kClusterMaxSections = 16;   // kClusterSelectHLSL12's workgroup arrays
     struct ClusterArena12
     {
         HE::ClusterArena arena;
-        GpuBuf12         vb, cb;      // the arena's vertices (8 floats each) and records; its indices head each site's pool
+        GpuBuf12         vb, cb, nb;  // the arena's vertices (8 floats each), records and nodes; its indices head each site's pool
         uint64_t         gen = 1;     // counts the arena's whole uploads: each pool takes its head in again
         uint64_t         vbGeo = 0;   // the arena's geoVersion vb holds
     } m_clu;
@@ -13756,6 +13591,10 @@ float2 main(In i) : SV_Target
     int    m_cluDebug = 0;                       // 1 Clusters view, 2 Cluster LOD view (set per frame from the view mode)
     std::vector<float> m_shadowViewTexels;       // per shadow view (the caller sets it): a sun cascade's texels per unit, 0 = a local light
     std::vector<float> m_cluShadowTexels;        // ... per GPU shadow view (planShadowGpu); 0 = cut by pixels
+    ComPtr<ID3D12CommandSignature> m_dispatchSig;    // one Dispatch, stride 12: the selection's stages
+    // The depth pyramid's descriptors: 0 a null SRV, 1 the pyramid, then per level the source SRV and the level's UAV.
+    static constexpr UINT k_hizDescs = 2 + 2 * 16;
+    ComPtr<ID3D12DescriptorHeap> m_hizHeap;
     ComPtr<ID3D12RootSignature> m_cluRS, m_cluDbgRS;
     ComPtr<ID3D12PipelineState> m_cluPSO, m_cluDbgPSO[2];   // the debug view's, per scene target (LDR, HDR)
     ComPtr<ID3D12CommandSignature> m_cluDbgSig;
@@ -13766,23 +13605,42 @@ float2 main(In i) : SV_Target
         if (m_cluPSO) return true;
         if (m_cluFailed || !device) return false;
         HE_PROFILE_SCOPE_N("D3D12::ClusterInit");
-        D3D12_ROOT_PARAMETER pr[12]{};
-        for (UINT i = 0; i < 6; ++i)   // t0 instances, t1 works, t2 clusters, t3 views, t4 slot info, t5 clips
+        D3D12_ROOT_PARAMETER pr[17]{};
+        for (UINT i = 0; i < 7; ++i)   // t0 instances, t1 works, t2 clusters, t3 nodes, t4 views, t5 slot info, t6 clips
         {
             pr[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
             pr[i].Descriptor    = { i, 0 };
         }
-        for (UINT i = 0; i < 5; ++i)   // u0 stat, u1 cmds, u2 pool, u3 poolClu, u4 slots
+        for (UINT i = 0; i < 8; ++i)   // u0 stat, u1 args, u2 lists, u3 rows, u4 cmds, u5 pool, u6 poolClu, u7 slots
         {
-            pr[6 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-            pr[6 + i].Descriptor    = { i, 0 };
+            pr[7 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+            pr[7 + i].Descriptor    = { i, 0 };
         }
-        pr[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;   // b0, see Dims
-        pr[11].Constants     = { 0, 0, 10 };
+        pr[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;   // b0, see Dims
+        pr[15].Constants     = { 0, 0, 16 };
+        const D3D12_DESCRIPTOR_RANGE hizRange{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, 0 };   // t7: the depth pyramid
+        pr[16].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        pr[16].DescriptorTable = { 1, &hizRange };
         D3D12_ROOT_SIGNATURE_DESC rsd{};
-        rsd.NumParameters = 12; rsd.pParameters = pr;
+        rsd.NumParameters = 17; rsd.pParameters = pr;
+        D3D12_INDIRECT_ARGUMENT_DESC da{};
+        da.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+        D3D12_COMMAND_SIGNATURE_DESC dsd{};
+        dsd.ByteStride = 12; dsd.NumArgumentDescs = 1; dsd.pArgumentDescs = &da;
+        D3D12_DESCRIPTOR_HEAP_DESC hd{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, k_hizDescs, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+        if (FAILED(device->CreateCommandSignature(&dsd, nullptr, IID_PPV_ARGS(&m_dispatchSig)))
+            || FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_hizHeap))))
+        {
+            m_cluFailed = true;
+            HE_LOG_WARN(RHI, "%s", "D3D12Renderer: the cluster selection's indirect dispatch or heap failed, meshes keep their levels");
+            return false;
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC none{};
+        none.Format = DXGI_FORMAT_R32_FLOAT; none.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        none.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; none.Texture2D.MipLevels = 1;
+        device->CreateShaderResourceView(nullptr, &none, m_hizHeap->GetCPUDescriptorHandleForHeapStart());   // slot 0: no pyramid
         ComPtr<ID3DBlob> cs, sig, err;
-        bool ok = SUCCEEDED(timedD3DCompile(kClusterSelectHLSL12, strlen(kClusterSelectHLSL12), "clusterselect", nullptr, nullptr, "main",
+        bool ok = SUCCEEDED(timedD3DCompile(kClusterSelectHLSL, strlen(kClusterSelectHLSL), "clusterselect", nullptr, nullptr, "main",
                                             "cs_5_0", startupCompileFlags(), 0, &cs, &err))
                && SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))
                && SUCCEEDED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&m_cluRS)));
@@ -13855,13 +13713,15 @@ float2 main(In i) : SV_Target
         }
         if (!A.dirty && A.recordsDirty)
         {
-            if (!uploadWhole(cl, C.cb, A.records.data(), A.records.size(), k_sceneRest)) return false;
+            if (!uploadWhole(cl, C.cb, A.records.data(), A.records.size(), k_sceneRest)
+                || !uploadWhole(cl, C.nb, A.nodes.data(), A.nodes.size() * sizeof(HE::ClusterArena::Node), k_sceneRest)) return false;
             A.recordsDirty = false;
         }
         if (A.dirty)
         {
             if ((!A.verts.empty() && !uploadWhole(cl, C.vb, A.verts.data(), A.verts.size() * 4, vbRest))
-                || !uploadWhole(cl, C.cb, A.records.data(), A.records.size(), k_sceneRest))
+                || !uploadWhole(cl, C.cb, A.records.data(), A.records.size(), k_sceneRest)
+                || !uploadWhole(cl, C.nb, A.nodes.data(), A.nodes.size() * sizeof(HE::ClusterArena::Node), k_sceneRest))
                 return false;
             A.dirty = false; A.recordsDirty = false;
             C.vbGeo = A.geoVersion;
@@ -13880,20 +13740,24 @@ float2 main(In i) : SV_Target
         const UINT fi = frameIndex;
         if (!S.rbViews[fi] || !S.rb[fi]) return;
         const uint32_t fb = S.rbWords[fi];
-        const D3D12_RANGE rd{ 0, size_t(4 + 2 * fb) * 4 };
+        const D3D12_RANGE rd{ 0, size_t(8 + 2 * fb) * 4 };
         const uint32_t* r = nullptr;
         if (SUCCEEDED(S.rb[fi]->Map(0, &rd, reinterpret_cast<void**>(const_cast<uint32_t**>(&r)))))
         {
             static const bool stats = std::getenv("HE_CLUSTER_STATS") != nullptr;
             if (r[0] > S.poolCap) S.poolCap = r[0] + r[0] / 4;
+            // A node or group list that ran full hid what the later lists would have asked for: they grow a frame at a time.
+            for (auto [asked, cap] : { std::pair{ r[3], &S.capN }, std::pair{ r[4], &S.capG }, std::pair{ std::max(r[5], r[6]), &S.capC } })
+                if (asked > *cap) *cap = std::min(asked + asked / 4, 16u << 20);
             S.lastTris = r[2];
+            S.shortfalls += r[1] != 0;
             if (r[1])
-                HE_LOG_INFO(RHI, "D3D12Renderer: cluster LOD index pool full, %u sections drawn whole that frame (it grows to %u indices)",
-                            r[1], S.poolCap);
+                HE_LOG_INFO(RHI, "D3D12Renderer: cluster LOD ran out of room, %u sections drawn from their coarsest cut that frame (pool now %u indices, lists %u / %u / %u)",
+                            r[1], S.poolCap, S.capN, S.capG, S.capC);
             if (stats)
-                HE_LOG_INFO(RHI, "D3D12Renderer: cluster LOD (%s, %u views) %u instances, %u triangles selected, %u sections whole (pool %u indices)",
-                            what, S.rbViews[fi], static_cast<uint32_t>(S.T.work.size()), r[2], r[1], S.poolCap);
-            if (fb && S.rbGen[fi] == m_clu.arena.generation) S.fbBits.assign(r + 4, r + 4 + 2 * fb);
+                HE_LOG_INFO(RHI, "D3D12Renderer: cluster LOD (%s, %u views) %u instances, %u triangles selected, %u sections whole (pool %u indices; walked %u nodes, %u groups, %u clusters, drew %u)",
+                            what, S.rbViews[fi], static_cast<uint32_t>(S.T.work.size()), r[2], r[1], S.poolCap, r[3], r[4], r[5], r[6]);
+            if (fb && S.rbGen[fi] == m_clu.arena.generation) S.fbBits.assign(r + 8, r + 8 + 2 * fb);
             S.rb[fi]->Unmap(0, nullptr);
         }
         S.rbViews[fi] = 0;
@@ -13918,6 +13782,15 @@ float2 main(In i) : SV_Target
                         (unsigned long long)A.stream.evictions, (unsigned long long)A.stream.starved, (unsigned long long)A.stream.reads,
                         A.stream.reading, (unsigned long long)A.stream.readFailures,
                         double(A.poolBytes()) / 1048576.0, double(A.stream.budgetBytes) / 1048576.0);
+    }
+
+    // The first rooms of the selection's lists: every node of every instance (the first list holds just those), and a share of the
+    // groups and clusters, of which a cut keeps few; a list that runs full costs one frame of coarsest cuts.
+    static void sizeClusterLists(ClusterSite12& S, uint32_t views)
+    {
+        S.capN = static_cast<uint32_t>(std::clamp<uint64_t>(S.R.nodes * views, 256, 4u << 20));
+        S.capG = static_cast<uint32_t>(std::clamp<uint64_t>(S.R.groups * views, 1024, 256u << 10));
+        S.capC = static_cast<uint32_t>(std::clamp<uint64_t>(S.R.clusters * views, 4096, 512u << 10));
     }
 
     // The select of one site (the camera's, or the shadow views') for the views m_cullVp / m_cullClips hold: tables, arena, the
@@ -13947,12 +13820,10 @@ float2 main(In i) : SV_Target
                 if (!shadow && rep.materialAssetId != HE::UUID{})
                     if (const MaterialAsset* ma = cm->getMaterial(rep.materialAssetId); ma && (ma->blendMode != 0 || !ma->customShaderVertGlsl.empty()))
                         return nullptr;
-                const HE::ClusterArena::Mesh* m = A.ensure(rep.meshAssetId, cm->getStaticMesh(rep.meshAssetId));
-                // shortcut: a mesh of more than kClusterMaxSections sections draws whole (the selection counts sections in workgroup
-                // memory); raise the limit when such meshes matter.
-                return m && m->sectionClusters.size() <= kClusterMaxSections ? m : nullptr;
+                return A.ensure(rep.meshAssetId, cm->getStaticMesh(rep.meshAssetId));
             }, HE::clusterListEntries());
             S.R = S.T.layoutRows(site.b.bucketOf);
+            sizeClusterLists(S, V);
             if (S.T.slots && (!uploadWhole(cl, S.works, S.R.works.data(), S.R.works.size() * 4, k_sceneRest)
                               || !uploadWhole(cl, S.info, S.R.info.data(), S.R.info.size() * 4, k_sceneRest)))
                 S.tablesFor = ~0ull;
@@ -13982,7 +13853,13 @@ float2 main(In i) : SV_Target
         const bool regrown = !S.pool.res || S.pool.cap < (UINT64(dynBase) + S.poolCap) * 4;
         const uint32_t rows = S.R.rowTotal, works = static_cast<uint32_t>(S.T.work.size());
         const uint32_t fbWords = (!shadow && A.stream.on && A.pageCount()) ? (A.pageCount() + 31) / 32 : 0;
-        const UINT64 statBytes = UINT64(4 + 2 * fbWords) * 4;
+        const UINT64 statBytes = UINT64(8 + 2 * fbWords) * 4;
+        const uint32_t noGroups[12] = { 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1 };   // stages 1, 2, 3 and 5; the stage before raises x
+        if (!gpuBuffer(cl, S.args, sizeof noGroups, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+            || !gpuBuffer(cl, S.argsRead, sizeof noGroups, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT)
+            || !gpuBuffer(cl, S.lists, (UINT64(S.capN) + S.capG + 2ull * S.capC) * 8, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+            || !gpuBuffer(cl, S.rows, (UINT64(V) * rows * 2 + UINT64(V) * works) * 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+            return false;
         if (!gpuBuffer(cl, S.pool, (UINT64(dynBase) + S.poolCap) * 4, poolRest)
             || !gpuBuffer(cl, S.cmds, UINT64(V) * rows * k_cullRecord, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT)
             || !gpuBuffer(cl, S.slots, UINT64(V) * works * k_instStride, k_sceneRest)
@@ -14004,10 +13881,10 @@ float2 main(In i) : SV_Target
         }
 
         // The views (planes, the camera's metric), the clips and the zeroed stat through the frame slot's staging arena.
-        struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; };
+        struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; glm::mat4 raster; };
         const UINT64 viewBytes = UINT64(V) * sizeof(View), clipBytes = UINT64(V) * 2 * sizeof(glm::mat4);
         ID3D12Resource* stage = nullptr; UINT64 off0 = 0;
-        uint8_t* dst = stageAlloc(viewBytes + clipBytes + statBytes, stage, off0);
+        uint8_t* dst = stageAlloc(viewBytes + clipBytes + statBytes + sizeof noGroups, stage, off0);
         if (!dst) return false;
         static const float shadowEnv = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e && *e ? float(std::atof(e)) : 0.0f; }();
         const float threshold = shadow && shadowEnv > 0.0f ? shadowEnv : m_cluErrPx;
@@ -14016,6 +13893,7 @@ float2 main(In i) : SV_Target
         {
             const Frustum fr = Frustum::fromViewProj(vps[v]);   // every view culls with its own frustum, selects with the camera's metric
             for (int p = 0; p < 6; ++p) views[v].planes[p] = fr.planes[p];
+            views[v].raster = clips[size_t(v) * 2];   // read with the pyramid only
             views[v].camPos = glm::vec4(m_renderWorld.camera.position, 1.0f);
             views[v].lod    = glm::vec4(m_renderWorld.camera.projection[1][1] * 0.5f * float(m_cluSceneH), threshold, 1e-3f, 0.0f);
             if (shadow && v < m_cluShadowTexels.size() && m_cluShadowTexels[v] > 0.0f)   // a sun cascade: its own texels (step 15 A2)
@@ -14023,30 +13901,52 @@ float2 main(In i) : SV_Target
         }
         std::memcpy(dst + viewBytes, clips.data(), clipBytes);
         std::memset(dst + viewBytes + clipBytes, 0, statBytes);
+        std::memcpy(dst + viewBytes + clipBytes + statBytes, noGroups, sizeof noGroups);
 
         toState(cl, S.stat, D3D12_RESOURCE_STATE_COPY_DEST);
         cl->CopyBufferRegion(S.stat.res.Get(), 0, stage, off0 + viewBytes + clipBytes, statBytes);
-        for (GpuBuf12* b : { &S.stat, &S.cmds, &S.slots, &S.pool, &S.dbg }) toState(cl, *b, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        toState(cl, S.args, D3D12_RESOURCE_STATE_COPY_DEST);
+        cl->CopyBufferRegion(S.args.res.Get(), 0, stage, off0 + viewBytes + clipBytes + statBytes, sizeof noGroups);
+        for (GpuBuf12* b : { &S.stat, &S.cmds, &S.slots, &S.pool, &S.dbg, &S.args, &S.lists, &S.rows }) toState(cl, *b, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         const D3D12_GPU_VIRTUAL_ADDRESS stageVA = stage->GetGPUVirtualAddress() + off0;
         cl->SetComputeRootSignature(m_cluRS.Get());
         cl->SetPipelineState(m_cluPSO.Get());
         cl->SetComputeRootShaderResourceView(0, instVA);
         cl->SetComputeRootShaderResourceView(1, S.works.res->GetGPUVirtualAddress());
         cl->SetComputeRootShaderResourceView(2, C.cb.res->GetGPUVirtualAddress());
-        cl->SetComputeRootShaderResourceView(3, stageVA);
-        cl->SetComputeRootShaderResourceView(4, S.info.res->GetGPUVirtualAddress());
-        cl->SetComputeRootShaderResourceView(5, stageVA + viewBytes);
-        cl->SetComputeRootUnorderedAccessView(6, S.stat.res->GetGPUVirtualAddress());
-        cl->SetComputeRootUnorderedAccessView(7, S.cmds.res->GetGPUVirtualAddress());
-        cl->SetComputeRootUnorderedAccessView(8, S.pool.res->GetGPUVirtualAddress());
-        cl->SetComputeRootUnorderedAccessView(9, S.dbg.res->GetGPUVirtualAddress());
+        cl->SetComputeRootShaderResourceView(3, C.nb.res->GetGPUVirtualAddress());
+        cl->SetComputeRootShaderResourceView(4, stageVA);
+        cl->SetComputeRootShaderResourceView(5, S.info.res->GetGPUVirtualAddress());
+        cl->SetComputeRootShaderResourceView(6, stageVA + viewBytes);
         const UINT64 slotsVA = S.slots.res->GetGPUVirtualAddress();
-        cl->SetComputeRootUnorderedAccessView(10, slotsVA);
-        const uint32_t groups = works * V, gx = std::min(groups, 65535u), gy = (groups + gx - 1) / gx;
-        const uint32_t dims[10] = { works, V, rows, gx, S.poolCap, dynBase, fbWords, dbg ? 1u : 0u,
+        const D3D12_GPU_VIRTUAL_ADDRESS uavs[8] = { S.stat.res->GetGPUVirtualAddress(), S.args.res->GetGPUVirtualAddress(), S.lists.res->GetGPUVirtualAddress(),
+                                                    S.rows.res->GetGPUVirtualAddress(), S.cmds.res->GetGPUVirtualAddress(), S.pool.res->GetGPUVirtualAddress(),
+                                                    S.dbg.res->GetGPUVirtualAddress(), slotsVA };
+        for (UINT u = 0; u < 8; ++u) cl->SetComputeRootUnorderedAccessView(7 + u, uavs[u]);
+        cl->SetDescriptorHeaps(1, m_hizHeap.GetAddressOf());   // every pass after this sets its own
+        cl->SetComputeRootDescriptorTable(16, m_hizHeap->GetGPUDescriptorHandleForHeapStart());
+        // kClusterSelectHLSL's Dims: the stage first, set per dispatch.
+        const uint32_t dims[16] = { 0, works, V, rows, S.poolCap, dynBase, fbWords, dbg ? 1u : 0u, 0, 0, 0, S.capN, S.capG, S.capC,
                                     static_cast<uint32_t>(slotsVA), static_cast<uint32_t>(slotsVA >> 32) };
-        cl->SetComputeRoot32BitConstants(11, 10, dims, 0);
-        cl->Dispatch(gx, gy, 1);
+        cl->SetComputeRoot32BitConstants(15, 16, dims, 0);
+        for (uint32_t stageIx = 0; stageIx < 6; ++stageIx)
+        {
+            if (stageIx > 0)   // each stage reads the lists and counts the one before wrote
+            {
+                D3D12_RESOURCE_BARRIER all{};
+                all.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                cl->ResourceBarrier(1, &all);
+                cl->SetComputeRoot32BitConstant(15, stageIx, 0);
+            }
+            if (stageIx == 0 || stageIx == 4) { cl->Dispatch((works * V + 63) / 64, 1, 1); continue; }
+            // The dispatch comes from a copy: a stage writes the next one's while it runs.
+            toState(cl, S.args, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            toState(cl, S.argsRead, D3D12_RESOURCE_STATE_COPY_DEST);
+            cl->CopyBufferRegion(S.argsRead.res.Get(), 0, S.args.res.Get(), 0, sizeof noGroups);
+            toState(cl, S.args, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            toState(cl, S.argsRead, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+            cl->ExecuteIndirect(m_dispatchSig.Get(), 1, S.argsRead.res.Get(), (stageIx == 5 ? 3 : stageIx - 1) * 12, nullptr, 0);
+        }
         // The transitions make the writes visible to the draws (the cluster views' vertex shader reads the records too).
         toState(cl, S.cmds, dbg ? D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                                 : D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
@@ -14137,8 +14037,8 @@ float2 main(In i) : SV_Target
         {
             const GpuSkeletalMesh12* skm = resolveSkeletalMesh12(objs[i].meshAssetId, cm);
             const HE::ClusterArena::Mesh* c = skm ? Q.A.arena.ensureSkinned(objs[i].meshAssetId, cm->getSkeletalMesh(objs[i].meshAssetId)) : nullptr;
-            // A DAG of another vertex count than the drawn mesh (a reimport not yet seen) or too many sections: drawn whole.
-            if (c && c->sourceVertices == skm->vbv.SizeInBytes / 32 && c->sectionClusters.size() <= kClusterMaxSections) { Q.mesh[i] = c; any = true; }
+            // A DAG of another vertex count than the drawn mesh (a reimport not yet seen): drawn whole.
+            if (c && c->sourceVertices == skm->vbv.SizeInBytes / 32) { Q.mesh[i] = c; any = true; }
             key = (key ^ uint64_t(reinterpret_cast<uintptr_t>(Q.mesh[i]))) * 1099511628211ull;
         }
         if (!any) return;
@@ -14150,6 +14050,7 @@ float2 main(In i) : SV_Target
             std::iota(Q.bucketOf.begin(), Q.bucketOf.end(), 0u);
             S.T.build(Q.bucketOf, n, [&](uint32_t b) { return Q.mesh[b]; }, HE::clusterListEntries());
             S.R = S.T.layoutRows(Q.bucketOf);
+            sizeClusterLists(S, 1);
             if (S.T.slots && (!uploadWhole(cl, S.works, S.R.works.data(), S.R.works.size() * 4, k_sceneRest)
                               || !uploadWhole(cl, S.info, S.R.info.data(), S.R.info.size() * 4, k_sceneRest)))
                 S.tablesFor = ~0ull;
@@ -17393,7 +17294,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 uint64_t epoch = 1469598103934665603ull;
                 auto fold = [&epoch](uint64_t v) { epoch = (epoch ^ v) * 1099511628211ull; };
                 fold(static_cast<uint64_t>(p.shadowSize)); fold(reinterpret_cast<uintptr_t>(p.shadowDepth.Get())); fold(p.shadowCacheEpoch);
-                fold(reinterpret_cast<uintptr_t>(m_world)); fold(p.m_fol.active);
+                fold(reinterpret_cast<uintptr_t>(m_world)); fold(p.m_fol.active); fold(p.m_shadowGpu.clu.shortfalls);
                 if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
                 p.shadowCache.begin(csm, p.shadowSize, epoch, p.m_renderWorld.worldOrigin);
                 p.shadowCache.trackObjects(p.m_renderWorld, m_contentManager);

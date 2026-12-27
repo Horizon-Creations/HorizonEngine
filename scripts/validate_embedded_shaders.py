@@ -70,6 +70,7 @@ HLSL_SOURCES = {
     "LandscapeShaderSource.h": LANDSCAPE_SOURCE,
     # kFsr1EasuHLSL / kFsr1RcasHLSL (topic 356): FSR 1 on D3D11 and D3D12; they #include AMD's headers (FSR1_DIR below).
     "Fsr1Hlsl.h": RENDER / "D3D_Shared" / "Fsr1Hlsl.h",
+    "ClusterSelectHlsl.h": RENDER / "D3D_Shared" / "ClusterSelectHlsl.h",
 }
 # AMD's FSR 1 headers. The renderers hand them to D3DCompile through an include handler (Fsr1Hlsl.h), fxc finds them
 # here; every HLSL job gets the /I, the other strings include nothing.
@@ -153,7 +154,7 @@ HLSL_ENTRY_PROFILE = {
 HLSL_PROFILE_OVERRIDE = {
     ("kFSTriangleVS", "main"): "vs_5_0",
     ("kInstCullHLSL", "main"): "cs_5_0",  # HlslSources.h, compiled by D3D12Renderer.cpp and D3D11Renderer.cpp as ("main", "cs_5_0")
-    ("kClusterSelectHLSL12", "main"): "cs_5_0",  # the cluster LOD select (gpu-driven step 24), compiled the same way
+    ("kClusterSelectHLSL", "main"): "cs_5_0",  # ClusterSelectHlsl.h, the cluster LOD select, compiled the same way
     ("kFoliageCullHLSL12", "main"): "cs_5_0",  # the foliage cull (gpu-driven step 25), compiled the same way
     ("kFoliageClusterHLSL12", "main"): "cs_5_0",  # the foliage clusters' cut (gpu-driven step 34), compiled the same way
 }

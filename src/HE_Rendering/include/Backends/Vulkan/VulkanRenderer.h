@@ -244,6 +244,7 @@ private:
 	void           DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr = false);
 	VkShaderModule loadShaderModule(const char* spvFileName);
 	uint32_t       findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
+	uint32_t       mappableVramType(uint32_t typeBits) const;   // the GPU's own memory the CPU can map whole; ~0u without
 
 	// ── Cascaded shadow maps ────────────────────────────────────────────────
 	// One depth image with kCsmCascades array layers (one per cascade): a
@@ -2239,9 +2240,13 @@ private:
 	// index pool and writes its draw; a slot draws its row (one draw per instance of the bucket) with the pass's own
 	// instanced pipeline, the instance attribute the ring's fixed slot of the instance (inst_cull.comp), so the cull's
 	// frustum and Hi-Z verdicts still hold. One selection for every camera pass, one for every shadow view.
-	static constexpr size_t kClusterMaxSections = 16;   // cluster_select.comp's kMaxSections
 	struct ClusterSelVk
 	{
+		// The selection's own lists (cluster_select.comp), GPU only: the stages' dispatches, the entries, per row its triangles and
+		// run. capN/G/C: the rooms of the node, group and cluster lists, grown to what a frame asked for.
+		GiBuffer args[2], lists[2], rows[2];
+		uint32_t capN = 0, capG = 0, capC = 0;
+		uint64_t shortfalls = 0;              // selections that ran out of room: a kept shadow map drawn from one is drawn again
 		HE::ClusterTables T;
 		uint64_t tablesFor = ~0ull;           // the bucket rebuild (GpuCullBuckets::serial) the tables are for
 		uint32_t views = 0;
@@ -2254,18 +2259,19 @@ private:
 		GiBuffer counters[2], cmds[2], viewBuf[2], pool[2];
 		VkDescriptorSet set[2] = {};
 		uint64_t serial = ~0ull;              // the recording the draws were selected in
+		uint64_t arenaGen = 0;                // ... and from which arena
 		uint32_t lastViews[2] = {};           // what each frame slot was selected for (0: not yet)
 		uint64_t poolGen[2] = {};             // the arena indices each pool's head holds (ClusterVk::arenaGen)
 		uint64_t poolGeo[2] = {};             // ... and the arena's geoVersion it has taken in (step 16: page ranges in place)
-		GiBuffer fb[2];                       // step 16, the camera site: page feedback (used bits, wanted bits)
 		GiBuffer dbg[2];                      // step 18, the camera site while a cluster view is on: each pool triangle's cluster
+		// Step 16, the camera site: page feedback (used bits, wanted bits) behind the counters.
 		uint64_t fbGen[2] = {};               // the arena generation it was written for (0: none)
 		uint32_t fbWords[2] = {};
 	};
 	struct ClusterVk
 	{
 		HE::ClusterArena arena;
-		GiBuffer vb, cb;                      // the arena's vertices and records (its indices head each pool)
+		GiBuffer vb, cb, nb;                  // the arena's vertices, records and nodes (its indices head each pool)
 		uint64_t arenaGen = 0;
 		uint64_t vbGeo = 0;                   // the arena's geoVersion vb holds (step 16)
 		ClusterSelVk cam, shadow;
@@ -2279,7 +2285,7 @@ private:
 	struct SkinClusterVk
 	{
 		HE::ClusterArena arena;
-		GiBuffer cb;                          // the arena's records (its indices head each pool)
+		GiBuffer cb, nb;                      // the arena's records and nodes (its indices head each pool)
 		uint64_t arenaGen = 0;
 		ClusterSelVk cam, shadow;
 		GiBuffer inst[3];                     // per frame in flight
@@ -2306,9 +2312,11 @@ private:
 	bool buildClusterTables(ClusterSelVk& S, const std::vector<uint32_t>& bucketOf, uint32_t buckets,
 	                        const std::function<const HE::ClusterArena::Mesh*(uint32_t)>& meshOf, uint32_t V, bool vis);
 	bool dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S, const std::vector<glm::mat4>& cullVps, bool shadow,
-	                           const HE::ClusterArena& A, const GiBuffer& cb, uint64_t arenaGen, VkBuffer instances, uint32_t nPrefix);
+	                           const HE::ClusterArena& A, const GiBuffer& cb, const GiBuffer& nb, uint64_t arenaGen, VkBuffer instances, uint32_t nPrefix);
 	// Draws bucket b's clusters (a section's slot, or every slot for sectionIndex < 0) for `view`; false when it has none.
-	bool drawClusterSlots(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t b, int sectionIndex, uint32_t view, VkBuffer instances);
+	// lastCut: the cut of the recording before this one (the occluders; encodeCameraHiZ asks lastCutUsable first).
+	bool drawClusterSlots(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t b, int sectionIndex, uint32_t view, VkBuffer instances,
+	                      bool lastCut = false);
 	// One camera-bucket object's cut with the bound non-instanced pipeline (the velocity pass); false without clusters.
 	bool drawClusterInstance(VkCommandBuffer cmd, uint32_t object);
 	// ViewMode::Clusters / ClusterLod (step 18): the camera's cluster draws again over the scene, flat colours (cluster_debug.*).
@@ -2354,9 +2362,11 @@ private:
 	bool encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
 	                        const std::vector<glm::mat4>& clips, const char* what, int ring = 0, uint32_t mode = 0);
 	// Step 7d: two-phase Hi-Z for the scene ring (Metal's EncodeCameraHiZ): last frame's visible big boxes drawn
-	// depth-only into m_hiz.depth (ring 4), the pyramid built from it; true: ring 0 may cull with mode 2.
+	// depth-only into m_hiz.depth (ring 4), the pyramid built from it; ring 0 may cull with mode 2 then, and the cluster
+	// selection tests its nodes, groups and clusters. Cluster meshes stand in it with last frame's cut in this frame's place.
 	struct HiZ
 	{
+		uint64_t      serial = ~0ull;         // the recording the pyramid was built in
 		GiImage       depth, pyr;
 		VkImageView   mips[16] = {};
 		VkDescriptorSet sets[16] = {};        // level l: source (depth / level l-1), destination level l
@@ -2500,7 +2510,7 @@ private:
 	bool updateCameraGpuBuckets();
 	void cameraPrefixToCpu();
 	// The camera ring's indirect draws of every bucket with `pipe` (instance data at binding 1); false: nothing culled.
-	bool drawCameraBuckets(VkCommandBuffer cmd, int ring, VkPipeline pipe, bool fullOpacityOnly = false);
+	bool drawCameraBuckets(VkCommandBuffer cmd, int ring, VkPipeline pipe, bool fullOpacityOnly = false, bool lastCut = false);
 	// A ring's cull for the camera with clips {c0, c1} (one view); false: the pass hands the prefix back.
 	bool cullCameraRing(VkCommandBuffer cmd, int ring, const glm::mat4& c0, const glm::mat4& c1, const char* what);
 	void         destroyGiBuffer(GiBuffer& b);

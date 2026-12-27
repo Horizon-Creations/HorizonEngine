@@ -345,8 +345,33 @@ TEST_CASE("ClusterArena: streamed pages under a small budget stay crack-free, ev
 	REQUIRE(ma); REQUIRE(mbm);
 	INFO("budget " << mb << " MB, " << A.stream.resident << " of " << A.pageCount() << " pages resident at first");
 	CHECK(A.stream.resident < A.pageCount());
-	size_t openBad = 0, missingDrawn = 0, closureBad = 0, overlap = 0, overBudget = 0;
+	size_t openBad = 0, missingDrawn = 0, closureBad = 0, overlap = 0, overBudget = 0, walkMissed = 0, walkTested = 0, walkAll = 0;
+	// The kernels' walk (cluster_select.comp stages 1 and 2) on plain errors: it must reach every cluster that is drawn or wanted.
+	auto walk = [&](const HE::ClusterArena::Mesh& m, float t) {
+		std::vector<uint8_t> reached(m.clusterCount, 0);
+		for (uint32_t n = m.nodeFirst; n < m.nodeFirst + m.nodeCount; ++n)
+		{
+			++walkTested;
+			const HE::ClusterArena::Node& top = A.nodes[n];
+			if (!HE::ClusterArena::keepNode(top, t)) continue;
+			for (uint32_t g = top.first; g < top.first + (top.count & 0xFFFFu); ++g)
+			{
+				++walkTested;
+				const HE::ClusterArena::Node& group = A.nodes[g];
+				if (!HE::ClusterArena::keepNode(group, t)) continue;
+				for (uint32_t c = group.first; c < group.first + (group.count & 0xFFFFu); ++c, ++walkTested) reached[c - m.clusterFirst] = 1;
+			}
+		}
+		walkAll += m.clusterCount;
+		for (uint32_t k = 0; k < m.clusterCount; ++k)
+		{
+			bool want = false;
+			const bool drawn = HE::ClusterArena::selectRecord(A.records.data() + size_t(m.clusterFirst + k) * HE::ClusterArena::kRecordBytes, t, &want);
+			walkMissed += (drawn || want) && !reached[k];
+		}
+	};
 	auto check = [&](float ta, float tb) {
+		walk(*ma, ta); walk(*mbm, tb);
 		std::vector<uint32_t> u, w, u2, w2;
 		const std::vector<Tri> a = arenaCut(A, *ma, ta, u, w, missingDrawn), b = arenaCut(A, *mbm, tb, u2, w2, missingDrawn);
 		for (size_t k = 0; k < u.size(); ++k) { u[k] |= u2[k]; w[k] |= w2[k]; }
@@ -387,6 +412,23 @@ TEST_CASE("ClusterArena: streamed pages under a small budget stay crack-free, ev
 		for (int f = 0; f < 12; ++f) check(sweep[k < 8 ? 7 - k : k - 8], sweep[k < 8 ? k : 15 - k]);
 	MESSAGE("streamed arena: " << A.stream.loads << " loads, " << A.stream.evictions << " evictions, " << A.stream.starved
 	        << " starved, settled within " << worst << " frames, pools " << A.poolBytes() / 1048576.0 << " of " << mb << " MB");
+	MESSAGE("the walk tested " << walkTested << " nodes, groups and clusters where a plain loop tests " << walkAll);
+	CHECK(walkMissed == 0);
+	CHECK(walkTested < walkAll / 2);
+	// Every sphere below a node lies inside the node's.
+	size_t outside = 0;
+	auto inside = [](const float* o, const float* i) {
+		const float d[3] = { i[0] - o[0], i[1] - o[1], i[2] - o[2] };
+		return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + i[3] <= o[3] * 1.0001f + 1e-5f;
+	};
+	for (uint32_t n = ma->nodeFirst; n < ma->nodeFirst + ma->nodeCount; ++n)
+		for (uint32_t g = A.nodes[n].first; g < A.nodes[n].first + (A.nodes[n].count & 0xFFFFu); ++g)
+		{
+			outside += !inside(A.nodes[n].cull, A.nodes[g].cull) || !inside(A.nodes[n].self, A.nodes[g].self) || !inside(A.nodes[n].finer, A.nodes[g].finer);
+			for (uint32_t c = A.nodes[g].first; c < A.nodes[g].first + (A.nodes[g].count & 0xFFFFu); ++c)
+				outside += !inside(A.nodes[g].cull, reinterpret_cast<const float*>(A.records.data() + size_t(c) * HE::ClusterArena::kRecordBytes));
+		}
+	CHECK(outside == 0);
 	CHECK(openBad == 0);
 	CHECK(missingDrawn == 0);
 	CHECK(closureBad == 0);

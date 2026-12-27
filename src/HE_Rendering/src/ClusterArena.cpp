@@ -7,6 +7,8 @@
 #include <Diagnostics/Profiler.h>
 #include <algorithm>
 #include <atomic>
+#include <cfloat>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -53,6 +55,7 @@ namespace
 			const uint8_t* b = reinterpret_cast<const uint8_t*>(rec);
 			records.insert(records.end(), b, b + sizeof(rec));
 		}
+		a.appendNodes(m);
 		// Each section's source triangles (the clusters that simplify nothing, refined < 0) once more as one run: a backend that cannot draw a
 		// cut this frame (a full index pool) draws the section whole from it.
 		m.lod0First.assign(m.sectionClusters.size(), 0);
@@ -215,8 +218,85 @@ bool ClusterArena::selectRecord(const uint8_t* rec, float t, bool* wantPage)
 void ClusterArena::setMissing(uint32_t record, uint32_t bit, bool missing)
 {
 	uint32_t& w = word(records, record, 17);
+	if (bit == kMissRefined && ((w & bit) != 0) != missing)
+	{
+		const uint32_t g = m_groupOf[record], step = missing ? (1u << 16) : 0u - (1u << 16);
+		nodes[g].count += step;
+		nodes[m_nodeOf[g]].count += step;
+	}
 	w = missing ? (w | bit) : (w & ~bit);
 	recordsDirty = true;
+}
+
+namespace
+{
+	// `s` grows to hold the sphere (c, r) as well (radius < 0: empty).
+	void addSphere(float s[4], const float c[3], float r)
+	{
+		if (s[3] < 0.0f) { s[0] = c[0]; s[1] = c[1]; s[2] = c[2]; s[3] = r; return; }
+		const float d[3] = { c[0] - s[0], c[1] - s[1], c[2] - s[2] };
+		const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+		if (l + r <= s[3]) return;
+		if (l + s[3] <= r) { s[0] = c[0]; s[1] = c[1]; s[2] = c[2]; s[3] = r; return; }
+		const float R = 0.5f * (l + r + s[3]), t = (R - s[3]) / l;
+		for (int k = 0; k < 3; ++k) s[k] += d[k] * t;
+		s[3] = R * 1.00001f;   // rounding must not leave the older sphere outside
+	}
+}
+
+void ClusterArena::appendNodes(Mesh& m)
+{
+	struct Rec { float cull[4], self[4], parent[4], selfErr, parentErr; uint32_t u[6]; };
+	static_assert(sizeof(Rec) == kRecordBytes);
+	static_assert(sizeof(Node) == 64, "HeNode");
+	auto rec = [&](uint32_t k) { Rec r; std::memcpy(&r, records.data() + size_t(m.clusterFirst + k) * kRecordBytes, sizeof r); return r; };
+	auto empty = [](uint32_t first) { return Node{ { 0, 0, 0, -1 }, { 0, 0, 0, -1 }, { 0, 0, 0, -1 }, 0.0f, FLT_MAX, first, 0 }; };
+	std::vector<Node> groups;
+	std::vector<uint32_t> key;   // per group: section << 16 | DAG level
+	m_groupOf.resize(records.size() / kRecordBytes);
+	Rec last{};
+	for (uint32_t k = 0; k < m.clusterCount; ++k)
+	{
+		const Rec r = rec(k);
+		if (k == 0 || std::memcmp(r.self, last.self, sizeof r.self) != 0 || r.selfErr != last.selfErr || r.u[2] != last.u[2] || r.u[5] != last.u[5])
+		{
+			groups.push_back(empty(m.clusterFirst + k));
+			key.push_back(r.u[2] << 16 | r.u[5]);
+			std::memcpy(groups.back().self, r.self, sizeof r.self);
+			groups.back().selfError = r.selfErr;
+		}
+		Node& g = groups.back();
+		addSphere(g.cull, r.cull, r.cull[3]);
+		addSphere(g.finer, r.parent[3] >= 0.0f ? r.parent : r.self, r.parent[3] >= 0.0f ? r.parent[3] : r.self[3]);
+		g.finerError = std::min(g.finerError, r.parent[3] >= 0.0f ? r.parentErr : 0.0f);
+		g.count += 1u + ((r.u[3] & kMissRefined) ? (1u << 16) : 0u);
+		m_groupOf[m.clusterFirst + k] = static_cast<uint32_t>(groups.size() - 1);   // relative until the nodes are counted
+		last = r;
+	}
+	std::vector<Node> top;
+	std::vector<uint32_t> above(groups.size());
+	for (uint32_t g = 0; g < groups.size(); ++g)
+	{
+		if (top.empty() || (top.back().count & 0xFFFFu) == kNodeGroups || key[g] != key[g - 1]) top.push_back(empty(g));
+		Node& n = top.back();
+		addSphere(n.cull, groups[g].cull, groups[g].cull[3]);
+		addSphere(n.self, groups[g].self, groups[g].self[3]);
+		addSphere(n.finer, groups[g].finer, groups[g].finer[3]);
+		n.selfError  = std::max(n.selfError, groups[g].selfError);
+		n.finerError = std::min(n.finerError, groups[g].finerError);
+		n.count += 1u + (groups[g].count & 0xFFFF0000u);
+		above[g] = static_cast<uint32_t>(top.size() - 1);
+	}
+	m.nodeFirst = static_cast<uint32_t>(nodes.size());
+	m.nodeCount = static_cast<uint32_t>(top.size());
+	m.groupCount = static_cast<uint32_t>(groups.size());
+	const uint32_t groupFirst = m.nodeFirst + m.nodeCount;
+	for (Node& n : top) n.first += groupFirst;
+	nodes.insert(nodes.end(), top.begin(), top.end());
+	nodes.insert(nodes.end(), groups.begin(), groups.end());
+	m_nodeOf.resize(nodes.size(), 0);
+	for (uint32_t g = 0; g < groups.size(); ++g) m_nodeOf[groupFirst + g] = m.nodeFirst + above[g];
+	for (uint32_t k = 0; k < m.clusterCount; ++k) m_groupOf[m.clusterFirst + k] += groupFirst;
 }
 
 void ClusterArena::release(std::vector<Range>& freeList, Range r)
@@ -299,6 +379,7 @@ void ClusterArena::appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr
 		m_pages[pageBase + self.page].own.push_back(m.clusterFirst + k);
 		if (parent) m_pages[pageBase + parent->page].dependents.push_back(m.clusterFirst + k);
 	}
+	appendNodes(m);   // before the first page comes in: setMissing keeps the nodes' counts
 	const std::vector<std::vector<uint32_t>> need = dag.coarserPages();
 	for (uint32_t p = 0; p < need.size(); ++p)
 		for (uint32_t q : need[p])
@@ -664,7 +745,9 @@ ClusterTables::Rows ClusterTables::layoutRows(const std::vector<uint32_t>& bucke
 		const Work& w = work[k];
 		const uint32_t b = bucketOf[w.instance];
 		uint32_t* x = &r.works[k * 8];
-		x[0] = w.instance; x[1] = w.clusterFirst; x[2] = w.clusterCount; x[3] = w.slotBase;
+		const ClusterArena::Mesh& m = *meshOfBucket[b];
+		x[0] = w.instance; x[1] = m.nodeFirst; x[2] = m.nodeCount; x[3] = w.slotBase;
+		r.nodes += m.nodeCount; r.groups += m.groupCount; r.clusters += m.clusterCount;
 		x[4] = perBucket[b]++; x[5] = slotCount[b];
 		r.workOf[w.instance] = static_cast<int32_t>(k);
 	}
