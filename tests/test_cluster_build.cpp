@@ -493,6 +493,34 @@ TEST_CASE("GiBvh: a mesh with a DAG is traced as its cut, which shadows nothing 
 // gpu-driven step 16d: a packed mesh's DAG with its pages apart. The pack writes the head (CHUNK_CLDH) and one entry per
 // page outside the roots' closure; the game's arena reads them through the mount as the cut wants them, checks each, and
 // the cut stays closed while they arrive. A re-save writes the head back as CLDH, never as a CLOD with empty pages.
+TEST_CASE("ClusterArena: a pool that streams up to its budget grows in few steps")
+{
+	// Each growth makes the backend upload the whole arena; page by page near the budget it was one every frame.
+	StaticMeshAsset mesh = icosphere(6);
+	mesh.clusters = HE::encodeClusterMesh(ClusterBuild::build(mesh));
+	size_t worst = 0;
+	for (int mb = 40; mb <= 64; mb += 4)
+	{
+		setTestEnv("HE_CLUSTER_POOL_MB", std::to_string(mb).c_str());
+		HE::ClusterArena A;
+		for (uint64_t k = 0; k < 16; ++k) A.ensure(HE::UUID{ 16, 20 + k }, &mesh);
+		clearTestEnv("HE_CLUSTER_POOL_MB");
+		const std::vector<uint32_t> want((A.pageCount() + 31) / 32, ~0u);
+		size_t grew = 0;
+		for (int frame = 0; frame < 300; ++frame)
+		{
+			A.dirty = false;
+			A.tick(want.data(), want.data(), want.size());
+			grew += A.dirty;
+		}
+		worst = std::max(worst, grew);
+		CHECK(A.stream.loads > 20);
+		CHECK(A.poolBytes() > size_t(mb - 2) << 20);   // the budget is used
+	}
+	MESSAGE("grew in " << worst << " of 300 frames at worst");
+	CHECK(worst <= 10);
+}
+
 TEST_CASE("ClusterArena: a packed DAG's pages come from the pack as the cut wants them")
 {
 	struct Dir { std::filesystem::path path = std::filesystem::temp_directory_path() / "he_cluster_paged";

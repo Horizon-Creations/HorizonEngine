@@ -327,7 +327,9 @@ bool ClusterArena::alloc(bool indexPool, uint32_t count, bool force, uint32_t& f
 	{
 		const size_t left = stream.budgetBytes > poolBytes() ? (stream.budgetBytes - poolBytes()) / unit : 0;
 		if (left < count && !force) return false;
-		grow = count;   // near the budget (both pools share it) or forced (the roots, past it): what is needed only
+		// Near the budget (both pools share it): half of what is left, so the steps halve too. Page by page every frame of the
+		// streaming uploaded the whole arena again. Forced (the roots, past the budget): what is needed only.
+		grow = std::max<size_t>(count, left / 2);
 	}
 	{
 		HE_PROFILE_SCOPE_N("ClusterArena::Grow");   // a reallocation copies the whole pool
