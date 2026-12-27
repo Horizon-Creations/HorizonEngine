@@ -22,4 +22,16 @@ HE::ClusterMesh build(const SkeletalMeshAsset& mesh);
 // (replacing an older one; every other chunk is kept). `error` says why on false.
 bool writeToFile(const std::filesystem::path& contentRoot, const std::string& meshPath, std::string* error = nullptr);
 
+// ── Meshes imported before the DAG, or before this builder (gpu-driven step 51) ─────────────────────────────────────────
+// Would the renderer draw this mesh better with a DAG of its own making: raw geometry of more than one cluster, none (or an older
+// builder's) in the file, and not switched off there. Says nothing about its materials.
+bool wantsDerived(const StaticMeshAsset& mesh);
+// Such a mesh's DAG (CHUNK_CLOD bytes) out of the project's derived data, `cacheDir`/<uuid>.clod, or built and kept there: the
+// mesh file is not touched. Empty when the mesh does not want one, draws a material that is not opaque (what an import asks
+// too), or has none to build. The cached one counts for this very geometry and builder only. Any thread, one at a time per
+// mesh; loads the mesh and its materials with a ContentManager of its own.
+std::vector<uint8_t> derivedDag(const std::filesystem::path& contentRoot, const std::string& meshPath, const std::filesystem::path& cacheDir);
+// <project>/Saved/ClusterDags for a content root <project>/Content.
+std::filesystem::path derivedDagDir(const std::filesystem::path& contentRoot);
+
 } // namespace ClusterBuild

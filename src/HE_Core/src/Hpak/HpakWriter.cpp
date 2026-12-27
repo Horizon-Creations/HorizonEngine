@@ -888,6 +888,23 @@ static bool splitClusterChunk(std::vector<uint8_t>& blob, std::vector<std::pair<
     return true;
 }
 
+// A static mesh whose file has no cluster DAG, or an older builder's, gets the one settings.clusterDag has for it; before the
+// input hash, so an incremental pack sees the mesh change when its DAG does. An empty CHUNK_CLOD is the mesh's "none wanted".
+static void addDerivedClusters(std::vector<uint8_t>& blob, const std::string& relPath, const Hpak::PackSettings& settings)
+{
+    HAsset::Reader r;
+    if (!settings.clusterDag || !r.openData(blob) || static_cast<HE::AssetType>(r.assetType()) != HE::AssetType::StaticMesh) return;
+    const auto* clod = r.findChunk(HAsset::CHUNK_CLOD);
+    if (r.findChunk(HAsset::CHUNK_CLDH) || (clod && (clod->data.empty() || HE::clusterMeshVersion(clod->data) >= HE::kClusterMeshVersion))) return;
+    const std::vector<uint8_t> dag = settings.clusterDag(relPath);
+    if (dag.empty()) return;
+    HAsset::Writer w;
+    for (const HAsset::Reader::Chunk& c : r.chunks())
+        if (c.id != HAsset::CHUNK_CLOD) w.addChunk(c.id, c.data.data(), c.data.size());
+    w.addChunk(HAsset::CHUNK_CLOD, dag.data(), dag.size());
+    blob = w.toBytes(r.assetType());
+}
+
 static bool hasClusterChunk(const std::vector<uint8_t>& blob)
 {
     HAsset::Reader r;
@@ -1574,6 +1591,7 @@ int HpakWriter::addDirectories(const std::vector<SourceRoot>& roots,
         Pending& pe = pending[i];
         Cooked&  ck = cooked[i];
         if (cookProgress) progress(count, total, pe.relPath);
+        addDerivedClusters(pe.bytes, pe.relPath, settings);
         const uint64_t inHash = Hpak::hash64(pe.bytes.data(), pe.bytes.size());
         // shortcut: a mesh with a cluster DAG is always packed afresh (its page entries are not carried with it); carry
         // them by the head's page table if incremental packs of such meshes get slow.

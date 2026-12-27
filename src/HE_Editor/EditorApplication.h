@@ -8,6 +8,7 @@
 #include "EditorWindowPlacement.h"
 #include "EditorSelection.h"
 #include "EditorCamera.h"
+#include "ClusterDagUpgrade.h"
 #include "CollabController.h"
 #include "TaskBoardTeamLink.h"
 #include "TeamController.h"
@@ -875,6 +876,7 @@ private:
 	// Saves through the team server when the project says so (topic 199).
 	// Over the three above, so declared after them; pumped after m_team.
 	TeamSyncController m_teamSync{ m_team, m_git, m_collab };
+	HE::Ed::ClusterDagUpgrade m_clusterDags;   // cluster DAGs for meshes whose files have none (gpu-driven step 51)
 	// The Planner's Tasks on the team: assignees picked from the roster, "Mine".
 	// TaskBoardPanel holds a pointer to the bridge from start-up to shutdown.
 	TeamControllerTaskLink m_taskTeamLink{ m_team };

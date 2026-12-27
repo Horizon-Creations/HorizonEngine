@@ -270,6 +270,10 @@ struct PackSettings {
     // references, texture/mesh cook, import-source strip) with one human line: "cooked  path  1.2 MB -> 340 KB",
     // "unchanged  path", or "cached  path" when the previous pak's entry was carried over. Same thread as the pack call.
     std::function<void(const std::string& line)> onCook;
+    // Asked by HpakWriter::addDirectories for the cluster DAG (CHUNK_CLOD bytes) of a static mesh whose file has none, or one
+    // an older builder wrote (gpu-driven step 51: ClusterBuild::derivedDag over the project's cache). The pak gets it, the file
+    // stays as it is; empty = the mesh ships as it is. Same thread as the pack call.
+    std::function<std::vector<uint8_t>(const std::string& relPath)> clusterDag;
     // Called by HpakWriter::addDirectories when the cook pass is over and the pack pass (compress, encrypt, store)
     // starts: "pack". Same thread as the pack call.
     std::function<void(const char* phase)> onPhase;

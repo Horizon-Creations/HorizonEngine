@@ -187,6 +187,10 @@ public:
 		m_onAssetSaved = std::move(fn);
 	}
 
+	// Fired on the main thread for every static mesh read from a file (or reloaded), before it is registered: look, do not
+	// keep the reference, load nothing. The editor finds the meshes without a cluster DAG by it (ClusterDagUpgrade).
+	void setOnStaticMeshLoaded(std::function<void(const StaticMeshAsset&)> fn) { m_onStaticMeshLoaded = std::move(fn); }
+
 	// Typed lookup of a loaded asset. Returns nullptr when the UUID is unknown
 	// or refers to an asset of a different type.
 	//
@@ -733,6 +737,7 @@ public:
 
 private:
 	std::function<void(const std::string&, const std::string&)> m_onAssetSaved;
+	std::function<void(const StaticMeshAsset&)>                 m_onStaticMeshLoaded;
 
 	// Opens the file at `path` and reads the HAsset header out of it — this hits
 	// the disk, it is not an accessor for already-loaded state (that is

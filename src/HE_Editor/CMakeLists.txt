@@ -315,6 +315,7 @@ add_executable(HorizonEditor WIN32
 	LandscapeFarBake.cpp
 	# ...and the distant proxies of a split scene's streaming cells, baked the same way (Thema 355 step 6).
 	CellProxyBake.cpp
+	ClusterDagUpgrade.cpp
 	EditorFlythrough.cpp
 	LandscapeWorldTools.cpp
 	ViewportPanel.cpp

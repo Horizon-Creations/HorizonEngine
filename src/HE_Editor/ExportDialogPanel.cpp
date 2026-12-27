@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cstdint>
 #include "BuildProgressDialog.h"         // the window a running export is watched in
+#include "ClusterBuild.h"                // the DAG of a mesh imported before the cluster LOD
+#include "ClusterDagUpgrade.h"
 #include "EditorApplication.h"           // AppContext, ProjectManager
 #include "EditorHelp.h"                  // "Export/<label>" scope for the dialog's controls
 #include "EditorWidgets.h"               // pinDialogToEditorWindow
@@ -2040,6 +2042,14 @@ void startExport(AppContext& ctx)
                 };
                 // The Cook ring's log: one line per asset, in the order the cook pass took them.
                 es.onCook = [](const std::string& line) { Build::log(0, line); };
+                // Meshes imported before the cluster LOD ship with the DAG the editor keeps for them (Saved/ClusterDags), or one
+                // made now; their files stay as they are.
+                if (HE::Ed::ClusterDagUpgrade::enabled() && ctx.contentManager)
+                    es.clusterDag = [root = std::filesystem::path(ctx.contentManager->contentRoot())](const std::string& relPath)
+                    {
+                        if (relPath.rfind("Engine/", 0) == 0) return std::vector<uint8_t>{};
+                        return ClusterBuild::derivedDag(root, relPath, ClusterBuild::derivedDagDir(root));
+                    };
                 // What the pack had to leave out (a reference to a file no root
                 // has, a UUID two assets share): the game would otherwise just
                 // draw a fallback with no explanation anywhere.

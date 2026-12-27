@@ -20,6 +20,8 @@
 #include <vector>
 #include <glm/glm.hpp>
 
+class ContentManager;
+
 namespace HE
 {
 // GPU-facing node, std430-compatible (32 bytes, two vec4-sized rows). Internal
@@ -95,6 +97,16 @@ private:
 	uint64_t m_tick = 0;
 	size_t   m_refits = 0, m_rebuilds = 0;
 };
+
+// A mesh's BLAS as the backends build it (the hardware ones from the same triangles): the mesh `meshId` of `cm`, or, where it has a
+// cluster DAG, the DAG's cut at `maxError` metres (gpu-driven step 49, Nanite's fallback mesh): a field of a million blades is
+// traced as some ten thousand triangles. The rays start giStandInError()'s 2 cm and more off the drawn surface (0.05 m along the
+// normal), so the coarser surface shadows nothing it stands for. The full mesh when the cut saves less than a quarter, when a
+// page of a packed DAG cannot be read, or for maxError 0. Invalid for an unknown or empty mesh.
+// shortcut: metres of the mesh, not of the world: an instance scaled up more than twice may shadow itself; store a BLAS per scale
+// class when such scenes come.
+HE_RENDERING_API GiBvh buildGiMeshBvh(::ContentManager& cm, const UUID& meshId, GiBvhRefitCache& cache, float maxError);
+HE_RENDERING_API float giStandInError();   // HE_GI_STANDIN_M, else 0.02
 
 // CPU reference traversal, mirrored 1:1 by the GLSL compute kernels (same slab
 // test, same Möller-Trumbore, same stack bound). Returns whether any triangle

@@ -7202,23 +7202,7 @@ void OpenGLRenderer::SetSSRSettings(const SSRSettings& s)
 HE::GiBvh OpenGLRenderer::BuildGIBvh(const HE::UUID& meshId)
 {
 	HE_PROFILE_SCOPE_N("GL::GiBuildBlas");
-	HE::GiBvh bvh;
-	if (!m_contentManager) return bvh;
-	const StaticMeshAsset* asset = m_contentManager->getStaticMesh(meshId);
-	if (!asset || asset->indices.empty()) return bvh;
-	meshStreamCounters().blasBuilds.fetch_add(1, std::memory_order_relaxed);
-	meshStreamCounters().blasTris.fetch_add(asset->indices.size() / 3, std::memory_order_relaxed);
-
-	// Same two layouts ResolveMesh uploads: cooked = interleaved 8-float
-	// (position at offset 0, matching Metal's BLAS vertex descriptor), loose =
-	// tightly packed 3-float positions.
-	if (asset->cooked && !asset->interleaved.empty())
-		bvh = m_giBvhCache.build(meshId, asset->interleaved.data(), asset->vertexCount, 8,
-		                     asset->indices.data(), asset->indices.size());
-	else if (!asset->vertices.empty())
-		bvh = m_giBvhCache.build(meshId, asset->vertices.data(), asset->vertices.size() / 3, 3,
-		                     asset->indices.data(), asset->indices.size());
-	return bvh;
+	return m_contentManager ? HE::buildGiMeshBvh(*m_contentManager, meshId, m_giBvhCache, HE::giStandInError()) : HE::GiBvh{};
 }
 
 // One of the store's two arrays into its SSBO (`cap` elements). Between

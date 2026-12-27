@@ -3789,22 +3789,7 @@ float PSMain(float4 pos : SV_Position) : SV_Depth { return src.Load(int4(int2(po
     HE::GiBvh BuildGIBvh(ContentManager* cm, const HE::UUID& meshId)
     {
         HE_PROFILE_SCOPE_N("D3D11::GiBuildBlas");
-        HE::GiBvh bvh;
-        if (!cm) return bvh;
-        const StaticMeshAsset* asset = cm->getStaticMesh(meshId);
-        if (!asset || asset->indices.empty()) return bvh;
-        meshStreamCounters().blasBuilds.fetch_add(1, std::memory_order_relaxed);
-        meshStreamCounters().blasTris.fetch_add(asset->indices.size() / 3, std::memory_order_relaxed);
-
-        // Same two layouts resolveMesh uploads: cooked = interleaved 8-float
-        // (position at offset 0), loose = tightly packed 3-float positions.
-        if (asset->cooked && !asset->interleaved.empty())
-            bvh = giBvhCache.build(meshId, asset->interleaved.data(), asset->vertexCount, 8,
-                                 asset->indices.data(), asset->indices.size());
-        else if (!asset->vertices.empty())
-            bvh = giBvhCache.build(meshId, asset->vertices.data(), asset->vertices.size() / 3, 3,
-                                 asset->indices.data(), asset->indices.size());
-        return bvh;
+        return cm ? HE::buildGiMeshBvh(*cm, meshId, giBvhCache, HE::giStandInError()) : HE::GiBvh{};
     }
 
     // One of the store's two arrays into its structured buffer (`cap`

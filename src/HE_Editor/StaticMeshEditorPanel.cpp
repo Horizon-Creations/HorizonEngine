@@ -362,6 +362,8 @@ void commitClusters(AppContext& ctx, State& st, bool on)
 	StaticMeshAsset* mesh = ctx.contentManager->getStaticMeshMutable(st.meshId);
 	if (!mesh) return;
 	mesh->clusters.clear();
+	mesh->clustersDerived = false;   // the author's own choice goes into the file, both ways: off stays off (no DAG is made for it again)
+	mesh->clustersOff = !on;
 	if (on) mesh->clusters = HE::encodeClusterMesh(ClusterBuild::build(*mesh));
 	if (on && mesh->clusters.empty())
 		HE_LOG_WARN(Editor, "%s", ("StaticMeshEditor: no cluster DAG for '" + st.relPath + "' (no triangles, or UVs repeat too often)").c_str());

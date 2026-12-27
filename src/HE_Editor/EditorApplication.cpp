@@ -853,6 +853,7 @@ void EditorApplication::OnInit()
 	// Which asset a panel state or a peer's key means is decided by its UUID, and
 	// where that asset lives right now is this ContentManager's answer.
 	HE::Ed::AssetIdentity::bind(&contentManager());
+	contentManager().setOnStaticMeshLoaded([this](const StaticMeshAsset& mesh) { m_clusterDags.onLoaded(mesh); });
 	contentManager().setOnAssetSaved(
 		[this](const std::string& relPath, const std::string& fullPath) {
 			m_collab.publishAsset(relPath, fullPath);
@@ -3715,6 +3716,9 @@ void EditorApplication::OnRender(float dt)
 			contentManager().pollAsyncResults(kEditorStreamBatch, kEditorStreamBudgetMs);
 		if (!arrived.empty() && renderer()) renderer()->WarmupMaterials(arrived);
 	}
+	// Meshes imported before the cluster LOD take the DAG made for them in the background.
+	for (const HE::UUID& id : m_clusterDags.tick(contentManager()))
+		if (renderer()) renderer()->InvalidateMesh(id);
 
 #ifdef HE_HAVE_LIBSSH2
 	// Apply a freshly fetched EngineContent manifest to ContentManager — see

@@ -624,6 +624,7 @@ static std::optional<ExportResult> resolvePackSettings(const ExportSettings& set
     packSettings.compileParticleShaderVariants = settings.compileParticleShaderVariants;
     packSettings.onAsset = settings.onAsset;
     packSettings.onCook = settings.onCook;
+    packSettings.clusterDag = settings.clusterDag;
     // The writer says when its cook pass is over; the caller sees that as the "pack" stage.
     if (settings.onStage)
         packSettings.onPhase = [onStage = settings.onStage](const char* phase) { onStage(phase); };

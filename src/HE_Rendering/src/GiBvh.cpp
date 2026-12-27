@@ -1,4 +1,7 @@
 #include <HorizonRendering/GiBvh.h>
+#include <ContentManager/ClusterMesh.h>
+#include <ContentManager/ContentManager.h>
+#include <Diagnostics/EngineProfiler.h>   // meshStreamCounters
 
 #include <algorithm>
 #include <cmath>
@@ -345,5 +348,72 @@ bool giBvhIntersect(const GiBvh& bvh, const glm::vec3& origin, const glm::vec3& 
 		}
 	}
 	return hit;
+}
+
+float giStandInError()
+{
+	static const float e = [] { const char* v = std::getenv("HE_GI_STANDIN_M"); return v && *v ? static_cast<float>(std::atof(v)) : 0.02f; }();
+	return e;
+}
+
+GiBvh buildGiMeshBvh(::ContentManager& cm, const UUID& meshId, GiBvhRefitCache& cache, float maxError)
+{
+	const StaticMeshAsset* asset = cm.getStaticMesh(meshId);
+	if (!asset || asset->indices.empty()) return {};
+	const size_t full = asset->indices.size() / 3;
+	auto count = [](size_t tris)
+	{
+		meshStreamCounters().blasBuilds.fetch_add(1, std::memory_order_relaxed);
+		meshStreamCounters().blasTris.fetch_add(tris, std::memory_order_relaxed);
+	};
+	ClusterMesh dag;
+	if (maxError > 0.0f && !asset->clusters.empty() && decodeClusterMesh(asset->clusters, dag, /*partial=*/true) && dag.sourceTriangles == full)
+	{
+		std::vector<const ClusterMesh::Cluster*> cut;
+		size_t tris = 0, verts = 0;
+		for (const ClusterMesh::Cluster& c : dag.clusters)
+			if (dag.selected(c, maxError)) { cut.push_back(&c); tris += c.triangleCount; verts += c.vertexCount; }
+		bool ok = !cut.empty() && tris * 4 < full * 3;
+		std::vector<float> pos;
+		std::vector<uint32_t> idx;
+		pos.reserve(ok ? verts * 3 : 0); idx.reserve(ok ? tris * 3 : 0);
+		for (size_t k = 0; ok && k < cut.size(); ++k)
+		{
+			const ClusterMesh::Cluster& c = *cut[k];
+			std::vector<uint8_t>& page = dag.pages[c.page];
+			if (page.empty() && c.page < asset->clusterPages.size())   // a packed DAG's page: its own entry in the mount
+			{
+				const auto read = cm.detachedMountedEntryReader(asset->clusterPages[c.page].id);
+				if (read) page = read();
+				if (!clusterPageValid(dag, c.page, page)) page.clear();
+			}
+			if (page.empty()) { ok = false; break; }
+			const uint32_t base = static_cast<uint32_t>(pos.size() / 3);
+			for (uint32_t v = 0; v < c.vertexCount; ++v)
+			{
+				float p[3], n[3], uv[2];
+				dag.vertex(c, v, p, n, uv);
+				pos.insert(pos.end(), p, p + 3);
+			}
+			for (uint32_t t = 0; t < c.triangleCount; ++t)
+			{
+				uint32_t tri[3];
+				dag.triangle(c, t, tri);
+				for (uint32_t i : tri) idx.push_back(base + i);
+			}
+		}
+		if (ok)
+		{
+			count(tris);
+			return buildGiBvh(pos.data(), pos.size() / 3, 3, idx.data(), idx.size());
+		}
+	}
+	count(full);
+	// The two layouts the mesh uploads take: cooked = interleaved 8 floats (position first), loose = tightly packed positions.
+	if (asset->cooked && !asset->interleaved.empty())
+		return cache.build(meshId, asset->interleaved.data(), asset->vertexCount, 8, asset->indices.data(), asset->indices.size());
+	if (!asset->vertices.empty())
+		return cache.build(meshId, asset->vertices.data(), asset->vertices.size() / 3, 3, asset->indices.data(), asset->indices.size());
+	return {};
 }
 } // namespace HE

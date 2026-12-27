@@ -283,9 +283,10 @@ TEST_CASE("GL and Metal draw a graph-material batch once, with the material's in
 	REQUIRE(!gl.empty());
 	// G-buffer and forward pass: one instanced build each, both behind the switch. The third
 	// is the shadow pass's Masked-caster twin (step 6e), which never draws colour. WarmupMaterials
-	// builds the two colour twins ahead (a third switch read) at scene open.
-	CHECK(countOf(gl, "/*instanced=*/true)") == 5);
-	CHECK(countOf(gl, "RenderSorter::graphInstancingEnabled()") == 3);
+	// builds the two colour twins ahead (a third switch read) at scene open. BucketMaterialReady (gpu-driven step 46) asks for
+	// the G-buffer twin before the GPU cull takes a graph material.
+	CHECK(countOf(gl, "/*instanced=*/true)") == 6);
+	CHECK(countOf(gl, "RenderSorter::graphInstancingEnabled()") == 4);
 	CHECK(countOf(gl, "DrawGraphBatchInstanced(dc,") == 2);
 	// No baked instanced vertex: a precompiled material must get 0 back, never its
 	// plain vertex under an instanced draw (that would stack every plant on u.model).
@@ -329,17 +330,18 @@ TEST_CASE("D3D11, D3D12 and Vulkan draw a graph-material batch once, with the ma
 	struct Site { const char* name; fs::path file; const char* salt; const char* firstCacheUse;
 	              const char* lastInstElement; const char* batchDraw; int twinBuilds; int switchReads; };
 	const Site sites[] = {
+		// (the second switch read: the GPU camera's buckets take a graph material only with its twin, gpu-driven steps 46 and 47)
 		{ "D3D11", dir / "D3D11" / "D3D11Renderer.cpp",
 		  "^ (instanced ? 0x1D57A9CEDB0B1E55ULL : 0ULL);", "m_materialShaders.find(key)",
 		  "{ \"TEXCOORD\", 7, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1 }",
-		  "DrawIndexedInstanced(range.count, instCount, range.start, 0, 0);", 2, 1 },
+		  "DrawIndexedInstanced(range.count, instCount, range.start, 0, 0);", 2, 2 },
 		// D3D12 one twin build and one switch read more than D3D11 since the GPU foliage (gpu-driven step 25): foliageGpuPossible
 		// reads the switch before it asks for any layer, and foliageMaterialReady (reached only for a layer it let through)
 		// builds the G-buffer twin ahead of time, so a layer is eligible only when every level draws.
 		{ "D3D12", dir / "D3D12" / "D3D12Renderer.cpp",
 		  "if (instanced) hash ^= 0x1D57A9CEDB0B1E55ULL;", "m_matBytecode.find(hash)",
 		  "{ \"TEXCOORD\", 7, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 112, kInst, 1 }",
-		  "DrawIndexedInstanced(range.count, instCount, range.start, 0, 0);", 3, 2 },
+		  "DrawIndexedInstanced(range.count, instCount, range.start, 0, 0);", 3, 3 },
 		// Vulkan reads the switch three times more: the GPU camera buckets (HE_GPU_CULL=1) take a graph material only with the
 		// twin on, the material warmup builds the twins at scene open, and the GPU foliage needs them.
 		{ "Vulkan", dir / "Vulkan" / "VulkanRenderer.cpp",

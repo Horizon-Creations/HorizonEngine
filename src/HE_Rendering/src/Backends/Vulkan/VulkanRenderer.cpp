@@ -20052,22 +20052,7 @@ void VulkanRenderer::SetSSRSettings(const SSRSettings& s)
 HE::GiBvh VulkanRenderer::BuildGIBvh(const HE::UUID& meshId)
 {
     HE_PROFILE_SCOPE_N("Vulkan::GiBuildBlas");
-    HE::GiBvh bvh;
-    if (!m_contentManager) return bvh;
-    const StaticMeshAsset* asset = m_contentManager->getStaticMesh(meshId);
-    if (!asset || asset->indices.empty()) return bvh;
-    meshStreamCounters().blasBuilds.fetch_add(1, std::memory_order_relaxed);
-    meshStreamCounters().blasTris.fetch_add(asset->indices.size() / 3, std::memory_order_relaxed);
-
-    // Same two layouts the mesh upload path consumes: cooked interleaved
-    // 8-float (position at offset 0) or loose tightly-packed 3-float positions.
-    if (asset->cooked && !asset->interleaved.empty())
-        bvh = m_giBvhCache.build(meshId, asset->interleaved.data(), asset->vertexCount, 8,
-                             asset->indices.data(), asset->indices.size());
-    else if (!asset->vertices.empty())
-        bvh = m_giBvhCache.build(meshId, asset->vertices.data(), asset->vertices.size() / 3, 3,
-                             asset->indices.data(), asset->indices.size());
-    return bvh;
+    return m_contentManager ? HE::buildGiMeshBvh(*m_contentManager, meshId, m_giBvhCache, HE::giStandInError()) : HE::GiBvh{};
 }
 
 void VulkanRenderer::destroyGiBuffer(GiBuffer& b)

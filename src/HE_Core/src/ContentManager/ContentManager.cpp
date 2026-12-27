@@ -234,7 +234,8 @@ static void readStaticMeshBody(const HAsset::Reader& reader, StaticMeshAsset& a,
 	if (const auto* c = reader.findChunk(HAsset::CHUNK_MLOD)) HE::decodeMeshLodBlobs(c->data, a.lodBlobs);
 	// A DAG built from other geometry (the mesh was edited or reimported since) is dropped, not drawn.
 	uint32_t tris = 0, verts = 0;
-	if (const auto* c = reader.findChunk(HAsset::CHUNK_CLOD); c && HE::clusterMeshSource(c->data, tris, verts))
+	if (const auto* c = reader.findChunk(HAsset::CHUNK_CLOD); c && c->data.empty()) a.clustersOff = true;
+	else if (c && HE::clusterMeshSource(c->data, tris, verts))
 	{
 		const uint32_t haveVerts = a.cooked ? a.vertexCount : static_cast<uint32_t>(a.vertices.size() / 3);
 		if (tris == a.indices.size() / 3 && verts == haveVerts) a.clusters = c->data;
@@ -318,6 +319,7 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 			a.lods.clear();
 			a.lodBlobs.clear();
 		}
+		if (m_onStaticMeshLoaded) m_onStaticMeshLoaded(a);
 		handle = m_staticMeshAssets.insert(std::move(a)); break;
 	}
 	case HE::AssetType::SkeletalMesh:
@@ -2476,7 +2478,9 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 		if (!a.lods.empty() && a.lodBlobs.size() == a.lods.size())
 		{ auto b = HE::encodeMeshLodBlobs(a.lodBlobs); w.addChunk(HAsset::CHUNK_MLOD,b.data(),b.size()); }
 		// A head without its pages is never written as CLOD (it would read as a DAG with empty pages): back as CLDH.
-		if (!a.clusters.empty() && a.clusterPages.empty()) w.addChunk(HAsset::CHUNK_CLOD, a.clusters.data(), a.clusters.size());
+		if (a.clustersOff) w.addChunk(HAsset::CHUNK_CLOD, nullptr, 0);
+		else if (a.clustersDerived) {}
+		else if (!a.clusters.empty() && a.clusterPages.empty()) w.addChunk(HAsset::CHUNK_CLOD, a.clusters.data(), a.clusters.size());
 		else if (!a.clusters.empty())
 		{ auto b = HE::encodeClusterHead(a.clusters, a.clusterPages); w.addChunk(HAsset::CHUNK_CLDH, b.data(), b.size()); }
 		break;

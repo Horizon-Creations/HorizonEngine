@@ -1348,7 +1348,7 @@ TEST_CASE("No backend skips a foliage cluster in a per-object pass: velocity, de
 	// otherwise cost the frame its water: "the rest of the frame is not drawn", RTX 4070).
 	const std::string d3d12 = readFile(dir / "D3D12" / "D3D12Renderer.cpp");
 	CHECK(d3d12.find("tail += std::max<size_t>(1, dc->instanceTotal());") != std::string::npos);
-	CHECK(countOf(d3d12, "if (velFull())") == 2); // the object loop and the plant loop
+	CHECK(countOf(d3d12, "if (velFull())") == 3); // the object loop, the plant loop, the GPU cull's moved objects (step 47)
 	// Vulkan's decal depth and reflection pre-pass take the whole cluster, read in place (an
 	// InstanceRun over the block's world matrices, no list).
 	const std::string vk = readFile(dir / "Vulkan" / "VulkanRenderer.cpp");

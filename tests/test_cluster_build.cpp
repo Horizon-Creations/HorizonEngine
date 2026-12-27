@@ -2,6 +2,7 @@
 #include "TestFsUtil.h"
 #include "ClusterBuild.h"
 #include <HorizonRendering/ClusterArena.h>
+#include <HorizonRendering/GiBvh.h>
 #include <ContentManager/ClusterMesh.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/HAsset.h>
@@ -13,7 +14,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <set>
 #include <thread>
@@ -452,6 +455,39 @@ TEST_CASE("ClusterArena: appending a streamed DAG reserves its pages' whole size
 	clearTestEnv("HE_CLUSTER_POOL_MB");
 	CHECK(A.verts.capacity() >= nv);
 	CHECK(A.indices.capacity() >= ni);
+}
+
+// gpu-driven step 49: the rays meet the DAG's cut at 2 cm instead of every source triangle. They start 5 cm off the drawn
+// surface, so the stand-in must not shadow the mesh it stands for, and must still stop what the mesh stops.
+TEST_CASE("GiBvh: a mesh with a DAG is traced as its cut, which shadows nothing the full mesh does not")
+{
+	StaticMeshAsset mesh = icosphere(6, /*bumps=*/false);   // convex: nothing but the surface itself could shadow it
+	mesh.clusters = HE::encodeClusterMesh(ClusterBuild::build(mesh));
+	const size_t full = mesh.indices.size() / 3;
+	const std::vector<float> pos = mesh.vertices, nrm = mesh.normals;
+	ContentManager cm(".");
+	const HE::UUID id = cm.registerStaticMesh(std::move(mesh));
+	HE::GiBvhRefitCache cache;
+	const HE::GiBvh whole = HE::buildGiMeshBvh(cm, id, cache, 0.0f), cut = HE::buildGiMeshBvh(cm, id, cache, 0.02f);
+	CHECK(whole.triangles.size() == full);
+	REQUIRE(!cut.triangles.empty());
+	CHECK(cut.triangles.size() * 4 < full);
+	size_t shadowed = 0, leaks = 0, rays = 0;
+	for (size_t v = 0; v + 2 < pos.size(); v += 3 * 7)
+	{
+		const glm::vec3 p(pos[v], pos[v + 1], pos[v + 2]), n(nrm[v], nrm[v + 1], nrm[v + 2]);
+		const glm::vec3 side = glm::normalize(glm::cross(n, std::abs(n.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0)));
+		float t; uint32_t tri;
+		for (const float tilt : { 0.0f, 0.5f, 3.0f })   // up to a sun near the horizon
+		{
+			++rays;
+			shadowed += HE::giBvhIntersect(cut, p + n * 0.05f, glm::normalize(n + side * tilt), 0.02f, 1.0e4f, true, t, tri);
+			leaks    += !HE::giBvhIntersect(cut, p + n * 0.05f, glm::normalize(-n + side * tilt * 0.1f), 0.02f, 1.0e4f, true, t, tri);
+		}
+	}
+	CHECK(rays > 1000);
+	CHECK(shadowed == 0);
+	CHECK(leaks == 0);
 }
 
 // gpu-driven step 16d: a packed mesh's DAG with its pages apart. The pack writes the head (CHUNK_CLDH) and one entry per
@@ -970,6 +1006,78 @@ TEST_CASE("ClusterBuild: written into the mesh file, kept by a re-save; a mesh w
 
 // gpu-driven step 14: a skinned mesh's DAG. Its vertices find their source vertex (and so their bones) again; the file
 // keeps the chunk through a reload, a re-save and a pack; a DAG of other geometry is dropped.
+// gpu-driven step 51: a mesh imported before the DAG gets one out of the project's derived data; its file is never written, a
+// re-save adds nothing to it, "off" is remembered, and the pack ships the DAG.
+TEST_CASE("ClusterBuild::derivedDag: made once beside the project, the mesh file untouched, off respected, packed")
+{
+	namespace fs = std::filesystem;
+	struct Dir { fs::path path = fs::temp_directory_path() / "he_cluster_derived";
+		Dir() { he_test::removeAllQuiet(path); fs::create_directories(path / "Content"); } ~Dir() { he_test::removeAllQuiet(path); } } dir;
+	const fs::path content = dir.path / "Content", file = content / "ico.hasset", cache = ClusterBuild::derivedDagDir(content);
+	auto bytesOf = [](const fs::path& p) { std::ifstream in(p, std::ios::binary); return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()); };
+	{ ContentManager w(content.string()); StaticMeshAsset m = icosphere(4); REQUIRE(w.saveAsset(m)); }
+	const std::vector<uint8_t> before = bytesOf(file);
+	CHECK(cache == dir.path / "Saved" / "ClusterDags");
+
+	const std::vector<uint8_t> dag = ClusterBuild::derivedDag(content, "ico.hasset", cache);
+	REQUIRE(!dag.empty());
+	CHECK(HE::clusterMeshVersion(dag) == HE::kClusterMeshVersion);
+	CHECK(bytesOf(file) == before);
+	REQUIRE(std::distance(fs::directory_iterator(cache), fs::directory_iterator{}) == 1);
+	const fs::path kept = fs::directory_iterator(cache)->path();
+	const auto written = fs::last_write_time(kept);
+	CHECK(ClusterBuild::derivedDag(content, "ico.hasset", cache) == dag);   // read, not built
+	CHECK(fs::last_write_time(kept) == written);
+	{ std::ofstream(kept, std::ios::binary | std::ios::trunc) << "torn"; }
+	CHECK(ClusterBuild::derivedDag(content, "ico.hasset", cache) == dag);   // a torn file is made again
+
+	std::vector<uint8_t> plain;
+	{   // what the editor does: the loaded asset takes it, a save for another reason leaves it out of the file
+		ContentManager cm(content.string());
+		size_t asked = 0;
+		cm.setOnStaticMeshLoaded([&](const StaticMeshAsset& m) { asked += ClusterBuild::wantsDerived(m); });
+		StaticMeshAsset* m = cm.getStaticMeshMutable(cm.loadAsset("ico.hasset"));
+		REQUIRE(m);
+		CHECK(asked == 1);
+		REQUIRE(cm.saveAsset(*m));   // a re-save writes the file anew by itself: the control
+		plain = bytesOf(file);
+		m->clusters = dag; m->clustersDerived = true;
+		CHECK_FALSE(ClusterBuild::wantsDerived(*m));
+		REQUIRE(cm.saveAsset(*m));
+		CHECK(bytesOf(file) == plain);
+	}
+	{   // the pack: the entry carries the DAG (paged: its head), the source file still does not
+		HpakWriter w;
+		Hpak::PackSettings ps;
+		ps.clusterDag = [&](const std::string& rel) { return ClusterBuild::derivedDag(content, rel, cache); };
+		REQUIRE(w.addDirectory(content, ps) >= 1);
+		REQUIRE(w.write((dir.path / "g.hpak").string()));
+		CHECK(bytesOf(file) == plain);
+		ContentManager loose(content.string()), game;
+		const HE::UUID id = loose.loadAsset("ico.hasset");
+		REQUIRE(game.mountPak((dir.path / "g.hpak").string()));
+		REQUIRE(game.ensureResident(id));
+		const StaticMeshAsset* m = game.getStaticMesh(id);
+		REQUIRE(m);
+		CHECK_FALSE(m->clusters.empty());
+	}
+	{   // the author switches it off: an empty chunk, and nobody makes one again
+		ContentManager cm(content.string());
+		StaticMeshAsset* m = cm.getStaticMeshMutable(cm.loadAsset("ico.hasset"));
+		REQUIRE(m);
+		m->clustersOff = true;
+		REQUIRE(cm.saveAsset(*m));
+	}
+	{
+		ContentManager cm(content.string());
+		const StaticMeshAsset* m = cm.getStaticMesh(cm.loadAsset("ico.hasset"));
+		REQUIRE(m);
+		CHECK(m->clustersOff);
+		CHECK(m->clusters.empty());
+		CHECK(ClusterBuild::derivedDag(content, "ico.hasset", cache).empty());
+	}
+}
+
 TEST_CASE("ClusterBuild: a skeletal mesh's DAG, its vertices' sources, kept by file and pack")
 {
 	struct Dir { std::filesystem::path path = std::filesystem::temp_directory_path() / "he_cluster_build_skin";

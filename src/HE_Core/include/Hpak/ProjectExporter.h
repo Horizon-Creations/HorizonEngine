@@ -255,6 +255,8 @@ struct HE_API ExportSettings {
     // Optional, one call per asset the cook pass handled (see Hpak::PackSettings::onCook): the
     // line a build window shows under "Cook". Same thread rule as `progress`.
     std::function<void(const std::string&)> onCook;
+    // Optional: the cluster DAG for meshes whose files have none (see Hpak::PackSettings::clusterDag). Same thread rule as `progress`.
+    std::function<std::vector<uint8_t>(const std::string&)> clusterDag;
     // Optional, one call per problem the pack found and worked around by leaving
     // something out (see Hpak::PackSettings::onWarning). Same thread rule as `progress`.
     std::function<void(const std::string&)> onWarning;

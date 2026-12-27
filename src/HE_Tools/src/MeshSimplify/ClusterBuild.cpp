@@ -2,6 +2,8 @@
 #include "ContentManager/ContentManager.h"
 #include "ContentManager/HAsset.h"
 #include "Diagnostics/Logger.h"
+#include "Hpak/HpakFormat.h"   // Hpak::hash64
+#include "MeshImporter.h"      // drawsOnlyOpaque
 
 #include <meshoptimizer.h>
 // clusterlod ships as a demo header of meshoptimizer (MIT); this is its one implementation TU.
@@ -13,6 +15,8 @@
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <limits>
 
 namespace ClusterBuild
@@ -245,6 +249,64 @@ bool writeToFile(const std::filesystem::path& contentRoot, const std::string& me
 		+ std::to_string(dag.groups.size()) + " groups, " + std::to_string(dag.pages.size()) + " pages, "
 		+ std::to_string(bytes.size()) + " bytes").c_str());
 	return true;
+}
+
+bool wantsDerived(const StaticMeshAsset& mesh)
+{
+	return !mesh.cooked && !mesh.clustersOff && mesh.clusterPages.empty() && mesh.indices.size() / 3 > 128
+	    && HE::clusterMeshVersion(mesh.clusters) < HE::kClusterMeshVersion;   // 0 without one
+}
+
+std::filesystem::path derivedDagDir(const std::filesystem::path& contentRoot)
+{
+	return contentRoot.parent_path() / "Saved" / "ClusterDags";
+}
+
+std::vector<uint8_t> derivedDag(const std::filesystem::path& contentRoot, const std::string& meshPath, const std::filesystem::path& cacheDir)
+{
+	ContentManager cm(contentRoot.string());
+	const HE::UUID id = cm.loadAsset(meshPath);
+	const StaticMeshAsset* mesh = cm.getStaticMesh(id);
+	if (!mesh || !wantsDerived(*mesh) || !MeshImporter::drawsOnlyOpaque(*mesh, cm)) return {};
+	// What the DAG depends on: the geometry and which triangles are which section's.
+	struct Head { char magic[8] = { 'H', 'E', 'C', 'L', 'D', 'A', 'G', '1' }; uint32_t version = HE::kClusterMeshVersion, pad = 0; uint64_t source = 0; } head;
+	auto fold = [&head](const void* data, size_t bytes) { head.source = (head.source ^ Hpak::hash64(static_cast<const uint8_t*>(data), bytes)) * 1099511628211ull; };
+	fold(mesh->vertices.data(), mesh->vertices.size() * 4); fold(mesh->normals.data(), mesh->normals.size() * 4);
+	fold(mesh->uvs.data(), mesh->uvs.size() * 4);           fold(mesh->indices.data(), mesh->indices.size() * 4);
+	for (const auto& s : mesh->sections) { const uint32_t r[2] = { s.indexOffset, s.indexCount }; fold(r, sizeof r); }
+
+	const std::filesystem::path file = cacheDir / (std::to_string(id.hi) + "-" + std::to_string(id.lo) + ".clod");
+	{
+		std::ifstream in(file, std::ios::binary);
+		Head h;
+		if (in && in.read(reinterpret_cast<char*>(&h), sizeof h) && std::memcmp(&h, &head, sizeof h) == 0)
+		{
+			std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+			HE::ClusterMesh dag;
+			if (HE::decodeClusterMesh(bytes, dag)) return bytes;   // else a torn file: built again
+		}
+	}
+	const HE::ClusterMesh dag = build(*mesh);
+	if (dag.clusters.empty()) return {};
+	std::vector<uint8_t> bytes = HE::encodeClusterMesh(dag);
+	std::error_code ec;
+	std::filesystem::create_directories(cacheDir, ec);
+	const std::filesystem::path part = file.string() + ".part";
+	{
+		std::ofstream out(part, std::ios::binary | std::ios::trunc);
+		out.write(reinterpret_cast<const char*>(&head), sizeof head);
+		out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+		if (!out) ec = std::make_error_code(std::errc::io_error);
+	}
+	if (!ec) std::filesystem::rename(part, file, ec);
+	if (ec)   // the DAG still serves this session
+	{
+		HE_LOG_WARN(Tool, "ClusterBuild: cannot keep the DAG of '%s' in %s: %s", meshPath.c_str(), file.string().c_str(), ec.message().c_str());
+		std::filesystem::remove(part, ec);
+	}
+	HE_LOG_INFO(Tool, "ClusterBuild: '%s' has no current cluster DAG in its file, made one in the project's derived data (%zu clusters, %.1f MB)",
+	            meshPath.c_str(), dag.clusters.size(), double(bytes.size()) / 1048576.0);
+	return bytes;
 }
 
 } // namespace ClusterBuild
