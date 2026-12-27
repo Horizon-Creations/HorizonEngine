@@ -20,8 +20,8 @@ public:
 	ClusterDagUpgrade();
 	~ClusterDagUpgrade();
 	static bool enabled();
-	// ContentManager::setOnStaticMeshLoaded's listener.
-	void onLoaded(const StaticMeshAsset& mesh);
+	// ContentManager::setOnStaticMeshLoaded's listener: the mesh takes the DAG kept for it, else it is queued for one.
+	void onLoaded(StaticMeshAsset& mesh, const std::filesystem::path& contentRoot);
 	// Once per frame on the main thread: starts the next build, hands over what is done. Returns the meshes whose DAG changed
 	// (the caller invalidates them in the renderer).
 	std::vector<HE::UUID> tick(ContentManager& cm);

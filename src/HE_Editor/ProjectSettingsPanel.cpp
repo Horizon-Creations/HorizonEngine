@@ -966,7 +966,7 @@ void drawQualityPage(AppContext& ctx)
 	hint("Texture quality keeps material textures off their finest one or two mip levels "
 	     "(Metal today; a texture with no mip chain does not change). Material quality gives "
 	     "procedural noise in materials fewer octaves at Low and Medium, and the Quality "
-	     "Level node in a material graph reads it. GPU-driven rendering (Metal, Vulkan) culls and "
+	     "Level node in a material graph reads it. GPU-driven rendering culls and "
 	     "draws on the GPU and draws meshes with a cluster LOD build as clusters; geometry detail is "
 	     "the error in pixels their cut may show (1 = none visible, Low 4).");
 	ImGui::Spacing();

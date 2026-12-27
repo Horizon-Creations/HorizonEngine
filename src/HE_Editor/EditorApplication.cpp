@@ -853,7 +853,7 @@ void EditorApplication::OnInit()
 	// Which asset a panel state or a peer's key means is decided by its UUID, and
 	// where that asset lives right now is this ContentManager's answer.
 	HE::Ed::AssetIdentity::bind(&contentManager());
-	contentManager().setOnStaticMeshLoaded([this](const StaticMeshAsset& mesh) { m_clusterDags.onLoaded(mesh); });
+	contentManager().setOnStaticMeshLoaded([this](StaticMeshAsset& mesh) { m_clusterDags.onLoaded(mesh, contentManager().contentRoot()); });
 	contentManager().setOnAssetSaved(
 		[this](const std::string& relPath, const std::string& fullPath) {
 			m_collab.publishAsset(relPath, fullPath);
@@ -3316,6 +3316,21 @@ void EditorApplication::OnRender(float dt)
 #ifdef HE_IMGUI_ENABLED
 	if (m_imguiReady) healStuckImGuiKeys(dt);
 #endif
+	// HE_DUMP_MOVER=<metres>:<name prefix>: the witness of what moves by itself (temporal velocity on the GPU-driven path): the
+	// objects of that name stand so far to the side in every second frame, so any frame has the same place in every run.
+	if (static const char* mv = std::getenv("HE_DUMP_MOVER"); mv && *mv && m_editorWorld)
+	{
+		static uint64_t frame = 0;
+		const char* prefix = std::strchr(mv, ':');
+		const float step = (++frame & 1) ? static_cast<float>(std::atof(mv)) : -static_cast<float>(std::atof(mv));
+		static std::unordered_map<entt::entity, float> homes;
+		for (auto [e, tf, name] : m_editorWorld->registry().view<TransformComponent, NameComponent>().each())
+			if (prefix && prefix[1] && name.name.rfind(prefix + 1, 0) == 0)
+			{
+				tf.position.x = homes.try_emplace(e, tf.position.x).first->second + 0.5f * step;
+				tf.dirty = true;
+			}
+	}
 	// A camera flight from the command line: writes the frame drawn last, places the camera for this one (before the
 	// viewport hands it to the renderer), leaves after the last frame.
 	if (m_flythrough.active())

@@ -4,6 +4,7 @@
 #include "Diagnostics/Logger.h"
 #include "JobSystem/JobSystem.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <exception>
@@ -20,6 +21,7 @@ struct ClusterDagUpgrade::State
 	std::vector<Item> done;
 	bool              running = false;
 	size_t            built = 0;
+	std::chrono::steady_clock::time_point since{};   // when `done` was last empty
 };
 
 ClusterDagUpgrade::ClusterDagUpgrade() : m(std::make_shared<State>()) {}
@@ -31,10 +33,18 @@ bool ClusterDagUpgrade::enabled()
 	return on;
 }
 
-void ClusterDagUpgrade::onLoaded(const StaticMeshAsset& mesh)
+// `dag` into a loaded mesh. One of the file's own (an older builder's) is replaced by the next save, a new one is not added to it.
+static void take(StaticMeshAsset& mesh, std::vector<uint8_t>&& dag)
+{
+	mesh.clustersDerived = mesh.clusters.empty();
+	mesh.clusters = std::move(dag);
+}
+
+void ClusterDagUpgrade::onLoaded(StaticMeshAsset& mesh, const std::filesystem::path& contentRoot)
 {
 	// The engine's own content is not the project's to derive from: it ships with its DAGs.
 	if (!enabled() || mesh.path.empty() || std::string_view(mesh.path).starts_with("Engine/") || !ClusterBuild::wantsDerived(mesh)) return;
+	if (std::vector<uint8_t> kept = ClusterBuild::keptDag(mesh, ClusterBuild::derivedDagDir(contentRoot)); !kept.empty()) { take(mesh, std::move(kept)); return; }
 	for (const State::Item& i : m->queue) if (i.id == mesh.id) return;
 	m->queue.push_back({ mesh.id, mesh.path, mesh.indices.size(), mesh.vertices.size(), {} });
 }
@@ -44,9 +54,13 @@ std::vector<HE::UUID> ClusterDagUpgrade::tick(ContentManager& cm)
 	std::vector<State::Item> done;
 	bool running;
 	{
+		// Handed over together, when all are made or every half minute: each hand-over makes the renderer's cluster arena start
+		// again (a second's hitch with a few heavy meshes in view), so a project of hundreds must not cost hundreds of them.
+		using Clock = std::chrono::steady_clock;
 		std::lock_guard<std::mutex> l(m->lock);
-		done.swap(m->done);
 		running = m->running;
+		if (m->done.empty()) m->since = Clock::now();
+		else if ((!running && m->queue.empty()) || Clock::now() - m->since > std::chrono::seconds(30)) done.swap(m->done);
 	}
 	std::vector<HE::UUID> changed;
 	for (State::Item& i : done)
@@ -54,9 +68,7 @@ std::vector<HE::UUID> ClusterDagUpgrade::tick(ContentManager& cm)
 		// Reimported or switched off while the build ran: its next load asks again.
 		const StaticMeshAsset* now = cm.getStaticMesh(i.id);
 		if (i.dag.empty() || !now || now->indices.size() != i.indices || now->vertices.size() != i.vertices || !ClusterBuild::wantsDerived(*now)) continue;
-		StaticMeshAsset* mesh = cm.getStaticMeshMutable(i.id);
-		mesh->clustersDerived = mesh->clusters.empty();   // an older DAG of the file's own is replaced by the next save, a new one is not added
-		mesh->clusters = std::move(i.dag);
+		take(*cm.getStaticMeshMutable(i.id), std::move(i.dag));
 		changed.push_back(i.id);
 		++m->built;
 	}

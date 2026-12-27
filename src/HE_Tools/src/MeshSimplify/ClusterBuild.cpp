@@ -262,30 +262,49 @@ std::filesystem::path derivedDagDir(const std::filesystem::path& contentRoot)
 	return contentRoot.parent_path() / "Saved" / "ClusterDags";
 }
 
+namespace
+{
+	// A kept DAG's head: what it depends on, the geometry and which triangles are which section's.
+	struct DerivedHead { char magic[8] = { 'H', 'E', 'C', 'L', 'D', 'A', 'G', '1' }; uint32_t version = HE::kClusterMeshVersion, pad = 0; uint64_t source = 0; };
+	DerivedHead derivedHead(const StaticMeshAsset& mesh)
+	{
+		DerivedHead head;
+		auto fold = [&head](const void* data, size_t bytes) { head.source = (head.source ^ Hpak::hash64(static_cast<const uint8_t*>(data), bytes)) * 1099511628211ull; };
+		fold(mesh.vertices.data(), mesh.vertices.size() * 4); fold(mesh.normals.data(), mesh.normals.size() * 4);
+		fold(mesh.uvs.data(), mesh.uvs.size() * 4);           fold(mesh.indices.data(), mesh.indices.size() * 4);
+		for (const auto& s : mesh.sections) { const uint32_t r[2] = { s.indexOffset, s.indexCount }; fold(r, sizeof r); }
+		return head;
+	}
+	std::filesystem::path derivedFile(const std::filesystem::path& cacheDir, const HE::UUID& id)
+	{
+		return cacheDir / (std::to_string(id.hi) + "-" + std::to_string(id.lo) + ".clod");
+	}
+}
+
+std::vector<uint8_t> keptDag(const StaticMeshAsset& mesh, const std::filesystem::path& cacheDir)
+{
+	std::ifstream in(derivedFile(cacheDir, mesh.id), std::ios::binary | std::ios::ate);
+	const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : 0;
+	DerivedHead h;
+	if (size <= static_cast<std::streamoff>(sizeof h)) return {};
+	in.seekg(0);
+	const DerivedHead head = derivedHead(mesh);
+	if (!in.read(reinterpret_cast<char*>(&h), sizeof h) || std::memcmp(&h, &head, sizeof h) != 0) return {};
+	std::vector<uint8_t> bytes(static_cast<size_t>(size) - sizeof h);
+	HE::ClusterMesh dag;
+	if (!in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())) || !HE::decodeClusterMesh(bytes, dag)) return {};   // a torn file
+	return bytes;
+}
+
 std::vector<uint8_t> derivedDag(const std::filesystem::path& contentRoot, const std::string& meshPath, const std::filesystem::path& cacheDir)
 {
 	ContentManager cm(contentRoot.string());
 	const HE::UUID id = cm.loadAsset(meshPath);
 	const StaticMeshAsset* mesh = cm.getStaticMesh(id);
 	if (!mesh || !wantsDerived(*mesh) || !MeshImporter::drawsOnlyOpaque(*mesh, cm)) return {};
-	// What the DAG depends on: the geometry and which triangles are which section's.
-	struct Head { char magic[8] = { 'H', 'E', 'C', 'L', 'D', 'A', 'G', '1' }; uint32_t version = HE::kClusterMeshVersion, pad = 0; uint64_t source = 0; } head;
-	auto fold = [&head](const void* data, size_t bytes) { head.source = (head.source ^ Hpak::hash64(static_cast<const uint8_t*>(data), bytes)) * 1099511628211ull; };
-	fold(mesh->vertices.data(), mesh->vertices.size() * 4); fold(mesh->normals.data(), mesh->normals.size() * 4);
-	fold(mesh->uvs.data(), mesh->uvs.size() * 4);           fold(mesh->indices.data(), mesh->indices.size() * 4);
-	for (const auto& s : mesh->sections) { const uint32_t r[2] = { s.indexOffset, s.indexCount }; fold(r, sizeof r); }
-
-	const std::filesystem::path file = cacheDir / (std::to_string(id.hi) + "-" + std::to_string(id.lo) + ".clod");
-	{
-		std::ifstream in(file, std::ios::binary);
-		Head h;
-		if (in && in.read(reinterpret_cast<char*>(&h), sizeof h) && std::memcmp(&h, &head, sizeof h) == 0)
-		{
-			std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-			HE::ClusterMesh dag;
-			if (HE::decodeClusterMesh(bytes, dag)) return bytes;   // else a torn file: built again
-		}
-	}
+	if (std::vector<uint8_t> kept = keptDag(*mesh, cacheDir); !kept.empty()) return kept;
+	const DerivedHead head = derivedHead(*mesh);
+	const std::filesystem::path file = derivedFile(cacheDir, id);
 	const HE::ClusterMesh dag = build(*mesh);
 	if (dag.clusters.empty()) return {};
 	std::vector<uint8_t> bytes = HE::encodeClusterMesh(dag);

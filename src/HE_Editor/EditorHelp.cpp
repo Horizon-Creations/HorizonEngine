@@ -3310,8 +3310,8 @@ namespace
 	  "Every triangle drawn from a cluster LOD mesh in the colour of its cluster "
 	  "(about 128 triangles each), over the lit image. Shows where the LOD cut is "
 	  "fine and where it is coarse; meshes that are not drawn as clusters keep "
-	  "their lit look. Metal and Vulkan; D3D and OpenGL draw no clusters, so "
-	  "nothing is coloured there.",
+	  "their lit look. Metal, Vulkan and Direct3D 12; Direct3D 11 and OpenGL draw "
+	  "the clusters but do not colour them.",
 	  "", "editor#viewport" },
 	{ "Viewport View Mode/Cluster LOD", "",
 	  "Like Clusters, coloured by the level in the mesh's cluster DAG instead: "
@@ -5895,7 +5895,7 @@ namespace
 	  "Switches expensive material features off on weaker machines. Materials with procedural noise (the water and landscape graphs) use fewer noise octaves at Low and Medium and all four at High, and a Quality Level node lets a material graph branch on the level itself. Acts on every render backend through the shared material parameters.",
 	  "", "rendering#quality" },
 	{ "Quality/GPU-driven rendering", "GPU-driven rendering",
-	  "Culls and draws on the graphics card: every pass picks its own meshes in one GPU step instead of a CPU loop per object, and a mesh imported with a cluster LOD build draws only the clusters its size on screen needs, streamed from the game's pack on demand. Metal and Vulkan; OpenGL and Direct3D keep drawing as before. On by default; not part of the preset.",
+	  "Culls and draws on the graphics card: every pass picks its own meshes in one GPU step instead of a CPU loop per object, and a mesh imported with a cluster LOD build draws only the clusters its size on screen needs, streamed from the game's pack on demand. All graphics APIs; OpenGL needs version 4.3, so not on a Mac. On by default; not part of the preset.",
 	  "", "rendering#quality" },
 	{ "Quality/Geometry detail", "Geometry detail",
 	  "How far a cluster LOD mesh may be simplified, as the error in pixels its surface may show. 1 px (High, Ultra) shows no visible simplification; Medium 2 px and Low 4 px draw fewer triangles at a small loss of silhouette detail. Only with GPU-driven rendering.",
@@ -10473,7 +10473,9 @@ namespace
 	  "needs (about one pixel of error), per instance and per foliage plant, in "
 	  "every pass including shadows: far copies cost a fraction of their "
 	  "triangles. On by default for meshes imported with opaque materials; "
-	  "foliage plants with cut-out materials keep drawing whole. "
+	  "foliage plants with cut-out materials keep drawing whole. A mesh imported "
+	  "before this existed gets them in the background when it is loaded (the "
+	  "project's Saved folder), without a change to its file. "
 	  "Turning it on builds the clusters now (a large mesh takes a moment).",
 	  "", "editor#asset-editors" },
 	{ "Mesh Viewer/Vertex colors", "Vertex colors",

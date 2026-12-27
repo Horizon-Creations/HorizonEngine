@@ -17892,15 +17892,18 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 VkRenderPassBeginInfo vbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
                 vbi.renderPass = m_vis.rp; vbi.framebuffer = m_vis.fb; vbi.renderArea.extent = { width, height };
                 vbi.clearValueCount = 2; vbi.pClearValues = visClears;
-                vkCmdBeginRenderPass(cmd, &vbi, VK_SUBPASS_CONTENTS_INLINE);
-                vkCmdSetViewport(cmd, 0, 1, &vp);
-                vkCmdSetScissor(cmd, 0, 1, &sc);
-                gbufferPass = true;   // the materials' G-buffer variants decide which slots get a resolve
-                visMode     = 1;
-                drawGpuBuckets();
-                visMode     = 0;
-                gbufferPass = false;
-                vkCmdEndRenderPass(cmd);
+                {
+                    GpuPassScope _idTimer(this, "VisId");   // all that a software raster could save
+                    vkCmdBeginRenderPass(cmd, &vbi, VK_SUBPASS_CONTENTS_INLINE);
+                    vkCmdSetViewport(cmd, 0, 1, &vp);
+                    vkCmdSetScissor(cmd, 0, 1, &sc);
+                    gbufferPass = true;   // the materials' G-buffer variants decide which slots get a resolve
+                    visMode     = 1;
+                    drawGpuBuckets();
+                    visMode     = 0;
+                    gbufferPass = false;
+                    vkCmdEndRenderPass(cmd);
+                }
                 // The classify: per slot the 16 x 16 tiles it covers and the draw of them, read by the resolves below.
                 mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
                 mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;

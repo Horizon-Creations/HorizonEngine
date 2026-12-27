@@ -31,6 +31,8 @@ bool wantsDerived(const StaticMeshAsset& mesh);
 // too), or has none to build. The cached one counts for this very geometry and builder only. Any thread, one at a time per
 // mesh; loads the mesh and its materials with a ContentManager of its own.
 std::vector<uint8_t> derivedDag(const std::filesystem::path& contentRoot, const std::string& meshPath, const std::filesystem::path& cacheDir);
+// Only the kept one, for a mesh being loaded; empty when there is none for this geometry and builder.
+std::vector<uint8_t> keptDag(const StaticMeshAsset& mesh, const std::filesystem::path& cacheDir);
 // <project>/Saved/ClusterDags for a content root <project>/Content.
 std::filesystem::path derivedDagDir(const std::filesystem::path& contentRoot);
 

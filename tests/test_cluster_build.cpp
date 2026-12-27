@@ -1039,6 +1039,10 @@ TEST_CASE("ClusterBuild::derivedDag: made once beside the project, the mesh file
 		StaticMeshAsset* m = cm.getStaticMeshMutable(cm.loadAsset("ico.hasset"));
 		REQUIRE(m);
 		CHECK(asked == 1);
+		CHECK(ClusterBuild::keptDag(*m, cache) == dag);
+		StaticMeshAsset moved = *m;
+		moved.vertices[0] += 0.5f;
+		CHECK(ClusterBuild::keptDag(moved, cache).empty());   // another geometry: not its DAG
 		REQUIRE(cm.saveAsset(*m));   // a re-save writes the file anew by itself: the control
 		plain = bytesOf(file);
 		m->clusters = dag; m->clustersDerived = true;
