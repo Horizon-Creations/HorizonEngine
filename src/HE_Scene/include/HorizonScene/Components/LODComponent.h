@@ -43,4 +43,8 @@ struct LODComponent {
     // only, never serialised: they follow the asset — regenerated levels, or none —
     // and the component goes away with them.
     bool                  fromAsset = false;
+
+    // At least one level is loaded only while the camera is near (LODSystem::isStreamedLevel).
+    // Runtime only, never serialised; kept up to date by LODSystem::bindAssetLevels.
+    bool                  streams = false;
 };

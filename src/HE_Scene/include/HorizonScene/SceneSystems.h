@@ -35,11 +35,27 @@ namespace SceneSystems
     // the zone without taking the rest of the world's assets along.
     std::vector<HE::UUID> collectAssetRefs(HorizonWorld& world, const std::vector<uint32_t>& onlyEntities);
 
-    // Synchronously make every scene-referenced asset resident (collectAssetRefs →
+    // What of collectAssetRefs has to be loaded with the scene: all of it but the
+    // LOD levels that load by distance (LODSystem::isStreamedLevel). For loading only;
+    // what an export packs or a cell release compares is collectAssetRefs.
+    std::vector<HE::UUID> collectLoadRefs(HorizonWorld& world, const ContentManager& cm);
+    std::vector<HE::UUID> collectLoadRefs(HorizonWorld& world, const ContentManager& cm,
+                                          const std::vector<uint32_t>& onlyEntities);
+
+    // Synchronously make every asset the scene needs at once resident (collectLoadRefs →
     // ContentManager::ensureResident, which resolves from mounted paks or the disk
     // registry). Used by the editor after a scene load so mesh/material component
     // UUIDs render immediately after a reload/restart. Returns how many resolved.
     size_t preloadAssetRefs(HorizonWorld& world, ContentManager& cm);
+
+    // Unloads the static meshes among `candidates` that `world` does not name any more, and
+    // lets the renderer (may be null) drop its copies. Static meshes only: a material or a
+    // texture may still be named by a staying mesh's own sections, which the reference walk
+    // does not see. Pinned, built-in and runtime-made ones stay (LODSystem::unloadMesh), and a
+    // streamed LOD level the world only names as such goes: it is asked for again when it is near.
+    // Returns how many went.
+    size_t releaseUnusedMeshes(HorizonWorld& world, ContentManager& cm, IRenderer* renderer,
+                               const std::vector<HE::UUID>& candidates);
 
     // ── The frame, in two phases ─────────────────────────────────────────────
     // These used to be one `tick`. They are split because ANIMATION HAS TO RUN

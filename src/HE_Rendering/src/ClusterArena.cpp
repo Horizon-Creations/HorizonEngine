@@ -132,6 +132,15 @@ const ClusterArena::Mesh* ClusterArena::ensureWhole(const UUID& id, const Static
 	return &m;
 }
 
+bool ClusterArena::restartsWithout(const UUID& id, const std::function<bool(const UUID&)>& loaded) const
+{
+	if (!meshes.count(id)) return false;
+	if (loaded(id)) return true;
+	size_t left = 0;
+	for (const auto& [m, unused] : meshes) left += !loaded(m);
+	return left * 2 > meshes.size();
+}
+
 const ClusterArena::Mesh* ClusterArena::ensure(const UUID& id, const StaticMeshAsset* asset)
 {
 	if (auto it = meshes.find(id); it != meshes.end()) return it->second.clusterCount ? &it->second : nullptr;

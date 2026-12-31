@@ -56,7 +56,7 @@ void PlayCellStreaming::streamCellAssets(HorizonWorld& world, const HE::CancelTo
 	// (pollAsyncResults in EditorApplication's update) registers what arrives.
 	HE::AsyncLoadOptions options;   // Low: never ahead of the frame's own work
 	options.cancel = token;
-	for (HE::UUID r : SceneSystems::collectAssetRefs(world, entities))
+	for (HE::UUID r : SceneSystems::collectLoadRefs(world, m_content, entities))
 		m_content.loadAssetAsync(r, {}, options);
 }
 

@@ -1627,8 +1627,8 @@ bool GameApplication::ensureDefaultCamera(HorizonWorld& world)
 size_t GameApplication::streamSceneAssets(HorizonWorld& world, const HE::CancelToken& token,
                                           const std::vector<uint32_t>* onlyEntities)
 {
-	const auto refs = onlyEntities ? SceneSystems::collectAssetRefs(world, *onlyEntities)
-	                               : SceneSystems::collectAssetRefs(world);
+	const auto refs = onlyEntities ? SceneSystems::collectLoadRefs(world, contentManager(), *onlyEntities)
+	                               : SceneSystems::collectLoadRefs(world, contentManager());
 	HE::AsyncLoadOptions options;   // Low: never ahead of the frame's own work
 	options.cancel = token;
 	for (HE::UUID r : refs) contentManager().loadAssetAsync(r, {}, options);
@@ -1701,23 +1701,7 @@ void GameApplication::cellUnloading(HorizonWorld& world, entt::entity root)
 
 void GameApplication::releaseCellAssets(const std::vector<HE::UUID>& unused)
 {
-	// Static meshes only: a material or texture may still be named by a staying mesh's own sections, which the
-	// reference walk does not see. Engine built-ins (small hi word, DefaultAssets.h) are what the renderer falls back
-	// to, and a runtime-generated mesh could not come back with its cell: both stay.
-	ContentManager& cm = contentManager();
-	size_t released = 0;
-	for (const HE::UUID& id : unused)
-	{
-		const StaticMeshAsset* mesh = id.hi >= 0x100000000ULL ? cm.getStaticMesh(id) : nullptr;
-		if (!mesh || !cm.canReload(id)) continue;
-		std::vector<HE::UUID> gone{ id };   // its detail levels have ids of their own in the renderer's cache
-		for (const StaticMeshAsset::Lod& l : mesh->lods) gone.push_back(l.id);
-		if (!cm.unloadAsset(id)) continue;   // pinned (physics, navigation, a script's handle) refuses
-		if (renderer())
-			for (const HE::UUID& g : gone) renderer()->InvalidateMesh(g);
-		++released;
-	}
-	if (released) HE_LOG_INFO(Core, "GameApplication: %zu mesh(es) of unloaded cells released", released);
+	if (m_world) SceneSystems::releaseUnusedMeshes(*m_world, contentManager(), renderer(), unused);
 }
 
 void GameApplication::updateLandscape(float dt)
@@ -2063,6 +2047,8 @@ void GameApplication::swapToWorld(std::unique_ptr<HorizonWorld> newWorld, const 
 	}
 
 	// Swap + bring the new scene up exactly like OnInit does for the startup scene.
+	std::vector<HE::UUID> before;
+	if (m_world) before = SceneSystems::collectAssetRefs(*m_world);
 	m_world = std::move(newWorld);
 	m_camSweep = {};
 	m_camTravel = {};
@@ -2080,6 +2066,8 @@ void GameApplication::swapToWorld(std::unique_ptr<HorizonWorld> newWorld, const 
 	const size_t refCount = streamSceneAssets(*m_world, m_sceneStreamToken);
 
 	startPhysics();
+	// The old scene's meshes, once the physics world that may have pinned them is gone.
+	SceneSystems::releaseUnusedMeshes(*m_world, contentManager(), renderer(), before);
 	startScripts();
 	// The entity classes belong to the world too — without this the new
 	// scene's Entity classes never run, and the old world's instances would

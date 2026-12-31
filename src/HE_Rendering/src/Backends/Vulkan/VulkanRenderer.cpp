@@ -16041,7 +16041,7 @@ void VulkanRenderer::processPendingInvalidations()
             m_skinClu.arena.clear();
             m_skinClu.cam.tablesFor = m_skinClu.shadow.tablesFor = ~0ull;
         }
-        if (m_clu.arena.meshes.count(id))
+        if (m_clu.arena.restartsWithout(id, [this](const HE::UUID& m) { return !m_contentManager || m_contentManager->isLoaded(m); }))
         {
             m_clu.arena.clear();
             m_clu.cam.tablesFor = m_clu.shadow.tablesFor = ~0ull;

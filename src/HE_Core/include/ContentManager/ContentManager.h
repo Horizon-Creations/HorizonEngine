@@ -81,6 +81,9 @@ public:
 	{ return getTexture(residentOrRequest(bakedId, path, pending)); }
 	HE::UUID residentOrRequest(HE::UUID bakedId, const std::string& path, bool* pending = nullptr);
 	bool canReload(HE::UUID id) const { return m_pakResidency.count(id) != 0 || m_diskRegistry.count(id) != 0; }
+	// How big the asset's stored form is, without loading it: the pak entry's decoded size or the loose file's.
+	// 0 when canReload(id) is false. Remembered until contentEpoch() moves, so it may be asked every frame. Main thread.
+	uint64_t storedBytes(HE::UUID id) const;
 	std::string pathForId(HE::UUID id) const
 	{
 		if (id == HE::UUID{}) return {};
@@ -1044,6 +1047,8 @@ private:
 	std::unordered_map<std::string, HE::UUID>                            m_pathToUUID;
 	std::unordered_map<std::string, std::filesystem::file_time_type>     m_pathMtime;      // disk mtime at last load
 	uint64_t                                                             m_contentEpoch = 0; // see contentEpoch()
+	mutable std::unordered_map<HE::UUID, uint64_t>                       m_storedBytes;      // see storedBytes()
+	mutable uint64_t                                                     m_storedBytesEpoch = 0;
 	uint64_t                                                             m_meshMaterialRevision = 0; // see meshMaterialRevision()
 	// assetFiles()/sceneFiles() caches, built lazily by const queries. A fresh
 	// manager starts at epoch 0, so "never built" has to be a different value.

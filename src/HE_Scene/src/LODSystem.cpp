@@ -8,22 +8,159 @@
 #include "HorizonScene/Components/TransformComponent.h"
 #include "HorizonScene/TransformHierarchy.h"   // worldPositionOf — see update()
 #include "HorizonScene/AutoLodApply.h"        // fillLodComponent — the asset's levels as a chain
+#include "HorizonScene/SceneSystems.h"        // collectLoadRefs — what must stay when a level goes
 #include <ContentManager/ClusterMesh.h>     // clusterLodActive
 #include <ContentManager/ContentManager.h>
 #include <Diagnostics/EngineProfiler.h>
 #include <glm/glm.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 // Finer-level switch happens at this fraction of the level's maxDistance (see update()).
 static constexpr float kLodFinerHysteresis = 0.95f;
 
-void LODSystem::update(HorizonWorld& world, const glm::vec3& cameraPos)
+// A streamed level is asked for this much beyond its band, so that it is there when the band begins.
+static constexpr float kPrefetchFar = 1.25f, kPrefetchNear = 0.8f;
+
+namespace
+{
+std::atomic<bool>& levelStreaming()
+{
+    static std::atomic<bool> on{ [] { const char* e = std::getenv("HE_LOD_STREAM"); return !(e && *e == '0'); }() };
+    return on;
+}
+
+// The levels a world has wanted, by mesh: in the registry's context, so they go with the world.
+struct LevelStream
+{
+    struct Entry
+    {
+        double   lastWanted = 0.0;
+        bool     asked      = false;    // a load of ours is, or was, on its way
+        bool     failed     = false;    // it came to nothing: not asked again until content changes
+        uint64_t epoch      = 0;        // ContentManager::contentEpoch it failed at
+    };
+    std::unordered_map<HE::UUID, Entry> entries;
+    HE::CancelToken                     token = HE::CancelToken::create();
+    double                              nextRelease = 0.0;
+
+    LevelStream() = default;
+    LevelStream(LevelStream&&) = default;
+    LevelStream& operator=(LevelStream&&) = default;
+    ~LevelStream() { token.cancel(); }
+
+    void want(ContentManager& cm, const HE::UUID& id, double now)
+    {
+        Entry& e = entries[id];
+        e.lastWanted = now;
+        if (cm.isLoaded(id)) { e.asked = e.failed = false; return; }
+        if (cm.isLoadPending(id)) { e.asked = true; return; }
+        if (e.asked) { e.asked = false; e.failed = true; e.epoch = cm.contentEpoch(); }
+        if (e.failed && e.epoch == cm.contentEpoch()) return;
+        e.failed = false;
+        e.asked  = true;
+        HE::AsyncLoadOptions options;
+        options.cancel = token;
+        cm.loadAssetAsync(id, {}, options);
+    }
+};
+
+// Asks for every streamed level whose band (with its margins) the entity stands in.
+void wantLevels(LevelStream& s, const LODComponent& lod, float dist, ContentManager& cm, double now)
+{
+    float from = 0.0f;
+    for (const LODLevel& l : lod.levels)
+    {
+        if (dist >= from * kPrefetchNear && dist <= l.maxDistance * kPrefetchFar && LODSystem::isStreamedLevel(lod, l.meshId, cm))
+            s.want(cm, l.meshId, now);
+        from = l.maxDistance;
+    }
+}
+
+// The level drawn while `chosen` is not there: the next coarser one that is, else the next finer; `chosen` when none is.
+uint8_t standIn(const LODComponent& lod, uint8_t chosen, const ContentManager& cm)
+{
+    for (size_t i = chosen + size_t(1); i < lod.levels.size(); ++i)
+        if (cm.isLoaded(lod.levels[i].meshId)) return static_cast<uint8_t>(i);
+    for (size_t i = chosen; i-- > 0;)
+        if (cm.isLoaded(lod.levels[i].meshId)) return static_cast<uint8_t>(i);
+    return chosen;
+}
+
+// Unloads what nothing has wanted for a while. Looked at once a second: every release makes the renderer draw its
+// kept shadows again, so they go together.
+std::vector<HE::UUID> releaseLevels(HorizonWorld& world, LevelStream& s, ContentManager& cm, double now)
+{
+    std::vector<HE::UUID> gone;
+    if (now < s.nextRelease) return gone;
+    s.nextRelease = now + 1.0;
+    std::vector<HE::UUID> old;
+    for (const auto& [id, e] : s.entries)
+        if (now - e.lastWanted > LODSystem::kLevelReleaseSeconds && !cm.isLoadPending(id)) old.push_back(id);
+    if (old.empty()) return gone;
+    // Something else may name the same mesh (an entity without levels, a foliage layer), or still draw it.
+    std::unordered_set<HE::UUID> kept;
+    for (const HE::UUID& id : SceneSystems::collectLoadRefs(world, cm)) kept.insert(id);
+    for (auto [e, mc] : world.registry().view<MeshComponent>().each()) kept.insert(mc.meshAssetId);
+    for (const HE::UUID& id : old)
+    {
+        if (kept.count(id)) { s.entries[id].lastWanted = now; continue; }
+        LODSystem::unloadMesh(cm, id, gone);   // false: gone already, or pinned by somebody whose it is then
+        s.entries.erase(id);
+    }
+    return gone;
+}
+
+std::vector<HE::UUID> updateLevels(HorizonWorld& world, const glm::vec3& cameraPos, ContentManager* cm, double now);
+} // namespace
+
+bool LODSystem::isStreamedLevel(const LODComponent& lod, const HE::UUID& meshId, const ContentManager& cm)
+{
+    if (lod.fromAsset || lod.levels.size() < 3 || meshId == HE::UUID{} || !levelStreaming().load(std::memory_order_relaxed)) return false;
+    if (meshId == lod.levels.front().meshId || meshId == lod.levels.back().meshId) return false;
+    const bool ours = std::any_of(lod.levels.begin(), lod.levels.end(), [&](const LODLevel& l) { return l.meshId == meshId; });
+    return ours && cm.storedBytes(meshId) >= kStreamedLevelBytes;
+}
+
+void LODSystem::setLevelStreaming(bool on) { levelStreaming().store(on, std::memory_order_relaxed); }
+
+bool LODSystem::unloadMesh(ContentManager& cm, const HE::UUID& id, std::vector<HE::UUID>& gone)
+{
+    // Engine built-ins (small hi word, DefaultAssets.h) are what the renderer falls back to; a mesh made at run time
+    // could not come back.
+    const StaticMeshAsset* mesh = id.hi >= 0x100000000ULL ? cm.getStaticMesh(id) : nullptr;
+    if (!mesh || !cm.canReload(id)) return false;
+    std::vector<HE::UUID> ids{ id };
+    for (const StaticMeshAsset::Lod& l : mesh->lods) ids.push_back(l.id);
+    if (!cm.unloadAsset(id)) return false;
+    gone.insert(gone.end(), ids.begin(), ids.end());
+    return true;
+}
+
+void LODSystem::update(HorizonWorld& world, const glm::vec3& cameraPos) { updateLevels(world, cameraPos, nullptr, 0.0); }
+
+std::vector<HE::UUID> LODSystem::update(HorizonWorld& world, const glm::vec3& cameraPos, ContentManager& cm, double now)
+{
+    return updateLevels(world, cameraPos, &cm, now);
+}
+
+namespace
+{
+std::vector<HE::UUID> updateLevels(HorizonWorld& world, const glm::vec3& cameraPos, ContentManager* cm, double now)
 {
     auto& registry = world.registry();
+    LevelStream* stream = nullptr;
+    if (cm)
+    {
+        stream = registry.ctx().find<LevelStream>();
+        if (!stream) stream = &registry.ctx().emplace<LevelStream>();
+    }
 
     // The last parent's world matrix. LOD entities come in runs of siblings (a
     // terrain's chunk grid is created in one go), and nothing in this function
@@ -126,6 +263,18 @@ void LODSystem::update(HorizonWorld& world, const glm::vec3& cameraPos)
             chosen   = lod.current;
             chosenId = lod.levels[chosen].meshId;
         }
+        // A level that is not there (streamed, or still loading) is stood in for by one that is. Looked up only where
+        // it can be missing: a chain with streamed levels, or a level this entity did not draw last time.
+        if (cm && !lod.fromAsset && chosen != LODComponent::kRefined && lod.stitchedMeshId == HE::UUID{})
+        {
+            if (lod.streams) wantLevels(*stream, lod, dist, *cm, now);
+            if ((lod.streams || chosen != lod.current || chosenId != mesh.meshAssetId) && !cm->isLoaded(chosenId) && cm->canReload(chosenId))
+            {
+                stream->want(*cm, chosenId, now);
+                chosen   = standIn(lod, chosen, *cm);
+                chosenId = lod.levels[chosen].meshId;
+            }
+        }
         if (lod.stitchedMeshId != HE::UUID{} && lod.stitchedLevel == chosen)
             chosenId = lod.stitchedMeshId;
 
@@ -138,7 +287,9 @@ void LODSystem::update(HorizonWorld& world, const glm::vec3& cameraPos)
         }
     }
     for (entt::entity e : stale) registry.remove<LODComponent>(e);
+    return stream ? releaseLevels(world, *stream, *cm, now) : std::vector<HE::UUID>{};
 }
+} // namespace
 
 namespace
 {
@@ -231,6 +382,8 @@ void LODSystem::bindAssetLevels(HorizonWorld& world, ContentManager& cm)
     std::vector<entt::entity> unbind;
     for (auto [e, lod, mc] : reg.view<LODComponent, MeshComponent>().each())
     {
+        lod.streams = std::any_of(lod.levels.begin(), lod.levels.end(),
+                                  [&](const LODLevel& l) { return isStreamedLevel(lod, l.meshId, cm); });
         if (!lod.fromAsset || lod.levels.empty()) continue;
         const HE::UUID base = lod.levels[0].meshId;
         const StaticMeshAsset* m = cm.getStaticMesh(base);

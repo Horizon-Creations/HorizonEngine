@@ -172,7 +172,12 @@ public:
 	// A static mesh's DAG whole, outside the streaming, with its vertices (GPU foliage: an arena of its own, bound in place of
 	// the geometry pool; ClusterBuild lets loose leaves grow between levels, so the mesh's own vertices are not enough).
 	const Mesh* ensureWhole(const UUID& id, const StaticMeshAsset* asset);
-	void clear() { auto reader = std::move(pageReader); *this = ClusterArena{}; pageReader = std::move(reader); dirty = true; }
+	// Whether the arena has to start again because the backend dropped mesh `id` (it cannot drop one alone, and every mesh
+	// in it is decoded and uploaded anew then). Not for a mesh that was only unloaded (LODSystem's streamed levels): it
+	// comes back as it was, so its data stays, until more than half the arena's meshes are such leftovers.
+	// shortcut: a file reimported while its mesh is unloaded draws its old clusters until the next start; ask the asset's hash when that happens.
+	bool restartsWithout(const UUID& id, const std::function<bool(const UUID&)>& loaded) const;
+	void clear(){ auto reader = std::move(pageReader); *this = ClusterArena{}; pageReader = std::move(reader); dirty = true; }
 };
 
 struct HE_RENDERING_API ClusterTables

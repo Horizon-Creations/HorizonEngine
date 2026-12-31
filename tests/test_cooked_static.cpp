@@ -1198,16 +1198,35 @@ TEST_CASE("CookedStatic LOD: a cooked LOD row draws the level LODSystem picked, 
 	CHECK(readyRows(l.s) == 12);   // no frame of the sweep sent a row back to the walk
 }
 
-TEST_CASE("CookedStatic LOD: a level that is not resident keeps the row pending, a multi-section level walks it")
+TEST_CASE("CookedStatic LOD: a level that is not resident keeps the row pending only while it is needed, a multi-section level walks it")
 {
 	SUBCASE("a level that is not resident yet")
 	{
 		LodScene l(6);
-		l.s.world.registry().get<LODComponent>(l.ents[2]).levels[2].meshId = HE::UUID::generate();
+		const HE::UUID absent = HE::UUID::generate();
+		l.s.world.registry().get<LODComponent>(l.ents[2]).levels[2].meshId = absent;
 		RenderExtractor walk; setUp(walk, l.s.cm, false);
 		RenderExtractor cook; setUp(cook, l.s.cm, true);
 		RenderWorld rwWalk, rwCook;
+		const auto state = [&] { return block(l.s).state[static_cast<size_t>(block(l.s).rowOf(l.ents[2]))]; };
 		for (int i = 0; i < 3; ++i) lodFrame(l, walk, cook, { 0.0f, 0.5f, 0.0f }, rwWalk, rwCook);
+		CHECK(readyRows(l.s) == 6);   // a streamed level that is out costs no row its fast path
+		for (int i = 0; i < 3; ++i) lodFrame(l, walk, cook, { 0.0f, 0.5f, 60.0f }, rwWalk, rwCook);
+		CHECK(state() == HE::CookedStatic::State::Pending);   // drawn, and not there
+		StaticMeshAsset mesh = *l.s.cm.getStaticMesh(l.level[2]);
+		mesh.id = absent;
+		REQUIRE(l.s.cm.registerStaticMesh(mesh) == absent);
+		for (int i = 0; i < 2; ++i) lodFrame(l, walk, cook, { 0.0f, 0.5f, 60.0f }, rwWalk, rwCook);
+		CHECK(state() == HE::CookedStatic::State::Ready);
+	}
+	SUBCASE("the first level, whose slots name every level's")
+	{
+		LodScene l(6);
+		l.s.world.registry().get<LODComponent>(l.ents[2]).levels[0].meshId = HE::UUID::generate();
+		RenderExtractor walk; setUp(walk, l.s.cm, false);
+		RenderExtractor cook; setUp(cook, l.s.cm, true);
+		RenderWorld rwWalk, rwCook;
+		for (int i = 0; i < 3; ++i) lodFrame(l, walk, cook, { 0.0f, 0.5f, 60.0f }, rwWalk, rwCook);
 		CHECK(block(l.s).state[static_cast<size_t>(block(l.s).rowOf(l.ents[2]))] == HE::CookedStatic::State::Pending);
 		CHECK(readyRows(l.s) == 5);
 	}

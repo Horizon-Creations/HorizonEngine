@@ -45,6 +45,7 @@
 #include "Diagnostics/Log.h"
 #include "Diagnostics/Profiler.h"
 #include "Diagnostics/EngineProfiler.h"
+#include <chrono>
 #include <cmath>
 #include <unordered_set>
 
@@ -168,7 +169,13 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
     // should run after it.
     { HE_PROFILE_SCOPE_N("RopeTrail");      RopeTrailSystem::update(world, cm, renderer, cameraPos, dt); }
     { HE_PROFILE_SCOPE_N("LODBind");        LODSystem::bindAssetLevels(world, cm); }
-    { HE_PROFILE_SCOPE_N("LOD");            LODSystem::update(world, cameraPos); }
+    {
+        HE_PROFILE_SCOPE_N("LOD");
+        // The wall clock, not dt: a paused or slowed game still walks its camera, and a level is held in real seconds.
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        for (const HE::UUID& id : LODSystem::update(world, cameraPos, cm, now))
+            if (renderer) renderer->InvalidateMesh(id);
+    }
 
     pushProfilerSceneCounters(world, cm, gpuParticles, weather);
 }
@@ -258,8 +265,9 @@ namespace {
 
 // One list of "which component field names an asset", for both the whole world
 // and a subset — two copies would drift the first time a component is added.
+// `loadedBy` (null = every ref): leave out the LOD levels it loads by distance.
 template<typename Keep>
-std::vector<HE::UUID> collectAssetRefsWhere(HorizonWorld& world, Keep keep)
+std::vector<HE::UUID> collectAssetRefsWhere(HorizonWorld& world, Keep keep, const ContentManager* loadedBy = nullptr)
 {
     std::vector<HE::UUID> out;
     auto& reg = world.registry();
@@ -269,7 +277,12 @@ std::vector<HE::UUID> collectAssetRefsWhere(HorizonWorld& world, Keep keep)
     std::unordered_set<HE::UUID> seen;
     auto add = [&](HE::UUID id) { if (id != HE::UUID{} && seen.insert(id).second) out.push_back(id); };
 
-    for (auto [e, c] : reg.view<MeshComponent>().each())            if (keep(e)) add(c.meshAssetId);
+    auto byDistance = [&](const LODComponent* lod, const HE::UUID& id)
+        { return loadedBy && lod && LODSystem::isStreamedLevel(*lod, id, *loadedBy); };
+
+    // An entity's mesh id is the level it draws at the moment.
+    for (auto [e, c] : reg.view<MeshComponent>().each())
+        if (keep(e) && !byDistance(reg.try_get<LODComponent>(e), c.meshAssetId)) add(c.meshAssetId);
     for (auto [e, c] : reg.view<MaterialComponent>().each())        if (keep(e)) add(c.materialAssetId);
     for (auto [e, c] : reg.view<SkeletalMeshComponent>().each())    if (keep(e)) add(c.meshAssetId);
     for (auto [e, c] : reg.view<ScriptComponent>().each())          if (keep(e)) add(c.scriptAssetId);
@@ -324,7 +337,8 @@ std::vector<HE::UUID> collectAssetRefsWhere(HorizonWorld& world, Keep keep)
         add(c.snowSound);
         add(c.stormSound);
     }
-    for (auto [e, c] : reg.view<LODComponent>().each())             if (keep(e)) for (const auto& lvl : c.levels) add(lvl.meshId);
+    for (auto [e, c] : reg.view<LODComponent>().each())
+        if (keep(e)) for (const auto& lvl : c.levels) if (!byDistance(&c, lvl.meshId)) add(lvl.meshId);
     for (auto [e, c] : reg.view<AnimatorStateMachineComponent>().each()) if (keep(e)) add(c.stateMachineAssetId);
 
     return out;
@@ -346,11 +360,42 @@ std::vector<HE::UUID> SceneSystems::collectAssetRefs(HorizonWorld& world,
     });
 }
 
+std::vector<HE::UUID> SceneSystems::collectLoadRefs(HorizonWorld& world, const ContentManager& cm)
+{
+    return collectAssetRefsWhere(world, [](entt::entity) { return true; }, &cm);
+}
+
+std::vector<HE::UUID> SceneSystems::collectLoadRefs(HorizonWorld& world, const ContentManager& cm,
+                                                    const std::vector<uint32_t>& onlyEntities)
+{
+    const std::unordered_set<uint32_t> only(onlyEntities.begin(), onlyEntities.end());
+    return collectAssetRefsWhere(world, [&](entt::entity e) {
+        return only.count(static_cast<uint32_t>(e)) > 0;
+    }, &cm);
+}
+
+size_t SceneSystems::releaseUnusedMeshes(HorizonWorld& world, ContentManager& cm, IRenderer* renderer,
+                                         const std::vector<HE::UUID>& candidates)
+{
+    std::unordered_set<HE::UUID> used;
+    for (const HE::UUID& id : collectLoadRefs(world, cm)) used.insert(id);
+    for (auto [e, mc] : world.registry().view<MeshComponent>().each()) used.insert(mc.meshAssetId);
+    std::vector<HE::UUID> gone;
+    size_t   released = 0;
+    uint64_t bytes    = 0;
+    for (const HE::UUID& id : candidates)
+        if (!used.count(id) && LODSystem::unloadMesh(cm, id, gone)) { ++released; bytes += cm.storedBytes(id); }
+    if (renderer)
+        for (const HE::UUID& id : gone) renderer->InvalidateMesh(id);
+    if (released) HE_LOG_INFO(Asset, "Released %zu unused mesh(es), %llu MB on disk", released, static_cast<unsigned long long>(bytes >> 20));
+    return released;
+}
+
 size_t SceneSystems::preloadAssetRefs(HorizonWorld& world, ContentManager& cm)
 {
     HE_LOG_SLOW_SCOPE(Asset, 500.0, "SceneSystems::preloadAssetRefs");
 
-    std::vector<HE::UUID> refs = collectAssetRefs(world);
+    std::vector<HE::UUID> refs = collectLoadRefs(world, cm);
 
     // A sequence's clips and sounds are nobody's component field, so the list
     // above cannot name them; they are added once the sequence itself is in.

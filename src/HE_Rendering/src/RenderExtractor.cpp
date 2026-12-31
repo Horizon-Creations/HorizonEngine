@@ -493,9 +493,12 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 	// Settles a LOD row of the cooked block (CookedStatic::lodFirst): what the walk builds for EACH level,
 	// resolved once, so the fast path indexes the table by LODSystem's live choice. Serial: resolving a
 	// slot may load an asset, which moves every mesh pointer, so each level is looked up fresh.
-	//   Ready   every level is a resident one-section mesh that draws whole (the walk gives each an empty
-	//           section list), the table holds the level's mesh, whole-draw material and world bounds.
-	//   Pending a level is not resident yet: the walk draws it as it is and the next frame tries again.
+	//   Ready   every resident level is a one-section mesh that draws whole (the walk gives each an empty
+	//           section list), the table holds the level's mesh, whole-draw material and world bounds. A level that
+	//           is not resident (LODSystem streams it) keeps a null mesh id there: once it is drawn the fast path
+	//           misses, and the walk settles the row again with it.
+	//   Pending the drawn level or LOD0 (whose slots name every level's) is not resident yet: the walk draws it as
+	//           it is and the next frame tries again.
 	//   Walk    never fast: a level with several sections or no mesh id, a refined / stitched copy hooked in.
 	// The caller has ruled out per-entity params, terrain chunks and the engine water.
 	HE::CookedStatic::State settleLodRow(entt::registry& reg, HE::CookedStatic& c, int32_t row, entt::entity e,
@@ -523,7 +526,12 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			const HE::UUID id = lod.levels[i].meshId;
 			if (id == HE::UUID{}) return State::Walk;
 			const StaticMeshAsset* m = cm.getStaticMesh(id);
-			if (!m) return State::Pending;
+			if (!m)
+			{
+				if (i == 0 || id == drawn) return State::Pending;
+				c.levelMeshId[first + i] = {};
+				continue;
+			}
 			if (m->sections.size() > 1) return State::Walk;
 			const HE::AABB local = localBoundsOf(*m);
 			std::vector<MeshSection> table = m->sections;   // `m` is dead once the slots resolve

@@ -1235,6 +1235,7 @@ void EditorApplication::OnInit()
 		m_dumpPath = p;
 		if (const char* q = std::getenv("HE_DUMP_QUIT"); q && *q)
 			m_dumpQuit = (std::atoi(q) != 0);
+		LODSystem::setLevelStreaming(false);   // no scene ticks: nothing would ask for a level
 		HE_LOG_INFO(Editor, "%s",
 			("EditorApplication: frame dump armed → " + m_dumpPath).c_str());
 	}
@@ -15034,6 +15035,8 @@ bool EditorApplication::openScene(const std::string& path)
 	// from the old scene would alias an unrelated entity in the new one (same
 	// reason GameApplication::loadScene detaches before its clear()).
 	if (m_rvtLandscape) m_rvtLandscape->detach();
+	// The old scene's meshes go before the new one's are loaded, or both are in memory at the worst moment.
+	const std::vector<HE::UUID> before = SceneSystems::collectAssetRefs(*m_editorWorld);
 	m_editorWorld->clear();
 	// A different scene brings a different level script — see onWorldReplaced.
 	m_levelScriptMirror = {};
@@ -15046,12 +15049,14 @@ bool EditorApplication::openScene(const std::string& path)
 		// Before the asset preload: the sync may change which meshes and
 		// materials the placed prefabs reference.
 		syncPrefabInstances("open");
+		SceneSystems::releaseUnusedMeshes(*m_editorWorld, contentManager(), renderer(), before);
 		SceneSystems::preloadAssetRefs(*m_editorWorld, contentManager());
 		warmupWorldMaterials(); // build custom-material pipelines before the first draw
 		HE_LOG_INFO(Editor, "%s", ("EditorApplication: scene opened from " + path).c_str());
 	}
 	else
 	{
+		SceneSystems::releaseUnusedMeshes(*m_editorWorld, contentManager(), renderer(), before);
 		m_currentScenePath.clear();
 		HE_LOG_ERROR(Editor, "%s", ("EditorApplication: failed to open scene from " + path).c_str());
 		// The world was cleared above and nothing replaced it, so the editor now shows
@@ -15124,7 +15129,9 @@ void EditorApplication::newScene()
 	// See openScene: clear() recycles entt ids, so a segment from the old scene
 	// would alias an unrelated entity in the new empty one.
 	if (m_rvtLandscape) m_rvtLandscape->detach();
+	const std::vector<HE::UUID> before = SceneSystems::collectAssetRefs(*m_editorWorld);
 	m_editorWorld->clear(); // keeps the root entity, drops all children
+	SceneSystems::releaseUnusedMeshes(*m_editorWorld, contentManager(), renderer(), before);
 	m_currentScenePath.clear();
 	m_selection.clear();
 	m_editorWorld->markHierarchyDirty();

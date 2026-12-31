@@ -421,6 +421,9 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 		ImGuiWindowFlags_NoDocking);
 	ImGui::PopStyleVar(2);
 
+	// Loaded again when the scene let go of it (another scene opened, a streamed LOD level out of reach). No pin
+	// instead: it would keep the hot reload from replacing the mesh.
+	if (ctx.contentManager && ctx.contentManager->canReload(st.meshId)) ctx.contentManager->ensureResident(st.meshId);
 	const StaticMeshAsset* mesh = ctx.contentManager
 		? ctx.contentManager->getStaticMesh(st.meshId) : nullptr;
 	if (!mesh)

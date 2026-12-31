@@ -6718,7 +6718,7 @@ struct D3D12RendererImpl
     // (render thread, before any draw records) so touching the heap/caches is safe. Retired
     // GPU resources are freed a few frames later; the freed descriptor-heap slot is abandoned
     // (monotonic allocator), a bounded leak acceptable for edit-time invalidation.
-    void processPendingInvalidations()
+    void processPendingInvalidations(const ContentManager* cm)
     {
         HE_PROFILE_SCOPE_N("D3D12::DrainInvalidations");
         const int retireN = static_cast<int>(k_frameCount) + 2;
@@ -6782,7 +6782,7 @@ struct D3D12RendererImpl
             // the scene per re-stitched terrain chunk (Thema 221, GiBlasStore.h).
             giBlas.erase(id);
             // A cluster arena cannot drop one mesh either: it is decoded again, lazily, without this one's old DAG.
-            if (m_clu.arena.meshes.count(id))
+            if (m_clu.arena.restartsWithout(id, [cm](const HE::UUID& m) { return !cm || cm->isLoaded(m); }))
             {
                 m_clu.arena.clear();
                 m_shadowGpu.clu.tablesFor = m_cameraGpu.clu.tablesFor = ~0ull;
@@ -16928,7 +16928,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
 
     // Drop caches for materials/meshes edited since last frame (before the mesh-resolve
     // pre-pass below re-creates them fresh). Safe here: render thread, no draws recorded yet.
-    p.processPendingInvalidations();
+    p.processPendingInvalidations(m_contentManager);
     // Graph-material PSOs queued by WarmupMaterials, built for this frame's target before
     // any draw below can stall on them.
     p.drainMaterialWarmup(m_contentManager, m_renderPath == HE::RenderPath::Deferred);

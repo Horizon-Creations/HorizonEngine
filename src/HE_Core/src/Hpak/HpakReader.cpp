@@ -147,6 +147,12 @@ const HpakReader::EntryMeta* HpakReader::find(const HE::UUID& id) const
     return nullptr;
 }
 
+uint64_t HpakReader::entrySize(const HE::UUID& id) const
+{
+    const EntryMeta* e = find(id);
+    return e ? e->origSize : 0;
+}
+
 bool HpakReader::hasEntry(const HE::UUID& id) const
 {
     return find(id) != nullptr;

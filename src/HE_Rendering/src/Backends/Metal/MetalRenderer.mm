@@ -25221,7 +25221,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					m_meshCache.erase(it);
 				}
 				// A cluster arena cannot drop one mesh either: it is decoded again, lazily, without this one's old DAG.
-				if (m_clu.arena.meshes.count(id))
+				if (m_clu.arena.restartsWithout(id, [this](const HE::UUID& m) { return !m_contentManager || m_contentManager->isLoaded(m); }))
 				{
 					m_clu.arena.clear();
 					m_clu.cam.tablesFor = m_clu.shadow.tablesFor = ~0ull;

@@ -34,6 +34,8 @@ public:
     bool openShared(const std::string& path, std::shared_ptr<const Toc> toc);
 
     bool hasEntry(const HE::UUID& id) const;
+    // Decoded size of an entry in bytes, from the TOC (nothing is read); 0 when absent.
+    uint64_t entrySize(const HE::UUID& id) const;
 
     // All UUIDs present in this archive (in stored / sorted order).
     std::vector<HE::UUID> enumerate() const;

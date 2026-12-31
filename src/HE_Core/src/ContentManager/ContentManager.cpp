@@ -1884,6 +1884,23 @@ bool ContentManager::isLoadPending(HE::UUID id) const
 	return m_pendingPaths.count(key) > 0;
 }
 
+uint64_t ContentManager::storedBytes(HE::UUID id) const
+{
+	if (const auto p = m_pakResidency.find(id); p != m_pakResidency.end())
+		return m_mounts[p->second].reader ? m_mounts[p->second].reader->entrySize(id) : 0;
+	const auto d = m_diskRegistry.find(id);
+	if (d == m_diskRegistry.end()) return 0;
+	if (m_storedBytesEpoch != m_contentEpoch) { m_storedBytes.clear(); m_storedBytesEpoch = m_contentEpoch; }
+	const auto [it, fresh] = m_storedBytes.try_emplace(id, 0);
+	if (fresh)
+	{
+		std::error_code ec;
+		const auto bytes = std::filesystem::file_size(resolveAbsolutePath(d->second), ec);
+		if (!ec) it->second = static_cast<uint64_t>(bytes);
+	}
+	return it->second;
+}
+
 size_t ContentManager::asyncInFlightCount() const
 {
 	std::unique_lock<std::mutex> lock(m_pendingMutex);
