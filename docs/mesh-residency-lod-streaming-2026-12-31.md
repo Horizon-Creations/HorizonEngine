@@ -26,6 +26,12 @@ finest levels weigh 30 to 100 MB each, a few scenes in a row filled the memory.
 
 `scene_open` itself: 1.0 to 1.7 s before, 0.1 s now. One run each; the start row differs by run-to-run noise.
 
+`Bausteine` is not a mesh problem: its 398 meshes are 0.13 GB on disk, its 180 textures 1.47 GB, 1.14 GB of that normal maps
+stored uncompressed. They stay in memory as CPU pixels and as GPU textures, which explains about half of what opening it adds; the rest is not traced.
+
+Walking away from a place gives back only part of it: Schau_016 went from 6.7 GB far away to 12.5 at the peak and 10.2 after
+the levels were unloaded (before: 9.7, 18.1, 17.1). The rest is textures loaded on approach and cluster arena leftovers.
+
 Camera flight towards 0.7 GB of finest levels (Schau_016, 60 fps, `HE_FLYTHROUGH_STATS_ONLY=1`):
 
 | | max frame | p99 | frames over 16.7 ms |
@@ -45,15 +51,17 @@ The price is the second line: a level that comes back is uploaded again, about t
   `test_cooked_static.cpp`. Full ctest: 429 of 431 in the parallel run; `test_landscape_world_ui` only hit its 300 s limit (all
   16 cases pass split in four, same times as the base), `sdk_example_project` needs the MSVC environment and passes there.
   An exported throw-away game with three level changes: D3D12, Vulkan and D3D11 all three, OpenGL two before its frame
-  limit; meshes released and loaded again each time, clean exit, no Vulkan validation message.
+  limit; meshes released and loaded again each time, clean exit, no Vulkan validation message. Pictures of the second approach
+  (D3D12 editor, every fifth of 201 frames) against `HE_LOD_STREAM=0`: same picture far away and on arrival, for about two
+  seconds in between the coarser level, never a missing or wrongly textured part.
 - **Not verified:** Metal (`MetalRenderer.mm` has the same one-line change, not compiled here). Cell streaming in a running
   game was only covered by the existing tests. Frame times were measured on D3D12 only.
 - **Decisions taken:** the first level is never streamed, collider, navmesh and slot names read it. Content whose first level is
-  also its heaviest gains nothing on approach (Catania's trees and `Bausteine` parts are laid out like that): put a light mesh
-  at distance 0 in front, as the `_F` parts do.
+  also its heaviest gains nothing on approach (Catania's trees are laid out like that): put a light mesh at distance 0 in
+  front, as the `_F` parts do.
 - **Traps:** a still from `scene_screenshot` shows what the last tick chose: with streaming on, that can be the stand-in. Take
   pictures with `HE_LOD_STREAM=0`. A level reimported while it is unloaded draws its old clusters until the next start
   (`shortcut:` comment at `restartsWithout`).
 - **Next steps:** 1. Metal build and one picture on a Mac. 2. If the return hitches matter: upload through the copy queue over
-  several frames, or hold levels longer while memory is plentiful (`kLevelReleaseSeconds`). 3. Textures: the editor keeps their
-  CPU pixels, that is the next large block.
+  several frames, or hold levels longer while memory is plentiful (`kLevelReleaseSeconds`). 3. Textures are the next large
+  block: normal maps in BC5 (a fourth of their size) and no CPU copy after the upload.
