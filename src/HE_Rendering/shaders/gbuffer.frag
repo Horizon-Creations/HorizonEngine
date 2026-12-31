@@ -69,7 +69,7 @@ void main()
                                            : mat_ubo.baseColorMet.rgb;
     // The normal of the side that is seen: turned on a back face, untouched at a closed mesh's outline (heBack, MaterialGraph.cpp).
     vec3 N = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uf.cameraPos.xyz - vWorldPos;
-    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+    if (abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
     oGB0 = vec4(base, clamp(mat_ubo.baseColorMet.a, 0.0, 1.0));
     oGB1 = vec4(giOctEncode(N) * 0.5 + 0.5, clamp(mat_ubo.roughPad.x, 0.0, 1.0), 0.5);
     oGB2 = vec4(0.0, 0.0, 0.0, 1.0);

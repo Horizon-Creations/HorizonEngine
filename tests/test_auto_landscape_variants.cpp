@@ -124,7 +124,8 @@ TEST_CASE("Groups unwired: the array nodes emit exactly the text they always did
 		                               std::string("vec3 heFaced(vec3 n, bool back) { return back && dot(n, vNormal) > 0.0 ? -n : n; }\n"),
 		                               std::string("    vec3 heToCam = heLight.camPos.xyz - vWorldPos;\n"
 		                                           "    vec3 heSide = cross(dFdx(vWorldLo), dFdy(vWorldLo));\n"
-		                                           "    bool heBack = dot(vNormal, heToCam) < 0.0 && dot(vNormal, heSide) * dot(heSide, heToCam) < 0.0;\n"),
+		                                           "    bool heBack = abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(vNormal, heToCam) < 0.0\n"
+		                                           "        && dot(vNormal, heSide) * dot(heSide, heToCam) < 0.0;\n"),
 		                               std::string("heFaced("), std::string(", heBack)") })
 			for (size_t at; (at = text.find(cut)) != std::string::npos;) text.erase(at, cut.size());
 		const uint64_t h = fnv1a(text);

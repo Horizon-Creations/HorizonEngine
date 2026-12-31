@@ -540,7 +540,7 @@ void main()
 	}
 	// The normal of the side that is seen: turned on a back face, untouched at a closed mesh's outline (heBack, MaterialGraph.cpp).
 	vec3 N      = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCameraPos - vWorldPos;
-	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+	if (abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
 
 	// ── Weather ground response ──────────────────────────────────────────────
 	// Snow lies on up-facing surfaces (matte white); wetness darkens + glosses the
@@ -769,7 +769,7 @@ void main()
 {
 	vec3 albedo = uHasTexture ? texture(uTexture, vUV, uTexBias).rgb * uColor : uColor;
 	vec3 N = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCameraPos - vWorldPos;
-	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N; // a back face, as in kUnlitFS
+	if (abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N; // a back face, as in kUnlitFS
 	oGB0 = vec4(albedo, clamp(uMetallic, 0.0, 1.0));
 	oGB1 = vec4(octEncode(N) * 0.5 + 0.5,
 	            heSpecAARoughness(N, clamp(uRoughness, 0.0, 1.0)), 0.5);
@@ -862,7 +862,7 @@ void main()
     vec3  amb = lit ? uAmbient  : vec3(0.35);
     // Turned on a back face, like the scene's shaders (heBack, MaterialGraph.cpp).
     vec3 N = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCamPos - vWorldPos;
-    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+    if (abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
     float diff = max(dot(N, L), 0.0);
     vec3 albedo = uHasTex ? texture(uTex, vUV).rgb * uColor : uColor;
     FragColor = vec4(albedo * (amb + lc * (lit ? diff : 0.65 * diff)), 1.0);
@@ -921,7 +921,7 @@ void main()
     vec3  amb = lit ? uAmbient  : vec3(0.32);
     // Turned on a back face, like the scene's shaders (heBack, MaterialGraph.cpp).
     vec3 N = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCamPos - vWorldPos;
-    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+    if (abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
     vec3 V = normalize(uCamPos - vWorldPos);
     vec3 H = normalize(L + V);
     float diff  = max(dot(N, L), 0.0);
@@ -1884,7 +1884,7 @@ void main()
 	// Turned on a back face as the scene shaders turn it (heBack, MaterialGraph.cpp): the shadow kernel sends no ray from a
 	// surface that faces away from the light, so a sunlit back would stay dark.
 	vec3 N = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCamPos - vWorldPos;
-	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+	if (abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
 	oNorm = vec4(N, 0.0);
 	// Surface response for the reflection kernel (attachment 2). The shadow
 	// kernel ignores it — it only needs pos/normal. Flat per DRAW, so a graph

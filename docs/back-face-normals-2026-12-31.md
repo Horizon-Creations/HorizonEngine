@@ -11,16 +11,20 @@ started from the front's normal (even in materials that turned the normal themse
 
 ```glsl
 vec3 S = cross(dFdx(P), dFdy(P)), E = camera - P;            // P = world position, N = vertex normal
-if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+if (abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
 ```
 
-The second half says: the triangle itself is seen from the side its normal does not point to. Both halves are needed.
+The last part says: the triangle itself is seen from the side its normal does not point to. Both dot tests are needed.
 
 * **Not the front-facing flag.** Meshes have no guaranteed winding (all scene pipelines are CULL_NONE for that
   reason), mirrored transforms turn it, and the window origin differs per backend. S appears twice in the rule, so
   its sign cancels. The witness has a mirrored and a reversed-winding column: they look like the plain back.
 * **Not dot(N, E) alone.** Smooth normals of a closed coarse mesh lean past the outline; the front of such a facet
   would be turned and get a bright or dark rim.
+* **Limit: nothing is turned under an orthographic camera** (clip w is 1 for every pixel; the first test). Its position is
+  not where the view comes from, and the editor's axis views even draw what lies behind it: without this test
+  fronts were turned there. V has the same fault in all shaders (it is `camera - P`), so surfaces in such a view
+  can mirror the sky from the front as well. The cure for both is a view axis in the shaders' camera data.
 
 ## Where
 
@@ -28,7 +32,7 @@ The second half says: the triangle itself is seen from the side its normal does 
 |---|---|
 | Material graphs, `src/HE_Core/src/MaterialGraph/MaterialGraph.cpp` (`heBack`, `heFaced`, `normalFollowsMesh`) | one source for all backends, Metal included |
 | Vulkan: `shaders/gbuffer.frag`, `scene.frag`, `world_preview.frag`, `gi_gbuf.frag` | built-in PBR, GI pre-pass, previews |
-| `gi_gbuf.vert`, `gi_gbuf_instanced.vert` | camera position from the inverse MVP: the push constants are full |
+| `gi_gbuf.vert`, `gi_gbuf_instanced.vert` | camera position from the inverse MVP: the push constants are full (undefined for an orthographic camera, and not used there) |
 | `HlslSources.h`, `D3D11Renderer.cpp`, `D3D12Renderer.cpp`, `OpenGLRenderer.cpp`, `MetalRenderer.mm` | the same places |
 
 In a graph the normal is turned when the Normal pin is open or its chain reads the mesh's normal (Normal Map,
@@ -69,22 +73,25 @@ It was in neither the reader nor the writer of the MTRL chunk. It is now the las
   - Closed and instanced cubes: at most 1 changed pixel. 20,000 tiny foliage cubes: 23 (D3D) to 62 (Vulkan) of 921,600
     pixels. A cube has flat normals, so the rule can only fire on a real back face: those are back faces that win the
     depth test at a silhouette. They mirrored the sky before, now they have the box's colour or are in shadow.
+  - Orthographic views (top and side of the mountain, a view over the leaf witness, with the world preview), GI off and
+    on, four backends, 48 pictures: 0 changed pixels.
   - World preview (`HE_DUMP_SECONDARY=1`) on all four; OpenGL material and mesh thumbnails unchanged; Vulkan with
-    validation on: no message. OpenGL skeletal preview: shader compiled and linked with glslangValidator only.
+    validation on, GI off and on: no message. OpenGL skeletal preview: shader compiled and linked with glslangValidator only.
   - FXC over all node shaders: 111 s against 110 s before.
-  - `he_tests`: all 7128 cases that run pass (22 are skipped by design). One WARP case put its camera behind its own
-    triangle; it now stands in the triangle's plane.
+  - `he_tests`: all 7128 cases that run pass (22 are skipped by design).
 - **Not verified:** **`MetalRenderer.mm` was not compiled or run** (no Mac here). The captures ran without the
   landscape's engine textures (not in this build's EngineContent), so the auto landscape diff shows it untextured.
   No AMD run. No capture of Catania itself.
 - **Traps:** the derivative test must stand before any discard or branch. PR 261 (GPU-driven rendering) resolves a
-  visibility buffer where varyings are plain globals: there S has to come from the triangle, not from dFdx, and
-  `gi_gbuf*.vert` and the renderers conflict with this change.
+  visibility buffer with a fullscreen draw where varyings are plain globals: there S has to come from the triangle, not
+  from dFdx, and gl_FragCoord.w is 1, which switches the turn off without a word. `gi_gbuf*.vert` and the renderers
+  conflict with this change.
 - **Found, not changed:** `Water.hasset` ships a bake older than today's codegen (Sine in two parts, 95d7df007), so an
   exported game's water lacks what the editor shows. Running `mat_gen` fixes it. No test compares that file's bake.
 - **Next steps:**
   1. Build on a Mac and run the witness there:
      `HE_DUMP_LEAFTEST=wall HE_DUMP_CAMY=6 HE_DUMP_CAMZ=6 HE_DUMP_PITCH=0` (seen from below: `below`, `CAMY=-9.5`,
      `CAMZ=0`, `PITCH=89`), plus `HE_DUMP_RHI`, `HE_DUMP_RENDERPATH=0|1`, `HE_DUMP_GI=0|1`, `HE_DUMP_PATH`.
-  2. When PR 261 is merged: give its resolve the triangle's normal for S, run the witness again.
-  3. Light that shines through leaves (transmission): backs are now lit like fronts, not lit from the other side.
+  2. When PR 261 is merged: give its resolve the triangle's normal for S and drop the w test there, run the witness again.
+  3. A view axis for orthographic cameras (see the limit above), for V and for this rule.
+  4. Light that shines through leaves (transmission): backs are now lit like fronts, not lit from the other side.

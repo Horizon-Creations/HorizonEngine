@@ -809,7 +809,7 @@ fragment float4 fragmentMain(VSOut in [[stage_in]],
 		return float4(albedo, in.opacity);
 	// The normal of the side that is seen: turned on a back face, untouched at a closed mesh's outline (heBack, MaterialGraph.cpp).
 	float3 N = normalize(in.normal), S = cross(dfdx(in.worldPos), dfdy(in.worldPos)), E = scene.cameraPos.xyz - in.worldPos;
-	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+	if (abs(in.position.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
 
 	// Weather ground response (matches the GL backend): snow on up-facing surfaces,
 	// wetness darkens + glosses the rest. Driven by the EnvironmentComponent.
@@ -1053,7 +1053,7 @@ fragment GBufOut gbufferMain(VSOut in [[stage_in]],
 		? baseColor.sample(smp, float2(in.uv.x, 1.0 - in.uv.y), bias(scene.aaParams.y)).rgb * in.color
 		: in.color;
 	float3 N = normalize(in.normal), S = cross(dfdx(in.worldPos), dfdy(in.worldPos)), E = scene.cameraPos.xyz - in.worldPos;
-	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N; // a back face, as in fragmentMain
+	if (abs(in.position.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N; // a back face, as in fragmentMain
 	GBufOut o;
 	o.gb0 = float4(albedo, clamp(in.metallic, 0.0, 1.0));
 	// Specular AA (A6) belongs HERE, not in the resolve: this is the last stage
@@ -2372,7 +2372,7 @@ fragment GIGBufOut giGBufFragment(GIPosOut in [[stage_in]], constant float4& cam
 	// Turned on a back face as the scene shaders turn it (heBack, MaterialGraph.cpp): the shadow kernel sends no ray from a
 	// surface that faces away from the light, so a sunlit back would stay dark.
 	float3 N = normalize(in.normal), S = cross(dfdx(in.worldPos), dfdy(in.worldPos)), E = camPos.xyz - in.worldPos;
-	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+	if (abs(in.position.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
 	o.normOut = float4(N, 0.0);
 	return o;
 }
@@ -11416,7 +11416,7 @@ fragment float4 meshPreviewFragment(VOut in [[stage_in]],
     float3 amb = lit ? u.skyAmbient.rgb : float3(0.32);
     // Turned on a back face, like the scene's shaders (heBack, MaterialGraph.cpp).
     float3 N = normalize(in.normal), S = cross(dfdx(in.worldPos), dfdy(in.worldPos)), E = u.flags.yzw - in.worldPos;
-    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+    if (abs(in.position.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
     float3 V = normalize(u.flags.yzw - in.worldPos);
     float3 H = normalize(L + V);
     float diff  = max(dot(N, L), 0.0);
@@ -12150,7 +12150,7 @@ fragment float4 skelPreviewFragment(VOut in [[stage_in]],
     float3 amb = lit ? u.skyAmbient.rgb : float3(0.35);
     // Turned on a back face, like the scene's shaders (heBack, MaterialGraph.cpp); flags.yzw = the camera's position.
     float3 N = normalize(in.normal), S = cross(dfdx(in.worldPos), dfdy(in.worldPos)), E = u.flags.yzw - in.worldPos;
-    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+    if (abs(in.position.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
     float diff = max(dot(N, L), 0.0);
     float3 albedo = u.flags.x > 0.5 ? tex.sample(samp, in.uv).rgb * u.color.rgb : u.color.rgb;
     return float4(albedo * (amb + lc * (lit ? diff : 0.65 * diff)), 1.0);

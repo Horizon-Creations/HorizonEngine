@@ -10,6 +10,6 @@ void main()
     // Turned on a back face as the scene shaders turn it (heBack, MaterialGraph.cpp): the shadow kernel sends no ray from a
     // surface that faces away from the light, so a sunlit back would stay dark.
     vec3 N = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = vEye - vWorldPos;
-    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+    if (abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
     oNorm = vec4(N, 0.0);
 }

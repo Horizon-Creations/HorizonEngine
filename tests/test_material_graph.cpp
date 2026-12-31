@@ -759,6 +759,8 @@ TEST_CASE("A back face is lit with its normal turned to the viewer, unless the g
 	CHECK(glsl.find("dot(heFaced(normalize(vNormal), heBack), normalize(heLight.camPos.xyz - vWorldPos))") != std::string::npos);
 	CHECK(glsl.find(" = normalize(vNormal);") != std::string::npos);
 	CHECK(glsl.find("bool heBack = ") < glsl.find(") discard;"));
+	// Never under an orthographic camera (clip w = 1): camPos is not where that view comes from, fronts would be turned.
+	CHECK(glsl.find("bool heBack = abs(gl_FragCoord.w - 1.0) > 1e-5 && ") != std::string::npos);
 
 	// In a displacement body (no pixels, no side) it is the plain one.
 	MaterialGraph d;
@@ -8603,7 +8605,7 @@ TEST_CASE("D3D11: a graph material draw reads the sky cube on t15/s15 and the AO
 	auto lightingCB = [&](bool skyGate, bool aoGate) {
 		HE::MaterialShaderLibrary::Lighting lit{};
 		lit.giParams[0] = lit.giParams[1] = 1.0f; // the 1x1 viewport
-		lit.camPos[0] = 5.0f; lit.camPos[2] = 0.5f; // in the triangle's plane: no normal of the six is the back's and gets turned
+		lit.camPos[2] = 5.0f;
 		lit.ambient[0] = lit.ambient[1] = lit.ambient[2] = 0.0f;
 		lit.fog[2] = skyGate ? 1.0f : 0.0f;
 		lit.fog[3] = aoGate  ? 1.0f : 0.0f;

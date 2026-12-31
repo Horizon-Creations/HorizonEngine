@@ -445,7 +445,7 @@ void main()
     float rough = max(mat_ubo.roughPad.x, 0.04);
     // The normal of the side that is seen: turned on a back face, untouched at a closed mesh's outline (heBack, MaterialGraph.cpp).
     vec3  N     = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uf.cameraPos.xyz - vWorldPos;
-    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+    if (abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
 
     // Flat-shade fallback for a scene without any light. With clustering on
     // the window holds directional lights only, so a night scene of point

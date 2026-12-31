@@ -3291,9 +3291,12 @@ MatShaderGen generateFragment(const MaterialGraph& graphIn, const MatFunctionLoa
         // The mesh's normal has to look away from the camera AND lie on the far side of the triangle (heSide is the triangle's
         // normal up to its sign, which cancels). The first alone also holds at the outline of a closed smooth mesh, which stays
         // as it is. Up here, ahead of every discard and branch, because it takes derivatives.
+        // shortcut: no turn under an orthographic camera (clip w is 1 everywhere): its position is not where the view comes
+        // from and may lie behind the picture; upgrade when the shaders get the view axis for V as well.
         src += "    vec3 heToCam = heLight.camPos.xyz - vWorldPos;\n"
                "    vec3 heSide = cross(dFdx(vWorldLo), dFdy(vWorldLo));\n"
-               "    bool heBack = dot(vNormal, heToCam) < 0.0 && dot(vNormal, heSide) * dot(heSide, heToCam) < 0.0;\n";
+               "    bool heBack = abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(vNormal, heToCam) < 0.0\n"
+               "        && dot(vNormal, heSide) * dot(heSide, heToCam) < 0.0;\n";
     src += c.body;
     // Masked: the "< cutoff → discard" statement is already in c.body (emitted
     // ahead of BaseColor/Metallic/.../Normal, above) — hard-edged holes, opaque pass.

@@ -920,7 +920,7 @@ GiGBufOut GiGBufPS(VSOut i)
     // Turned on a back face as the scene shaders turn it (heBack, MaterialGraph.cpp): the shadow kernel sends no ray from a
     // surface that faces away from the light, so a sunlit back would stay dark.
     float3 N = normalize(i.normal), S = cross(ddx(i.worldPos), ddy(i.worldPos)), E = uColor.xyz - i.worldPos;
-    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+    if (abs(i.clip.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
     o.norm = float4(N, saturate(uPBR.y));
     return o;
 }
@@ -2217,7 +2217,7 @@ float3 previewAlbedo(float2 uv)
 float3 previewNormal(VSOut i)
 {
     float3 N = normalize(i.normal), S = cross(ddx(i.worldPos), ddy(i.worldPos)), E = uCamPos.xyz - i.worldPos;
-    return dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0 ? -N : N;
+    return abs(i.clip.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0 ? -N : N;
 }
 
 float4 PSPreviewMesh(VSOut i) : SV_Target

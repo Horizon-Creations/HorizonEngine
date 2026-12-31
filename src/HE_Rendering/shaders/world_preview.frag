@@ -36,7 +36,7 @@ void main()
     vec3  amb = lit ? uAmbient.rgb  : vec3(skinned ? 0.35 : 0.32);
     // Turned on a back face, like the scene's shaders (heBack, MaterialGraph.cpp).
     vec3  N   = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCamPos.xyz - vWorldPos;
-    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+    if (abs(gl_FragCoord.w - 1.0) > 1e-5 && dot(N, E) < 0.0 &&dot(N, S) * dot(S, E) < 0.0) N = -N;
     float diff = max(dot(N, L), 0.0);
     vec3  albedo = uColor.a > 0.5 ? texture(uAlbedo, vUV).rgb * uColor.rgb : uColor.rgb;
     if (skinned)
