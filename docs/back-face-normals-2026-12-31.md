@@ -62,10 +62,12 @@ It was in neither the reader nor the writer of the MTRL chunk. It is now the las
 
 ## Handoff
 
-- **Topic / step:** back-face lighting, one step, complete except Metal
+- **Topic / step:** back-face lighting, one step, complete for perspective cameras; Metal is written but never compiled
 - **Branch:** `claude/determined-neumann-33290b`, based on `release/0.9.0` (8fd89fd62)
-- **Done:** two-sided surfaces are lit from the side that is seen, on every backend; `doubleSided` survives a save.
-- **Verified** (NN-WS03, RTX 4070; pictures in `F:\hwbackx`: `before`, `after`, `ctlA`, `ctlB`, `ctlN`, `pvA`, `pvN`):
+- **Done:** under a perspective camera two-sided surfaces are lit from the side that is seen, on every backend.
+  Orthographic views are as they were before (no normal is turned). `doubleSided` survives a save.
+- **Verified** (NN-WS03, RTX 4070; pictures of the final build in `F:\hwbackx`: `after3`, `ctl3`, `oC`, the engine before
+  the change in `before`, `ctlA`, `oA`):
   - Witness `HE_DUMP_LEAFTEST=below|wall` on Vulkan, D3D11, D3D12, OpenGL, forward and deferred, GI off and on: backs,
     mirrored backs and reversed-winding backs look like the front. The FRONT column has 0 changed pixels; of the eight
     closed spheres only the masked one changes, its inside is seen through its holes.
