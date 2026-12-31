@@ -15,10 +15,15 @@ layout(push_constant) uniform GiGBufPC {
 
 layout(location = 0) out vec3 vWorldPos;
 layout(location = 1) out vec3 vNormal;
+layout(location = 2) flat out vec3 vEye;
 
 void main()
 {
     vWorldPos   = (uModel * vec4(aPos, 1.0)).xyz;
     vNormal     = mat3(uModel) * aNormal;
+    // The camera's position, out of the matrix because the 128 bytes are full: the point its x, y and w rows all send to 0.
+    mat4 r = transpose(uMVP);
+    mat3 m = transpose(mat3(r[0].xyz, r[1].xyz, r[3].xyz));
+    vEye   = (uModel * vec4(-(inverse(m) * vec3(r[0].w, r[1].w, r[3].w)), 1.0)).xyz;
     gl_Position = uMVP * vec4(aPos, 1.0);
 }

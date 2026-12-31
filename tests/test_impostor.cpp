@@ -352,8 +352,7 @@ TEST_CASE("Impostor: write puts texture, cut-out material and card next to the m
 	const MaterialAsset* mat = cm.getMaterial(matId);
 	REQUIRE(mat != nullptr);
 	CHECK(mat->blendMode == 1);                       // Masked: the shader discards the cut-out texels
-	// doubleSided is not a stored MTRL field (no material keeps it across a save); the card
-	// carries both faces of each plane instead, so it shows from behind with culling on.
+	// The card carries both faces of each plane, so it shows from behind with culling on too.
 	REQUIRE(!mat->texturePaths.empty());
 	CHECK(mat->texturePaths[0] == first.texturePath);
 	CHECK_FALSE(mat->customShaderFragGlsl.empty());

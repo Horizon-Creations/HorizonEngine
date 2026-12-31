@@ -397,7 +397,7 @@ private:
 	int          m_uSkelPvColor = -1, m_uSkelPvHasTex = -1;
 	// Optional sun for the world preview (w == 0 = the fixed studio light every
 	// thumbnail was rendered with — see the shader).
-	int          m_uSkelPvSun = -1, m_uSkelPvSunColor = -1, m_uSkelPvAmbient = -1;
+	int          m_uSkelPvSun = -1, m_uSkelPvSunColor = -1, m_uSkelPvAmbient = -1, m_uSkelPvCamPos = -1;
 	// Simple immediate-mode line pass for the bone overlay, drawn into the same
 	// target right after the skinned mesh (own tiny program — DebugDrawBuffer's
 	// pipeline targets the backbuffer scene, not an arbitrary offscreen FBO).
@@ -626,6 +626,7 @@ private:
 	int          m_uInstSpecAA    = -1;   // same, instanced program
 	// Built-in albedo mip bias while FSR 1 upscales (uTexBias in the forward, instanced, skinned and G-buffer programs).
 	int          m_uTexBias = -1, m_uInstTexBias = -1, m_uSkinnedTexBias = -1, m_uGBTexBias = -1, m_uGBInstTexBias = -1;
+	int          m_uGBCameraPos = -1, m_uGBInstCameraPos = -1;
 	float        m_texBias = 0.0f;   // DrawScene's: log2(render / display) in FSR 1 frames, 0 otherwise
 	int          m_uCloudShadowMap = -1;  // cloud-shadow transmittance map sampler unit (19)
 	int          m_uCloudShadowA   = -1;  // vec4: region origin XZ, 1/size, mid-plane Y

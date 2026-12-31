@@ -15,6 +15,7 @@
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/CommandBuffer.h>
 #include <ContentManager/ContentManager.h>
+#include <ContentManager/HAsset.h>
 #include <ContentManager/DefaultAssets.h>
 #include <ContentManager/Assets.h>
 #include <MaterialGraph/MaterialGraph.h>
@@ -392,7 +393,7 @@ TEST_CASE("Material sort priority: set on the Output node, baked by the codegen,
         MaterialAsset a;
         a.type = HE::AssetType::Material; a.name = "Prio"; a.path = "Prio.hasset";
         a.id = HE::UUID{ 0x5021ULL, 1 };
-        a.blendMode = 2; a.sortPriority = -2;
+        a.blendMode = 2; a.sortPriority = -2; a.doubleSided = true;
         REQUIRE(cm.saveAsset(a));
     }
     {
@@ -401,6 +402,21 @@ TEST_CASE("Material sort priority: set on the Output node, baked by the codegen,
         const MaterialAsset* m = cm.getMaterial(id);
         REQUIRE(m != nullptr);
         CHECK(m->sortPriority == -2);
+        CHECK(m->doubleSided);
+    }
+    {
+        // A file from before Two-sided was stored: its material chunk ends with the sort priority.
+        HAsset::Reader r;
+        REQUIRE(r.open((dir / "Prio.hasset").string()));
+        HAsset::Writer w;
+        for (const auto& c : r.chunks())
+            w.addChunk(c.id, c.data.data(), c.data.size() - (c.id == HAsset::CHUNK_MTRL ? 1 : 0));
+        REQUIRE(w.write((dir / "Old.hasset").string(), static_cast<uint16_t>(HE::AssetType::Material)));
+        ContentManager cm{ dir.string() };
+        const MaterialAsset* m = cm.getMaterial(cm.loadAsset("Old.hasset"));
+        REQUIRE(m != nullptr);
+        CHECK(m->sortPriority == -2);
+        CHECK_FALSE(m->doubleSided);
     }
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);

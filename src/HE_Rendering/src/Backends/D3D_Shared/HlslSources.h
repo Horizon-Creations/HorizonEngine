@@ -880,7 +880,7 @@ cbuffer PerObject : register(b0)
 {
     float4x4 uMVP;
     float4x4 uModel;
-    float4   uColor;
+    float4   uColor; // this pass has no colour: xyz = the camera's position
     float4   uPBR;
 };
 struct VSIn  { float3 pos : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; };
@@ -917,7 +917,11 @@ GiGBufOut GiGBufPS(VSOut i)
     // roughness. The shadow/temporal/a-trous passes read .xyz (and the < 0.5
     // test) only. A host that leaves uPBR zero (D3D11 today) gets the old 1 / 0.
     o.pos  = float4(i.worldPos, 1.0 + saturate(uPBR.x)); // a >= 1 → valid geometry
-    o.norm = float4(normalize(i.normal), saturate(uPBR.y));
+    // Turned on a back face as the scene shaders turn it (heBack, MaterialGraph.cpp): the shadow kernel sends no ray from a
+    // surface that faces away from the light, so a sunlit back would stay dark.
+    float3 N = normalize(i.normal), S = cross(ddx(i.worldPos), ddy(i.worldPos)), E = uColor.xyz - i.worldPos;
+    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+    o.norm = float4(N, saturate(uPBR.y));
     return o;
 }
 )HLSL";
@@ -2209,13 +2213,20 @@ float3 previewAlbedo(float2 uv)
     return uColor.a > 0.5 ? uPreviewTex.Sample(uPreviewSamp, uv).rgb * uColor.rgb : uColor.rgb;
 }
 
+// Turned on a back face, like the scene's shaders (heBack, MaterialGraph.cpp).
+float3 previewNormal(VSOut i)
+{
+    float3 N = normalize(i.normal), S = cross(ddx(i.worldPos), ddy(i.worldPos)), E = uCamPos.xyz - i.worldPos;
+    return dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0 ? -N : N;
+}
+
 float4 PSPreviewMesh(VSOut i) : SV_Target
 {
     bool   lit = uSun.w > 0.0;
     float3 L   = lit ? normalize(uSun.xyz) : normalize(float3(0.45, 0.75, 0.55));
     float3 lc  = lit ? uSunColor.rgb : float3(1.0, 1.0, 1.0);
     float3 amb = lit ? uAmbient.rgb  : float3(0.32, 0.32, 0.32);
-    float3 N = normalize(i.normal);
+    float3 N = previewNormal(i);
     float3 V = normalize(uCamPos.xyz - i.worldPos);
     float3 H = normalize(L + V);
     float diff  = max(dot(N, L), 0.0);
@@ -2232,7 +2243,7 @@ float4 PSPreviewSkinned(VSOut i) : SV_Target
     float3 L   = lit ? normalize(uSun.xyz) : normalize(float3(0.45, 0.75, 0.55));
     float3 lc  = lit ? uSunColor.rgb : float3(1.0, 1.0, 1.0);
     float3 amb = lit ? uAmbient.rgb  : float3(0.35, 0.35, 0.35);
-    float diff = max(dot(normalize(i.normal), L), 0.0);
+    float diff = max(dot(previewNormal(i), L), 0.0);
     return float4(previewAlbedo(i.uv) * (amb + lc * (lit ? diff : 0.65 * diff)), 1.0);
 }
 )HLSL";

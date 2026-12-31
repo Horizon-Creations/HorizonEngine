@@ -237,10 +237,7 @@ TEST_CASE("glTF PBR material imports every channel into one graph")
 	CHECK(loaded.mat->baseColor[2] == doctest::Approx(0.7f));
 	CHECK(loaded.mat->metallic     == doctest::Approx(0.25f));
 	CHECK(loaded.mat->roughness    == doctest::Approx(0.75f));
-	// glTF's `doubleSided` is read and set on the asset, but NOT asserted here:
-	// MaterialAsset::doubleSided is absent from the MTRL chunk (ContentManager's
-	// material branch never writes it), so it cannot survive this round-trip — and
-	// no renderer reads it either. Adding it is a format change, not an importer one.
+	CHECK(loaded.mat->doubleSided);
 	// The legacy heTex0 slot still points at the base colour, for the mesh paths
 	// that sample it without a graph shader.
 	REQUIRE(loaded.mat->texturePaths.size() == 1);

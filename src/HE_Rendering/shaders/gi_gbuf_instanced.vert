@@ -20,6 +20,7 @@ layout(location = 10) in vec4 iModel3;
 
 layout(location = 0) out vec3 vWorldPos;
 layout(location = 1) out vec3 vNormal;
+layout(location = 2) flat out vec3 vEye;
 
 void main()
 {
@@ -27,5 +28,9 @@ void main()
     mat4 mvp    = mat4(iMvp0, iMvp1, iMvp2, iMvp3);
     vWorldPos   = (model * vec4(aPos, 1.0)).xyz;
     vNormal     = mat3(model) * aNormal;
+    // The camera's position out of the matrix, see gi_gbuf.vert.
+    mat4 r = transpose(mvp);
+    mat3 m = transpose(mat3(r[0].xyz, r[1].xyz, r[3].xyz));
+    vEye   = (model * vec4(-(inverse(m) * vec3(r[0].w, r[1].w, r[3].w)), 1.0)).xyz;
     gl_Position = mvp * vec4(aPos, 1.0);
 }

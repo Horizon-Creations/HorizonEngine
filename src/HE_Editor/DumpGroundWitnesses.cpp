@@ -1144,6 +1144,111 @@ void EditorApplication::buildDumpGroundWitnesses(IRenderer* r)
 		for (const glm::vec3 at : { glm::vec3(-62.0f, 300.5f, -62.0f), glm::vec3(62.0f, 340.5f, 62.0f) })
 			addCube(*m_editorWorld, "RefitCorner", at, 0.0f, glm::vec3(1.0f));
 
+	// ── Surfaces seen from behind (HE_DUMP_LEAFTEST=below|wall): one row per material, one column per shape. Columns: the back of a
+	// quad; the same mirrored (scale x = -1); the same with its triangles wound the other way; its FRONT; a coarse closed sphere.
+	// Columns 1 to 3 have to look alike and must not mirror the sky, 4 and 5 are the controls that no back-face rule may change.
+	// below: the quads lie at y = 6 over a camera that looks up (CAMY=-9.5 CAMZ=0 PITCH=89). wall: they stand at z = -8 with their backs to a
+	// camera that looks along -Z (CAMY=6 CAMZ=6 PITCH=0), so a sun behind that camera shines ON the backs.
+	if (const char* lt = std::getenv("HE_DUMP_LEAFTEST"); lt && *lt)
+	{
+		using T = HE::MatNodeType;
+		const bool wall = std::string_view(lt) == "wall";
+		TextureAsset bumps;   // a tangent-space normal map: 4 x 4 round bumps
+		bumps.type = HE::AssetType::Texture;
+		bumps.name = "LeafTestBumps";
+		bumps.width = bumps.height = 128; bumps.channels = 4; bumps.srgb = false; bumps.mipLevels = 1;
+		for (int y = 0; y < 128; ++y)
+			for (int x = 0; x < 128; ++x)
+			{
+				const glm::vec2 d = glm::vec2(float(x % 32) - 15.5f, float(y % 32) - 15.5f) / 16.0f;
+				const glm::vec3 n = glm::normalize(glm::vec3(glm::length(d) < 0.9f ? d * 0.8f : glm::vec2(0.0f), 1.0f)) * 0.5f + 0.5f;
+				bumps.data.insert(bumps.data.end(), { uint8_t(n.x * 255.0f), uint8_t(n.y * 255.0f), uint8_t(n.z * 255.0f), 255 });
+			}
+		const HE::UUID bumpsId = contentManager().registerTexture(std::move(bumps));
+
+		std::vector<HE::UUID> mats;
+		MaterialAsset builtIn;
+		builtIn.type = HE::AssetType::Material;
+		builtIn.name = "LeafBuiltIn";
+		builtIn.baseColor[0] = 0.15f; builtIn.baseColor[1] = 0.40f; builtIn.baseColor[2] = 0.08f;
+		mats.push_back(contentManager().registerMaterial(std::move(builtIn)));
+		for (const char* kind : { "Plain", "NormalMap", "NormalWS", "Masked", "TurnedByGraph", "Authored", "Fresnel" })
+		{
+			const std::string_view k(kind);
+			HE::MaterialGraph g;
+			const int out = g.addNode(T::Output);
+			const int col = g.addNode(T::ConstColor);
+			g.findNode(col)->p[0] = 0.15f; g.findNode(col)->p[1] = 0.40f; g.findNode(col)->p[2] = 0.08f;
+			int base = col, normal = 0;
+			auto op = [&](T t, std::initializer_list<int> in) { const int n = g.addNode(t); int pin = 0; for (int i : in) g.connect(i, 0, n, pin++); return n; };
+			auto num = [&](float v) { const int n = g.addNode(T::ConstFloat); g.findNode(n)->p[0] = v; return n; };
+			auto bend = [&](float x, float y, float z) { const int n = g.addNode(T::ConstColor); g.findNode(n)->p[0] = x; g.findNode(n)->p[1] = y; g.findNode(n)->p[2] = z; return n; };
+			if (k == "NormalMap" || k == "Masked" || k == "TurnedByGraph")
+			{
+				normal = op(T::NormalMapSample, { g.addNode(T::UV) });
+				g.findNode(normal)->s = "LeafTestBumps.tex";
+			}
+			if (k == "NormalWS") normal = op(T::Normalize3, { op(T::Add, { g.addNode(T::NormalWS), bend(0.2f, 0.0f, 0.0f) }) });
+			if (k == "Authored") normal = bend(0.0f, 1.0f, 0.0f);
+			if (k == "TurnedByGraph")   // what a project did before the engine turned the normal itself: must not be turned twice
+				normal = op(T::Multiply, { normal, op(T::If, { op(T::Less, { op(T::DotProduct, { g.addNode(T::NormalWS), g.addNode(T::ViewDir) }), num(0.0f) }), num(-1.0f), num(1.0f) }) });
+			if (k == "Fresnel") base = op(T::Lerp, { col, bend(0.9f, 0.05f, 0.05f), g.addNode(T::Fresnel) });
+			if (k == "Masked")
+			{
+				g.findNode(out)->p[1] = static_cast<float>(HE::MatBlendMode::Masked);
+				g.findNode(out)->p[2] = 0.5f;
+				g.connect(op(T::Checker, { g.addNode(T::UV) }), 0, out, HE::kMatOutputOpacityPin);
+			}
+			g.connect(base, 0, out, HE::kMatOutputBaseColorPin);
+			if (normal) g.connect(normal, 0, out, HE::kMatOutputNormalPin);
+			mats.push_back(graphMaterial(contentManager(), kind, g));
+			if (k == "NormalMap" || k == "Masked" || k == "TurnedByGraph") contentManager().getMaterialMutable(mats.back())->graphTextureIds = { bumpsId };
+		}
+
+		auto quad = [&](const char* name, bool reversed)
+		{
+			StaticMeshAsset m;
+			m.type = HE::AssetType::StaticMesh; m.name = name;
+			m.vertices = { -0.8f, -0.8f, 0.0f, 0.8f, -0.8f, 0.0f, 0.8f, 0.8f, 0.0f, -0.8f, 0.8f, 0.0f };
+			m.normals  = { 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1 };
+			m.uvs      = { 0, 0, 1, 0, 1, 1, 0, 1 };
+			m.indices  = reversed ? std::vector<uint32_t>{ 0, 2, 1, 0, 3, 2 } : std::vector<uint32_t>{ 0, 1, 2, 0, 2, 3 };
+			return contentManager().registerStaticMesh(std::move(m));
+		};
+		StaticMeshAsset ball;   // coarse on purpose: its smooth normals lean far out of its facets at the outline
+		ball.type = HE::AssetType::StaticMesh; ball.name = "LeafTestBall";
+		for (int y = 0; y <= 6; ++y)
+			for (int x = 0; x <= 10; ++x)
+			{
+				const float phi = float(y) / 6.0f * glm::pi<float>(), th = float(x) / 10.0f * glm::two_pi<float>();
+				const glm::vec3 n(std::sin(phi) * std::cos(th), std::cos(phi), std::sin(phi) * std::sin(th));
+				ball.vertices.insert(ball.vertices.end(), { n.x * 0.8f, n.y * 0.8f, n.z * 0.8f });
+				ball.normals.insert(ball.normals.end(), { n.x, n.y, n.z });
+				ball.uvs.insert(ball.uvs.end(), { float(x) / 10.0f, float(y) / 6.0f });
+				if (y < 6 && x < 10)
+				{
+					const uint32_t a = uint32_t(y * 11 + x), b = a + 11;
+					ball.indices.insert(ball.indices.end(), { a, b, a + 1, a + 1, b, b + 1 });
+				}
+			}
+		const HE::UUID plain = quad("LeafTestQuad", false), reversed = quad("LeafTestQuadReversed", true), ballId = contentManager().registerStaticMesh(std::move(ball));
+		for (size_t row = 0; row < mats.size(); ++row)
+			for (int column = 0; column < 5; ++column)
+			{
+				const Entity e = m_editorWorld->createEntity("LeafTest");
+				TransformComponent tf;
+				const float x = 2.0f * float(column) - 4.0f, v = 2.0f * float(row) - 7.0f;
+				tf.position = wall ? glm::vec3(x, 6.0f - v, -8.0f) : glm::vec3(x, 6.0f, v);
+				const bool front = column == 3;
+				tf.rotation = wall ? glm::vec3(0.0f, front ? 0.0f : 180.0f, 0.0f) : glm::vec3(front ? 90.0f : -90.0f, 0.0f, 0.0f);
+				tf.scale.x  = column == 1 ? -1.0f : 1.0f;
+				reg.emplace<TransformComponent>(e, tf);
+				reg.emplace<MeshComponent>(e, MeshComponent{ column == 4 ? ballId : column == 2 ? reversed : plain });
+				reg.emplace<MaterialComponent>(e, MaterialComponent{ mats[row] });
+			}
+		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_LEAFTEST=%s added (%zu materials x 5 shapes)", lt, mats.size());
+	}
+
 	// ── The ground becomes tiles ─────────────────────────────────────────────
 	if (!m_dumpTileGround) return;
 	for (auto e : reg.view<TerrainComponent>())   // no material = the default terrain one, as the single landscape had

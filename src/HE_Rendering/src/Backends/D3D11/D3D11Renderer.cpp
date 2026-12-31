@@ -772,7 +772,9 @@ float4 PSMain(VSOut i) : SV_TARGET
     if (uShadowEnabled.z != 0)
         return float4(base, uPBR.z);
     float  met  = uPBR.x, rough = max(uPBR.y, 0.04);
-    float3 N    = normalize(i.normal);
+    // The normal of the side that is seen: turned on a back face, untouched at a closed mesh's outline (heBack, MaterialGraph.cpp).
+    float3 N    = normalize(i.normal), S = cross(ddx(i.worldPos), ddy(i.worldPos)), E = uCameraPos.xyz - i.worldPos;
+    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
 
     // Flat-shade fallback for a scene without any light. With clustering on
     // the window holds directional lights only, so a night scene of point
@@ -971,7 +973,8 @@ GBufOut GBufPS(VSOut i)
 {
     GBufOut o;
     float3 base = (uColor.a > 0.5) ? uTexture.SampleBias(uSampler, i.uv, uGIParams.w).rgb * uColor.rgb : uColor.rgb;
-    float3 N    = normalize(i.normal);
+    float3 N    = normalize(i.normal), S = cross(ddx(i.worldPos), ddy(i.worldPos)), E = uCameraPos.xyz - i.worldPos;
+    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N; // a back face, as in PSMain
     o.gb0 = float4(base, saturate(uPBR.x));
     o.gb1 = float4(giOctEncode(N) * 0.5 + 0.5, saturate(uPBR.y), 0.5);
     o.gb2 = float4(0.0, 0.0, 0.0, 1.0);
@@ -4320,6 +4323,7 @@ struct D3D11RendererImpl
                     // metallic, norm.a = roughness) — what runGiReflections'
                     // trace gates on. Left zero before Thema 191 step 2.
                     o.pbr = glm::vec4(dc->metallic, dc->roughness, 0.0f, 0.0f);
+                    o.color = glm::vec4(rw.camera.position, 0.0f); // GiGBufPS turns back faces with it
                     D3D11_MAPPED_SUBRESOURCE mapped{};
                     if (SUCCEEDED(ctx->Map(perObjectCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
                     {
@@ -4339,6 +4343,7 @@ struct D3D11RendererImpl
                 {
                     PerObjectCB o{};
                     o.pbr = glm::vec4(dc->metallic, dc->roughness, 0.0f, 0.0f);
+                    o.color = glm::vec4(rw.camera.position, 0.0f);
                     D3D11_MAPPED_SUBRESOURCE mapped{};
                     if (SUCCEEDED(ctx->Map(perObjectCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
                     {

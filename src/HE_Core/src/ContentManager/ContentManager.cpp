@@ -417,6 +417,10 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 			HAsset::Reader::readPOD(c->data,o,a.foliageSetId.lo);
 			// Translucent sort priority: after the foliage set, absent in older files → 0.
 			HAsset::Reader::readPOD(c->data,o,a.sortPriority);
+			// Two-sided: after the sort priority, absent in older files → false.
+			uint8_t doubleSided = 0;
+			HAsset::Reader::readPOD(c->data,o,doubleSided);
+			a.doubleSided = doubleSided != 0;
 		}
 		// Baked graph-texture UUIDs live in MTLU alongside shaderId/textureIds.
 		if (const auto* c = reader.findChunk(HAsset::CHUNK_MTLU))
@@ -2454,8 +2458,9 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 		// verbatim copy of everything after the approx block ships it too.
 		HAsset::Writer::appendPOD(b,a.foliageSetId.hi);
 		HAsset::Writer::appendPOD(b,a.foliageSetId.lo);
-		// Translucent sort priority — the last field, so the packer's verbatim tail copy ships it.
+		// Translucent sort priority and two-sided — the last fields, so the packer's verbatim tail copy ships them.
 		HAsset::Writer::appendPOD(b,a.sortPriority);
+		HAsset::Writer::appendPOD(b,static_cast<uint8_t>(a.doubleSided));
 		w.addChunk(HAsset::CHUNK_MTRL,b.data(),b.size());
 		break;
 	}

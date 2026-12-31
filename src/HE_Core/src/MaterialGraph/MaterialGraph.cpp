@@ -661,6 +661,7 @@ struct EmitCtx
     bool usesNoiseIGrad = false;                         // the same fbm with its gradient (FbmGrad)
     bool usesNormalPerturb = false;                      // hePerturbNormal (screen-space TBN)
     bool usesNormalPerturbD = false;                     // the same frame from gradients taken ahead of a branch
+    bool usesBack = false;                               // heBack (the surface is seen from behind) and heFaced
     // Texture bombing: the heBombGrid helper, and the grids already emitted —
     // key = scope + uv expression + grid params, value = the grid's variable
     // prefix. One layer's Albedo/Normal/Mask reads reuse ONE grid this way.
@@ -1205,9 +1206,14 @@ HE_MG_NOINLINE bool emitLeafNode(EmitCtx& c, const Scope& sc, const MatGraphNode
             // backend not taught yet) → High, the full quality every material had before.
             decl = "float " + v + " = heLight.counts.y > 0.5 ? heLight.counts.y - 1.0 : 2.0;"; break;
         case MatNodeType::Fresnel:
-            decl = "float " + v + " = pow(1.0 - max(dot(normalize(vNormal), "
-                   "normalize(heLight.camPos.xyz - vWorldPos)), 0.0), "
+        {
+            // Of the side that is seen (heBack): the back of a leaf is no grazing view. A vertex stage has no side.
+            const bool faced = !noPixelStage(sc) && !c.uiDomain;
+            c.usesBack |= faced;
+            decl = "float " + v + " = pow(1.0 - max(dot(" + (faced ? "heFaced(normalize(vNormal), heBack)" : "normalize(vNormal)")
+                 + ", normalize(heLight.camPos.xyz - vWorldPos)), 0.0), "
                  + fmtF(std::max(n.p[0], 0.01f)) + ");"; break;
+        }
 
         case MatNodeType::WorldPos:
             // The ABSOLUTE position: the render world's positions are relative to the floating origin, and what a graph does with
@@ -2582,6 +2588,36 @@ bool hasInput(const Scope& sc, const MatGraphNode& node, int pinIdx)
     return false;
 }
 
+// Does a function graph (or one it calls) read the mesh's normal? Any node counts, connected or not.
+bool functionReadsNormal(const EmitCtx& c, const std::string& path, int depth = 0)
+{
+    const MaterialGraph* fn = c.loader && *c.loader && depth < 8 ? (*c.loader)(path) : nullptr;
+    return fn && std::any_of(fn->nodes.begin(), fn->nodes.end(), [&](const MatGraphNode& n) {
+        return (matRvtNodeGroundReads(n.type) & kRvtReadsNormal)
+            || (n.type == MatNodeType::FunctionCall && functionReadsNormal(c, n.s, depth + 1)); });
+}
+
+// Is the shading normal cut from the mesh's own (unconnected, a normal map, Normal WS), so that it belongs to the FRONT and has to
+// be turned on a back face? A normal made of anything else is a world direction the author chose (an impostor card lit like
+// the round crown it stands for) and stays. So does that of a translucent graph which reads the view direction for it: the
+// water picks its side itself.
+bool normalFollowsMesh(const EmitCtx& c, const MaterialGraph& g, const MatGraphNode& out, bool translucent)
+{
+    for (const MatGraphLink& l : g.links)
+    {
+        if (l.dstNode != out.id || l.dstPin != kMatOutputNormalPin) continue;
+        bool mesh = false, view = false;
+        for (int id : matGraphDependencies(g, l.srcNode))
+            if (const MatGraphNode* n = g.findNode(id))
+            {
+                mesh |= (matRvtNodeGroundReads(n->type) & kRvtReadsNormal) || (n->type == MatNodeType::FunctionCall && functionReadsNormal(c, n->s));
+                view |= n->type == MatNodeType::ViewDir;
+            }
+        return mesh && !(translucent && view);
+    }
+    return true;
+}
+
 // A UV input that falls back to the MESH UV (vUV) when unconnected, instead of the
 // numeric pin default (which was vec2(0) → constant noise = uniform, "just dark").
 // This is what makes procedural nodes vary across the surface out of the box.
@@ -2837,6 +2873,9 @@ std::string emitDeclarations(const EmitCtx& c, bool uiDomain, bool domainStage, 
             "    float invmax = inversesqrt(max(dot(T, T), dot(B, B)));\n"
             "    invmax *= dot(cross(dp1, dp2), N) < 0.0 ? -1.0 : 1.0;\n"
             "    return normalize(mat3(T * invmax, B * invmax, N) * mapN); }\n";
+    if (c.usesBack && !domainStage)
+        // A normal already on the far side of the mesh's own was turned by the graph itself: not twice.
+        src += "vec3 heFaced(vec3 n, bool back) { return back && dot(n, vNormal) > 0.0 ? -n : n; }\n";
     if (c.usesNormalPerturbD && !domainStage)
         // The same frame from gradients the caller took in uniform control flow, for a
         // bombed normal read inside an If's branch (screen derivatives are undefined there).
@@ -3136,9 +3175,14 @@ MatShaderGen generateFragment(const MaterialGraph& graphIn, const MatFunctionLoa
         opacity = inputExpr(c, root, *out, kMatOutputOpacityPin, F::Float);
 
     // ── Surface normal (pin 5): unconnected → the interpolated vertex normal. ──
-    const std::string normalExpr = hasInput(root, *out, kMatOutputNormalPin)
+    std::string normalExpr = hasInput(root, *out, kMatOutputNormalPin)
         ? "normalize(" + inputExpr(c, root, *out, kMatOutputNormalPin, F::Vec3) + ")"
         : "normalize(vNormal)";
+    if (!uiDomain && normalFollowsMesh(c, graph, *out, blendMode == (int)MatBlendMode::Translucent))
+    {
+        c.usesBack = true;
+        normalExpr = "heFaced(" + normalExpr + ", heBack)";   // one statement below: maskedDepthFragment copies it
+    }
 
     // Every guarded node has been reached by now; its blocks go in ahead of the tail.
     flushGuards(c);
@@ -3242,6 +3286,14 @@ MatShaderGen generateFragment(const MaterialGraph& graphIn, const MatFunctionLoa
         src += "    vec3 heOrgS = floor(heLight.camPos.xyz / 256.0 + 0.5) * 256.0;\n"
                "    vec3 heRel = vWorldLo + (vWorldHi - heOrgS);\n"
                "    vec3 heOrg = heOrgS + heLight.worldOrigin.xyz;\n";
+    if (c.usesBack)
+        // Seen from behind? Not gl_FrontFacing: meshes have no guaranteed winding (nothing culls), a mirrored transform flips it.
+        // The mesh's normal has to look away from the camera AND lie on the far side of the triangle (heSide is the triangle's
+        // normal up to its sign, which cancels). The first alone also holds at the outline of a closed smooth mesh, which stays
+        // as it is. Up here, ahead of every discard and branch, because it takes derivatives.
+        src += "    vec3 heToCam = heLight.camPos.xyz - vWorldPos;\n"
+               "    vec3 heSide = cross(dFdx(vWorldLo), dFdy(vWorldLo));\n"
+               "    bool heBack = dot(vNormal, heToCam) < 0.0 && dot(vNormal, heSide) * dot(heSide, heToCam) < 0.0;\n";
     src += c.body;
     // Masked: the "< cutoff → discard" statement is already in c.body (emitted
     // ahead of BaseColor/Metallic/.../Normal, above) — hard-edged holes, opaque pass.

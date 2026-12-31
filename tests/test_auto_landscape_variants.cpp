@@ -116,10 +116,16 @@ TEST_CASE("Groups unwired: the array nodes emit exactly the text they always did
 		CAPTURE(plain);
 		const HE::MatShaderGen gen = HE::generateFragment(makeArrayGraph(plain));
 		// The upscaler's mip bias (HE_TEX_BIAS: its default block, the extra argument on the texture reads, the scale on
-		// the bombed reads' gradients) came after the pin: with it taken out, the text is the old one byte for byte.
+		// the bombed reads' gradients) and the back face's normal (heFaced: the helper, the test, the call around heN) came
+		// after the pin: with them taken out, the text is the old one byte for byte.
 		std::string text = gen.glsl + "\n//GB\n" + gen.glslGBuffer;
 		for (const std::string cut : { std::string("#ifndef HE_TEX_BIAS\n#define HE_TEX_BIAS 0.0\n#endif\n"),
-		                               std::string(", HE_TEX_BIAS"), std::string(" * exp2(HE_TEX_BIAS)") })
+		                               std::string(", HE_TEX_BIAS"), std::string(" * exp2(HE_TEX_BIAS)"),
+		                               std::string("vec3 heFaced(vec3 n, bool back) { return back && dot(n, vNormal) > 0.0 ? -n : n; }\n"),
+		                               std::string("    vec3 heToCam = heLight.camPos.xyz - vWorldPos;\n"
+		                                           "    vec3 heSide = cross(dFdx(vWorldLo), dFdy(vWorldLo));\n"
+		                                           "    bool heBack = dot(vNormal, heToCam) < 0.0 && dot(vNormal, heSide) * dot(heSide, heToCam) < 0.0;\n"),
+		                               std::string("heFaced("), std::string(", heBack)") })
 			for (size_t at; (at = text.find(cut)) != std::string::npos;) text.erase(at, cut.size());
 		const uint64_t h = fnv1a(text);
 		CHECK(h == (plain ? 0x35ff045248fe54fcULL : 0x459b93eea6eb6664ULL));

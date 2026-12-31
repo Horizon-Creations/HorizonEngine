@@ -807,7 +807,9 @@ fragment float4 fragmentMain(VSOut in [[stage_in]],
 	// the weather, which is lighting's business too. Twin of GL's uUnlit.
 	if (scene.unlit != 0)
 		return float4(albedo, in.opacity);
-	float3 N = normalize(in.normal);
+	// The normal of the side that is seen: turned on a back face, untouched at a closed mesh's outline (heBack, MaterialGraph.cpp).
+	float3 N = normalize(in.normal), S = cross(dfdx(in.worldPos), dfdy(in.worldPos)), E = scene.cameraPos.xyz - in.worldPos;
+	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
 
 	// Weather ground response (matches the GL backend): snow on up-facing surfaces,
 	// wetness darkens + glosses the rest. Driven by the EnvironmentComponent.
@@ -1050,7 +1052,8 @@ fragment GBufOut gbufferMain(VSOut in [[stage_in]],
 	float3 albedo = (in.hasTexture > 0.5)
 		? baseColor.sample(smp, float2(in.uv.x, 1.0 - in.uv.y), bias(scene.aaParams.y)).rgb * in.color
 		: in.color;
-	float3 N = normalize(in.normal);
+	float3 N = normalize(in.normal), S = cross(dfdx(in.worldPos), dfdy(in.worldPos)), E = scene.cameraPos.xyz - in.worldPos;
+	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N; // a back face, as in fragmentMain
 	GBufOut o;
 	o.gb0 = float4(albedo, clamp(in.metallic, 0.0, 1.0));
 	// Specular AA (A6) belongs HERE, not in the resolve: this is the last stage
@@ -2362,11 +2365,15 @@ vertex GIPosOut giGBufVertexInstanced(uint vid [[vertex_id]],
 	return o;
 }
 struct GIGBufOut { float4 posOut [[color(0)]]; float4 normOut [[color(1)]]; };
-fragment GIGBufOut giGBufFragment(GIPosOut in [[stage_in]])
+fragment GIGBufOut giGBufFragment(GIPosOut in [[stage_in]], constant float4& camPos [[buffer(0)]])
 {
 	GIGBufOut o;
 	o.posOut  = float4(in.worldPos, 1.0);            // a = 1 → valid geometry
-	o.normOut = float4(normalize(in.normal), 0.0);
+	// Turned on a back face as the scene shaders turn it (heBack, MaterialGraph.cpp): the shadow kernel sends no ray from a
+	// surface that faces away from the light, so a sunlit back would stay dark.
+	float3 N = normalize(in.normal), S = cross(dfdx(in.worldPos), dfdy(in.worldPos)), E = camPos.xyz - in.worldPos;
+	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+	o.normOut = float4(N, 0.0);
 	return o;
 }
 
@@ -10300,6 +10307,9 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 			// `ic` indices from byte `io` on, solid.
 			auto drawSolid = [&](NSUInteger ic, NSUInteger io)
 			{
+			// Per draw: a masked draw in between puts its own block there.
+			const glm::vec4 eye(m_renderWorld.camera.position, 0.0f);
+			[genc setFragmentBytes:&eye length:sizeof(eye) atIndex:0];
 			if (b.count > 1 && canInstance && b.count <= k_maxInstances)
 			{
 				if (boundPipeline != m_giGBufInstancedPipeline)
@@ -11404,7 +11414,9 @@ fragment float4 meshPreviewFragment(VOut in [[stage_in]],
     float3 L   = lit ? normalize(u.sun.xyz) : normalize(float3(0.45, 0.75, 0.55));
     float3 lc  = lit ? u.sunColor.rgb : float3(1.0);
     float3 amb = lit ? u.skyAmbient.rgb : float3(0.32);
-    float3 N = normalize(in.normal);
+    // Turned on a back face, like the scene's shaders (heBack, MaterialGraph.cpp).
+    float3 N = normalize(in.normal), S = cross(dfdx(in.worldPos), dfdy(in.worldPos)), E = u.flags.yzw - in.worldPos;
+    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
     float3 V = normalize(u.flags.yzw - in.worldPos);
     float3 H = normalize(L + V);
     float diff  = max(dot(N, L), 0.0);
@@ -12103,7 +12115,7 @@ using namespace metal;
 struct VertexIn { packed_float3 position; packed_float3 normal; packed_float2 uv; };
 struct Uniforms { float4x4 mvp; float4x4 model; float4 color; float4 flags; float4 pbr;
                   float4 sun; float4 skyAmbient; float4 sunColor; };
-struct VOut { float4 position [[position]]; float3 normal; float2 uv; };
+struct VOut { float4 position [[position]]; float3 normal; float2 uv; float3 worldPos; };
 
 vertex VOut skelPreviewVertex(uint vid [[vertex_id]],
                                const device VertexIn* verts       [[buffer(0)]],
@@ -12123,6 +12135,7 @@ vertex VOut skelPreviewVertex(uint vid [[vertex_id]],
     o.position = u.mvp * skinnedPos;
     o.normal   = normalize(m3 * (s3 * float3(verts[vid].normal)));
     o.uv       = float2(verts[vid].uv);
+    o.worldPos = (u.model * skinnedPos).xyz;
     return o;
 }
 
@@ -12135,7 +12148,9 @@ fragment float4 skelPreviewFragment(VOut in [[stage_in]],
     float3 L   = lit ? normalize(u.sun.xyz) : normalize(float3(0.45, 0.75, 0.55));
     float3 lc  = lit ? u.sunColor.rgb : float3(1.0);
     float3 amb = lit ? u.skyAmbient.rgb : float3(0.35);
-    float3 N = normalize(in.normal);
+    // Turned on a back face, like the scene's shaders (heBack, MaterialGraph.cpp); flags.yzw = the camera's position.
+    float3 N = normalize(in.normal), S = cross(dfdx(in.worldPos), dfdy(in.worldPos)), E = u.flags.yzw - in.worldPos;
+    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
     float diff = max(dot(N, L), 0.0);
     float3 albedo = u.flags.x > 0.5 ? tex.sample(samp, in.uv).rgb * u.color.rgb : u.color.rgb;
     return float4(albedo * (amb + lc * (lit ? diff : 0.65 * diff)), 1.0);
@@ -12237,7 +12252,7 @@ void* MetalRenderer::RenderSkeletalPreview(ContentManager& cm, const HE::UUID& m
 	u.mvp   = proj * view * model;
 	u.model = model;
 	u.color = glm::vec4(0.75f, 0.75f, 0.75f, 1.0f);
-	u.flags = glm::vec4(smesh->texture ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+	u.flags = glm::vec4(smesh->texture ? 1.0f : 0.0f, camPos.x, camPos.y, camPos.z);
 	u.pbr   = glm::vec4(0.0f);
 
 	constexpr int kMaxBones = 128;
@@ -12586,7 +12601,7 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 		u.mvp   = viewProj * obj.transform;
 		u.model = obj.transform;
 		u.color = glm::vec4(obj.baseColor, 1.0f);
-		u.flags = glm::vec4(smesh->texture ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+		u.flags = glm::vec4(smesh->texture ? 1.0f : 0.0f, camPos.x, camPos.y, camPos.z);
 		u.pbr   = glm::vec4(0.0f);
 		u.sun        = sunUniform;
 		u.sunColor   = glm::vec4(sunColor, 1.0f);

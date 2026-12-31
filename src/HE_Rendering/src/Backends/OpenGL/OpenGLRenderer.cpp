@@ -538,7 +538,9 @@ void main()
 		FragColor = vec4(albedo, uOpacity);
 		return;
 	}
-	vec3 N      = normalize(vNormal);
+	// The normal of the side that is seen: turned on a back face, untouched at a closed mesh's outline (heBack, MaterialGraph.cpp).
+	vec3 N      = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCameraPos - vWorldPos;
+	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
 
 	// ── Weather ground response ──────────────────────────────────────────────
 	// Snow lies on up-facing surfaces (matte white); wetness darkens + glosses the
@@ -736,6 +738,7 @@ uniform float     uMetallic;
 uniform float     uRoughness;
 uniform float     uSpecAA;          // specular-AA strength (0 = off), see A6
 uniform float     uTexBias;         // albedo mip bias while FSR 1 upscales, 0 otherwise
+uniform vec3      uCameraPos;
 layout(location = 0) out vec4 oGB0; // rgb BaseColor, a Metallic
 layout(location = 1) out vec4 oGB1; // rg oct Normal, b Roughness, a Specular
 layout(location = 2) out vec4 oGB2; // rgb Emissive, a Material-AO
@@ -765,7 +768,8 @@ float heSpecAARoughness(vec3 N, float perceptualRough)
 void main()
 {
 	vec3 albedo = uHasTexture ? texture(uTexture, vUV, uTexBias).rgb * uColor : uColor;
-	vec3 N = normalize(vNormal);
+	vec3 N = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCameraPos - vWorldPos;
+	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N; // a back face, as in kUnlitFS
 	oGB0 = vec4(albedo, clamp(uMetallic, 0.0, 1.0));
 	oGB1 = vec4(octEncode(N) * 0.5 + 0.5,
 	            heSpecAARoughness(N, clamp(uRoughness, 0.0, 1.0)), 0.5);
@@ -821,6 +825,7 @@ uniform mat4 uModel;
 uniform mat4 uBoneMatrices[128];
 out vec3 vNormal;
 out vec2 vUV;
+out vec3 vWorldPos;
 void main()
 {
     mat4 skin = aBoneWeights.x * uBoneMatrices[aBoneIDs.x]
@@ -830,6 +835,7 @@ void main()
     vec4 skinnedPos = skin * vec4(aPos, 1.0);
     vNormal     = mat3(uModel) * mat3(skin) * aNormal;
     vUV         = aUV;
+    vWorldPos   = (uModel * skinnedPos).xyz;
     gl_Position = uMVP * skinnedPos;
 }
 )GLSL";
@@ -838,7 +844,9 @@ static const char* kSkelPreviewFS = R"GLSL(
 #version 410 core
 in vec3 vNormal;
 in vec2 vUV;
+in vec3 vWorldPos;
 out vec4 FragColor;
+uniform vec3 uCamPos;
 uniform vec3 uColor;
 uniform bool uHasTex;
 uniform sampler2D uTex;
@@ -852,7 +860,9 @@ void main()
     vec3  L   = lit ? normalize(uSun.xyz) : normalize(vec3(0.45, 0.75, 0.55));
     vec3  lc  = lit ? uSunColor : vec3(1.0);
     vec3  amb = lit ? uAmbient  : vec3(0.35);
-    vec3 N = normalize(vNormal);
+    // Turned on a back face, like the scene's shaders (heBack, MaterialGraph.cpp).
+    vec3 N = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCamPos - vWorldPos;
+    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
     float diff = max(dot(N, L), 0.0);
     vec3 albedo = uHasTex ? texture(uTex, vUV).rgb * uColor : uColor;
     FragColor = vec4(albedo * (amb + lc * (lit ? diff : 0.65 * diff)), 1.0);
@@ -909,7 +919,9 @@ void main()
     vec3  L   = lit ? normalize(uSun.xyz) : normalize(vec3(0.45, 0.75, 0.55));
     vec3  lc  = lit ? uSunColor : vec3(1.0);
     vec3  amb = lit ? uAmbient  : vec3(0.32);
-    vec3 N = normalize(vNormal);
+    // Turned on a back face, like the scene's shaders (heBack, MaterialGraph.cpp).
+    vec3 N = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCamPos - vWorldPos;
+    if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
     vec3 V = normalize(uCamPos - vWorldPos);
     vec3 H = normalize(L + V);
     float diff  = max(dot(N, L), 0.0);
@@ -1862,13 +1874,18 @@ static const char* kGiGBufFS = R"GLSL(
 in vec3 vWorldPos;
 in vec3 vNormal;
 uniform vec2 uRoughMetal;                    // per draw: x = roughness, y = metallic
+uniform vec3 uCamPos;
 layout(location = 0) out vec4 oPos;
 layout(location = 1) out vec4 oNorm;
 layout(location = 2) out vec4 oMat;
 void main()
 {
 	oPos  = vec4(vWorldPos, 1.0);            // a = 1 → valid geometry
-	oNorm = vec4(normalize(vNormal), 0.0);
+	// Turned on a back face as the scene shaders turn it (heBack, MaterialGraph.cpp): the shadow kernel sends no ray from a
+	// surface that faces away from the light, so a sunlit back would stay dark.
+	vec3 N = normalize(vNormal), S = cross(dFdx(vWorldPos), dFdy(vWorldPos)), E = uCamPos - vWorldPos;
+	if (dot(N, E) < 0.0 && dot(N, S) * dot(S, E) < 0.0) N = -N;
+	oNorm = vec4(N, 0.0);
 	// Surface response for the reflection kernel (attachment 2). The shadow
 	// kernel ignores it — it only needs pos/normal. Flat per DRAW, so a graph
 	// material's per-pixel roughness is not represented here; the composite
@@ -7609,6 +7626,8 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 	// The instanced twin shares kGiGBufFS, so it has its own uRoughMetal lane.
 	const GLint uInstRoughMetal = m_giGBufInstancedProgram
 		? glGetUniformLocation(m_giGBufInstancedProgram, "uRoughMetal") : -1;
+	const glm::vec3 camPos = m_renderWorld.camera.position;   // the shader turns back faces with it
+	glUniform3fv(glGetUniformLocation(m_giGBufProgram, "uCamPos"), 1, glm::value_ptr(camPos));
 	const bool  canInstance = m_giGBufInstancedProgram && m_instanceVBO;
 	{
 		ShadowMats maskedMats;
@@ -7650,6 +7669,7 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 					glUseProgram(m_giGBufInstancedProgram);
 					boundProgram = m_giGBufInstancedProgram;
 					glUniformMatrix4fv(m_uGiGBufInstViewProj, 1, GL_FALSE, glm::value_ptr(viewProj));
+					glUniform3fv(glGetUniformLocation(m_giGBufInstancedProgram, "uCamPos"), 1, glm::value_ptr(camPos));
 				}
 				if (uInstRoughMetal >= 0) glUniform2f(uInstRoughMetal, dcRough, dcMetal);
 				glDrawElementsInstanced(GL_TRIANGLES, range.count, GL_UNSIGNED_INT, range.offset,
@@ -9904,6 +9924,7 @@ bool OpenGLRenderer::EnsureDeferredPipelines()
 			m_uGBRoughness  = glGetUniformLocation(m_gbufferProgram, "uRoughness");
 			m_uGBSpecAA     = glGetUniformLocation(m_gbufferProgram, "uSpecAA");
 			m_uGBTexBias    = glGetUniformLocation(m_gbufferProgram, "uTexBias");
+			m_uGBCameraPos  = glGetUniformLocation(m_gbufferProgram, "uCameraPos");
 			m_uGBHasTexture = glGetUniformLocation(m_gbufferProgram, "uHasTexture");
 			m_uGBTexture    = glGetUniformLocation(m_gbufferProgram, "uTexture");
 			glUniform1i(m_uGBTexture, 0);
@@ -9917,6 +9938,7 @@ bool OpenGLRenderer::EnsureDeferredPipelines()
 			m_uGBInstRoughness  = glGetUniformLocation(m_gbufferInstancedProgram, "uRoughness");
 			m_uGBInstHasTexture = glGetUniformLocation(m_gbufferInstancedProgram, "uHasTexture");
 			m_uGBInstTexBias    = glGetUniformLocation(m_gbufferInstancedProgram, "uTexBias");
+			m_uGBInstCameraPos  = glGetUniformLocation(m_gbufferInstancedProgram, "uCameraPos");
 			m_uGBInstTexture    = glGetUniformLocation(m_gbufferInstancedProgram, "uTexture");
 			glUniform1i(m_uGBInstTexture, 0);
 		}
@@ -11262,6 +11284,7 @@ bool OpenGLRenderer::EnsureSkelPreviewPrograms()
 		m_uSkelPvSun      = glGetUniformLocation(m_skelPreviewProgram, "uSun");
 		m_uSkelPvSunColor = glGetUniformLocation(m_skelPreviewProgram, "uSunColor");
 		m_uSkelPvAmbient  = glGetUniformLocation(m_skelPreviewProgram, "uAmbient");
+		m_uSkelPvCamPos   = glGetUniformLocation(m_skelPreviewProgram, "uCamPos");
 	}
 	if (!m_skelPreviewLineProgram)
 	{
@@ -11362,6 +11385,7 @@ void* OpenGLRenderer::RenderSkeletalPreview(ContentManager& cm, const HE::UUID& 
 	glUseProgram(m_skelPreviewProgram);
 	glUniformMatrix4fv(m_uSkelPvMVP,   1, GL_FALSE, glm::value_ptr(mvp));
 	glUniformMatrix4fv(m_uSkelPvModel, 1, GL_FALSE, glm::value_ptr(model));
+	glUniform3fv(m_uSkelPvCamPos, 1, glm::value_ptr(camPos));
 	glUniformMatrix4fv(m_uSkelPvBones, kMaxBones, GL_FALSE, glm::value_ptr(boneScratch[0]));
 	glUniform3fv(m_uSkelPvColor, 1, glm::value_ptr(glm::vec3(0.75f)));
 	glUniform1i(m_uSkelPvHasTex, smesh->texture != 0);
@@ -11644,6 +11668,7 @@ void* OpenGLRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
 	glUniform4fv(m_uSkelPvSun,      1, glm::value_ptr(sunUniform));
 	glUniform3fv(m_uSkelPvSunColor, 1, glm::value_ptr(sunColor));
 	glUniform3fv(m_uSkelPvAmbient,  1, glm::value_ptr(ambient));
+	glUniform3fv(m_uSkelPvCamPos,   1, glm::value_ptr(camPos));
 	glActiveTexture(GL_TEXTURE0);
 	for (const SkinnedRenderObject& obj : snapshot.skinnedObjects)
 	{
@@ -14842,6 +14867,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			}
 #endif
 			glUseProgram(m_gbufferProgram);
+			glUniform3fv(m_uGBCameraPos, 1, glm::value_ptr(m_renderWorld.camera.position));
 			GLWireScope _gbWire(WireframeViewActive());
 			for (const DrawCall& dc : cmds.drawCalls())
 			{
@@ -14960,6 +14986,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 					glBindBuffer(GL_ARRAY_BUFFER, 0);
 					glUseProgram(m_gbufferInstancedProgram);
 					glUniformMatrix4fv(m_uGBInstViewProj, 1, GL_FALSE, glm::value_ptr(viewProj));
+					glUniform3fv(m_uGBInstCameraPos, 1, glm::value_ptr(m_renderWorld.camera.position));
 					glUniform3fv(m_uGBInstColor,     1, glm::value_ptr(baseColor));
 					glUniform1f(m_uGBInstMetallic,   cMetallic);
 					glUniform1f(m_uGBInstRoughness,  cRoughness);

@@ -691,9 +691,9 @@ TEST_CASE("Blend modes: opaque forces alpha 1, masked discards, translucent feed
 
 TEST_CASE("Normal pin replaces vNormal in heLit; Normal Map emits the perturb helper")
 {
-	// Unconnected → the interpolated vertex normal.
+	// Unconnected → the interpolated vertex normal, of the side that is seen.
 	MaterialGraph g0 = MaterialGraph::makeDefault();
-	CHECK(HE::generateFragmentGlsl(g0).find("vec3 heN = normalize(vNormal);")
+	CHECK(HE::generateFragmentGlsl(g0).find("vec3 heN = heFaced(normalize(vNormal), heBack);")
 	      != std::string::npos);
 
 	// Normal Map → hePerturbNormal + screen-space TBN helper, fed into heLit via heN.
@@ -707,6 +707,66 @@ TEST_CASE("Normal pin replaces vNormal in heLit; Normal Map emits the perturb he
 	CHECK(glsl.find("heLitP(") != std::string::npos);
 	CHECK(glsl.find("heN") != std::string::npos);
 	CHECK(glsl.find("normalize(vNormal);") == std::string::npos); // replaced by the map
+}
+
+TEST_CASE("A back face is lit with its normal turned to the viewer, unless the graph's normal is not the mesh's")
+{
+	using T = MatNodeType;
+	// Is heN turned in the graph whose Normal pin `wire` connects? `wire` returns the node (0 = leave the pin open).
+	const auto turned = [](auto&& wire, float blend = 0.0f, float domain = 0.0f, const HE::MatFunctionLoader& loader = {}) {
+		MaterialGraph g;
+		const int out = g.addNode(T::Output);
+		g.findNode(out)->p[1] = blend; g.findNode(out)->p[3] = domain;
+		if (const int n = wire(g)) CHECK(g.connect(n, 0, out, HE::kMatOutputNormalPin));
+		const std::string glsl = HE::generateFragment(g, loader).glsl;
+		const bool is = glsl.find("vec3 heN = heFaced(") != std::string::npos;
+		CHECK((glsl.find("bool heBack = ") != std::string::npos) == is);
+		CHECK((glsl.find("vec3 heFaced(") != std::string::npos) == is);
+		return is;
+	};
+	const auto workaround = [](MaterialGraph& g) {   // the normal map times the sign of dot(Normal WS, View Direction)
+		const int dot = g.addNode(T::DotProduct), mul = g.addNode(T::Multiply);
+		g.connect(g.addNode(T::NormalWS), 0, dot, 0); g.connect(g.addNode(T::ViewDir), 0, dot, 1);
+		g.connect(g.addNode(T::NormalMapSample), 0, mul, 0); g.connect(dot, 0, mul, 1);
+		return mul;
+	};
+	CHECK(turned([](MaterialGraph&) { return 0; }));
+	CHECK(turned([](MaterialGraph& g) { return g.addNode(T::NormalMapSample); }));
+	CHECK(turned([](MaterialGraph& g) { return g.addNode(T::NormalWS); }));
+	CHECK(turned([](MaterialGraph& g) { return g.addNode(T::NormalMapSample); }, float(HE::MatBlendMode::Translucent)));
+	CHECK(turned(workaround));
+	// A world direction the author chose; a translucent graph that looks at the view itself (the water); a widget.
+	CHECK_FALSE(turned([](MaterialGraph& g) { return g.addNode(T::ConstColor); }));
+	CHECK_FALSE(turned(workaround, float(HE::MatBlendMode::Translucent)));
+	CHECK_FALSE(turned([](MaterialGraph&) { return 0; }, 0.0f, float(HE::MatDomain::UserInterface)));
+
+	// Through a material function.
+	MaterialGraph fn;
+	const int fo = fn.addNode(T::FnOutput);
+	CHECK(fn.connect(fn.addNode(T::NormalMapSample), 0, fo, 0));
+	const HE::MatFunctionLoader loader = [&](const std::string& path) -> const MaterialGraph* { return path == "fn.hasset" ? &fn : nullptr; };
+	CHECK(turned([](MaterialGraph& g) { const int n = g.addNode(T::FunctionCall); g.findNode(n)->s = "fn.hasset"; return n; }, 0.0f, 0.0f, loader));
+
+	// Fresnel measures from the side that is seen; Normal (WS) stays the mesh's own, graphs compare it with the view direction.
+	// The test stands ahead of the masked discard: it takes derivatives.
+	MaterialGraph g;
+	const int out = g.addNode(T::Output);
+	g.findNode(out)->p[1] = float(HE::MatBlendMode::Masked);
+	const int add = g.addNode(T::Add);
+	g.connect(g.addNode(T::Fresnel), 0, add, 0); g.connect(g.addNode(T::NormalWS), 0, add, 1);
+	CHECK(g.connect(add, 0, out, HE::kMatOutputBaseColorPin));
+	const std::string glsl = HE::generateFragment(g).glsl;
+	CHECK(glsl.find("dot(heFaced(normalize(vNormal), heBack), normalize(heLight.camPos.xyz - vWorldPos))") != std::string::npos);
+	CHECK(glsl.find(" = normalize(vNormal);") != std::string::npos);
+	CHECK(glsl.find("bool heBack = ") < glsl.find(") discard;"));
+
+	// In a displacement body (no pixels, no side) it is the plain one.
+	MaterialGraph d;
+	const int dOut = d.addNode(T::Output);
+	CHECK(d.connect(d.addNode(T::Fresnel), 0, dOut, HE::kMatOutputDisplacementPin));
+	const std::string body = HE::generateFragment(d).displacementBody;
+	CHECK(body.find("dot(normalize(vNormal), ") != std::string::npos);
+	CHECK(body.find("heBack") == std::string::npos);
 }
 
 TEST_CASE("WPO pin generates a vertex body; its statements leave the fragment")
@@ -3217,7 +3277,7 @@ TEST_CASE("Fbm p[0] = 1 hashes on integers; the default keeps the float hash")
 	CHECK(robust.find("heFbm(") == std::string::npos);
 	// It is filtered by the pixel's footprint (puddles seen from far away drew as grain), the float one is not.
 	CHECK(robust.find("_p, ivec2(0), min(length(dFdx(") != std::string::npos);
-	CHECK(plain.find("dFdx") == std::string::npos);
+	CHECK(plain.find("min(length(dFdx(") == std::string::npos);
 
 	// The flag lives in p[], which the JSON keeps although Fbm shows no widget.
 	MaterialGraph back;
@@ -8543,7 +8603,7 @@ TEST_CASE("D3D11: a graph material draw reads the sky cube on t15/s15 and the AO
 	auto lightingCB = [&](bool skyGate, bool aoGate) {
 		HE::MaterialShaderLibrary::Lighting lit{};
 		lit.giParams[0] = lit.giParams[1] = 1.0f; // the 1x1 viewport
-		lit.camPos[2] = 5.0f;
+		lit.camPos[0] = 5.0f; lit.camPos[2] = 0.5f; // in the triangle's plane: no normal of the six is the back's and gets turned
 		lit.ambient[0] = lit.ambient[1] = lit.ambient[2] = 0.0f;
 		lit.fog[2] = skyGate ? 1.0f : 0.0f;
 		lit.fog[3] = aoGate  ? 1.0f : 0.0f;
